@@ -325,8 +325,12 @@ class TestValidator:
             load_profile(FileProfileSource(root))
         message = str(excinfo.value)
         assert "type 'unit_event': unknown field 'future_field'" in message
-        # P5-1: answer_keep sorts first among the fields.
-        assert "expected one of: answer_keep, category, channels," in message
+        # The list is the fields sorted: answer_keep came first from
+        # P5-1 until G2 put address_target before it.
+        assert (
+            "expected one of: address_target, answer_keep, category, channels,"
+            in message
+        )
 
 
 class TestLocaleFallbackChain:

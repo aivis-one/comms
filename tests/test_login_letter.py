@@ -275,8 +275,19 @@ class TestTheLetter:
         assert await _jobs() == []
 
     async def test_the_intake_takes_no_address_target(self) -> None:
+        """A request of a type that does not declare address_target is
+        not sent to an address: the intake refuses the target.
+
+        Until G2 the words were "Invalid target_type", and right: the
+        target address was comms' own, for the sign-in's letter alone,
+        refused for every type. G2 opened it to a type that declares
+        `address_target: true` -- this one does not, so it is refused
+        still, by the words of the type's field."""
         async with get_session_factory()() as session:
-            with pytest.raises(ValidationError, match="Invalid target_type"):
+            with pytest.raises(
+                ValidationError,
+                match=r"type unit_event_email does not take the target address",
+            ):
                 await create_notification(
                     session, **intake_fields(), type="unit_event_email",
                     title="T", body="B", target_type=ADDRESS_TARGET,
