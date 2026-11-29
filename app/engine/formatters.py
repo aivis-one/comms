@@ -266,7 +266,7 @@ class InAppLetter(Sent):
     sheet gave, rendered for the recipient -- None for a field the sheet
     does not have (the inbox takes the job's). Truthy, like Sent; the
     caller keeps it in the transaction that makes the delivery SENT
-    (app/engine/service.py, in_app_texts)."""
+    (app/engine/service.py _keep_in_app_text, the table in_app_texts)."""
 
     title: str | None
     body: str | None
