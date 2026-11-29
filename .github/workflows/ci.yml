@@ -250,7 +250,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           repository: inzoddwetrust/primer
-          ref: 171a0904ac57b9637e9ff0a5145dd1648641b5a2  # v0.1.11
+          ref: 7429a3f9d5ea794a7afc4d98d55d15018e50417f  # v0.1.13
           path: .primer
           persist-credentials: false
 
