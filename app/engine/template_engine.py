@@ -143,6 +143,20 @@ def _locale_chain(locale: str | None) -> tuple[str, ...]:
     return (requested, default)
 
 
+def has_template(
+    notification_type: str, channel: str, field: str, locale: str | None,
+) -> bool:
+    """Whether render_field would find a template for this field -- the
+    same chain (_locale_chain), without a line in the log. For a channel
+    whose sheet is optional field by field (the inbox, E): a field it
+    lacks is the request's text, no event to report."""
+    return any(
+        registry.get_template(step, notification_type, channel, field)
+        is not None
+        for step in _locale_chain(locale)
+    )
+
+
 def render_field(
     notification_type: str,
     channel: str,

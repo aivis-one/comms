@@ -678,6 +678,7 @@ def _letter_by_kind(
     action_data: dict[str, Any] | None,
     llm: dict[str, Any] | None,
     llm_audio: dict[str, Any] | None = None,
+    email: dict[str, str] | None = None,
 ) -> None:
     """Refuse a request whose fields do not match its TYPE's kind (P5-1).
 
@@ -716,7 +717,9 @@ def _letter_by_kind(
             f"type {type} is not an llm type: the request may not carry "
             f"{'llm' if llm is not None else 'llm_audio'!r}"
         )
-    closed = _closed_by_templates(type, record.value("channels"))
+    closed = _closed_by_templates(
+        type, record.value("channels"), email_block=email is not None,
+    )
     missing = [
         name for name, value in (
             ("target_type", target_type),
@@ -745,19 +748,25 @@ _TEMPLATE_FIELD_OF: dict[str, dict[str, str]] = {
 }
 
 
-def _closed_by_templates(type: str, channels: Any) -> set[str]:
+def _closed_by_templates(
+    type: str, channels: Any, *, email_block: bool,
+) -> set[str]:
     """Of the request's `title` and `body`, the ones the type's templates
     give in EVERY channel of the type, in the instance's default language
     (E). The default is enough: a field is looked up in the recipient's
     language, then in the default, field by field (app/engine/
     template_engine.py _locale_chain), so the default's field reaches
     every recipient. A channel of no template field -- none of a person's
-    -- closes nothing."""
+    -- closes nothing; nor does the email channel of a request that
+    carries its own email block (EM-1): that letter renders no template,
+    so title and body stay required with it (deploy/INTEGRATION.md,
+    "stay required with an email block")."""
     default = settings.default_language
     closed: set[str] = set()
     for request_field in ("title", "body"):
         if all(
             channel in _TEMPLATE_FIELD_OF
+            and not (email_block and channel == DeliveryChannel.EMAIL)
             and registry.get_template(
                 default, type, channel,
                 _TEMPLATE_FIELD_OF[channel][request_field],
@@ -889,7 +898,7 @@ async def create_notification(
         type, record,
         title=title, body=body,
         target_type=target_type, target_value=target_value,
-        action_data=action_data, llm=llm, llm_audio=llm_audio,
+        action_data=action_data, llm=llm, llm_audio=llm_audio, email=email,
     )
     # A body link is checked only with the llm channel on: switched off,
     # the job is taken like any other into a switched-off channel -- its

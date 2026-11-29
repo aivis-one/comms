@@ -44,8 +44,10 @@ the type -- the inbox's and Telegram's `title` and `body`, the email's
 `subject` and `body` -- need not come with the request: every recipient
 gets it by the language chain (section 3, "Languages"). A field one of
 the channels has no template for is required, as before; a request
-without it is rejected at intake, naming the field. A field left out is
-kept empty in the job.
+without it is rejected at intake, naming the field. A request with its
+own `email` block (section 7) needs both: that letter renders no
+template, so the email closes neither. A field left out is kept empty
+in the job.
 
 **A variable the job does not carry is printed as its placeholder.** A
 template field that names a variable absent from the job, a path into
@@ -972,7 +974,7 @@ never interprets.
 | `scheduled_at` | optional | envelope | ISO 8601 with a zone -- "not before"; at most 3650 days ahead of the intake, refused under the key past that |
 | `expiry_at` | optional | envelope | ISO 8601 with a zone; in the future and after `scheduled_at`; wins over the profile's `expires_after` |
 | `correlation` | optional | envelope | string, 1..200 -- the product's own reference, stored untouched (see below) |
-| `title` | by type | letter | 1..500 -- the stored fallback; templates override it at delivery. Required for a type delivered to people unless its templates give it in every channel of the type (section 3), refused for an llm type |
+| `title` | by type | letter | 1..500 -- the stored fallback; templates override it at delivery. Required for a type delivered to people unless its templates give it in every channel of the type and the request has no `email` block (section 3), refused for an llm type |
 | `body` | by type | letter | 1..5000; as `title` |
 | `action_data` | optional | letter | a JSON object: `action` (the deep-link intent), `params` (scalar deep-link parameters; one whose value is `null` is no parameter -- the telegram link is built as if it were absent), every other key a scalar template variable; at most 65536 bytes as compact UTF-8 JSON, the whole object; refused for an llm type |
 | `llm` | by type | letter | the model's letter (section 11) -- required for an llm type, refused for any other |
@@ -988,8 +990,7 @@ fields.
 
 **`title` and `body` stay required with an `email` block.** They are the
 letter of the type's other channels (the inbox, `in_app`); the email
-does not use them. The one exception is section 3's: a field the
-templates give in every channel of the type.
+does not use them.
 
 **A string the database cannot store -- a NUL character (`\u0000`) or
 a lone surrogate (`\ud800` and its kin, which have no UTF-8) -- in any

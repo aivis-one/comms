@@ -98,7 +98,12 @@ from app.core.constants import MAX_LLM_ANSWER_BYTES
 from app.core.sanitize import exception_text, sanitize_text, sanitized_traceback
 from app.engine.constants import DeliveryChannel
 from app.engine.models import Notification, NotificationDelivery
-from app.engine.template_engine import RenderedField, render_field, resolve_flag
+from app.engine.template_engine import (
+    RenderedField,
+    has_template,
+    render_field,
+    resolve_flag,
+)
 
 if TYPE_CHECKING:
     from aiogram import Bot
@@ -278,8 +283,9 @@ def render_in_app(
     """The in_app sheet's title and body for this recipient: their
     language, then the default, field by field (render_field, the chain
     of every channel); the variables of every channel (build_variables,
-    action_data). None when the type has no in_app field at all -- the
-    inbox then shows the job's own text, as before E. Plain text: the
+    action_data). Only the fields the sheet has are rendered
+    (has_template): None when it has neither -- the inbox then shows the
+    job's own text, as before E, and nothing is logged. Plain text: the
     inbox carries no markup of comms'.
 
     One copy for the send (InAppFormatter) and for the delivery closed
@@ -290,23 +296,28 @@ def render_in_app(
         if recipient.locale is not None
         else settings.default_language
     )
-    variables = build_variables(notification)
-    rendered_title = render_field(
-        notification_type=notification.type,
-        channel=DeliveryChannel.IN_APP,
-        field="title",
-        locale=locale,
-        variables=variables,
-    )
-    rendered_body = render_field(
-        notification_type=notification.type,
-        channel=DeliveryChannel.IN_APP,
-        field="body",
-        locale=locale,
-        variables=variables,
-    )
-    if rendered_title is None and rendered_body is None:
+    # Only the fields the sheet has: a type without an in_app sheet (the
+    # usual case) and a field the sheet lacks are no event -- no render,
+    # no template_not_found in the log; the inbox shows the request's.
+    fields = [
+        name for name in ("title", "body")
+        if has_template(notification.type, DeliveryChannel.IN_APP, name, locale)
+    ]
+    if not fields:
         return None
+    variables = build_variables(notification)
+    rendered = {
+        name: render_field(
+            notification_type=notification.type,
+            channel=DeliveryChannel.IN_APP,
+            field=name,
+            locale=locale,
+            variables=variables,
+        )
+        for name in fields
+    }
+    rendered_title = rendered.get("title")
+    rendered_body = rendered.get("body")
     unresolved: list[str] = []
     for field_ in (rendered_title, rendered_body):
         for path in () if field_ is None else field_.unresolved:

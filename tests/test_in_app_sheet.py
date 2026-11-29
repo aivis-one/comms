@@ -29,6 +29,10 @@
 #   E15 intake reads another language than default   -> TestIntake
 #   E16 the CHECK of the row dropped                 -> TestTheTable
 #   E17 the row's foreign key without CASCADE        -> TestTheTable
+# FIX E #2:
+#   FM1 the email closes a field despite its block   -> TestIntake
+#   FM2 a type without a sheet rendered (and logged) -> TestTheLog
+#   FM3 a field without a template rendered (logged) -> TestTheLog
 # =============================================================================
 
 import json
@@ -44,6 +48,7 @@ from httpx import AsyncClient
 from sqlalchemy import delete, event, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from structlog.testing import capture_logs
 
 from app.audience.models import Recipient
 from app.audience.sync import snapshot_fingerprint
@@ -55,6 +60,7 @@ from app.engine.constants import (
     JournalSubject,
     TargetType,
 )
+from app.engine.formatters import InAppFormatter, render_in_app
 from app.engine.models import (
     InAppText,
     Notification,
@@ -550,3 +556,69 @@ class TestIntake:
                 target_type=TargetType.USER, target_value=str(rid),
                 title=None, body=None,
             )
+
+
+    async def test_an_email_block_closes_nothing(
+        self, db_session: AsyncSession,
+    ) -> None:
+        """With its own email block the request's email renders no
+        template, so the email closes neither field: both stay required,
+        as the contract says. The pair: without the block the same type
+        takes neither (test_every_channel_closed_takes_neither)."""
+        rid = await _person(db_session, "en")
+        block = {"subject": "S", "text": "T"}
+        with pytest.raises(
+            ValidationError, match=r"the request needs title, body$",
+        ):
+            await create_notification(
+                db_session, **intake_fields(), type="e_all",
+                target_type=TargetType.USER, target_value=str(rid),
+                title=None, body=None, email=block,
+            )
+        with pytest.raises(ValidationError, match=r"the request needs body$"):
+            await create_notification(
+                db_session, **intake_fields(), type="e_all",
+                target_type=TargetType.USER, target_value=str(rid),
+                title="T", body=None, email=block,
+            )
+
+
+def _letter(type: str) -> tuple[Notification, NotificationDelivery, Recipient]:
+    notification = Notification(
+        id=uuid4(), type=type, title="REQ title", body="REQ body",
+        action_data={"who": "Anna"},
+    )
+    delivery = NotificationDelivery(
+        id=uuid4(), notification_id=notification.id, recipient_id=uuid4(),
+        channel="in_app",
+    )
+    recipient = Recipient(id=delivery.recipient_id, locale="ru", active=True)
+    return notification, delivery, recipient
+
+
+@pytest.mark.usefixtures("e_profile")
+class TestTheLog:
+    """An in_app sheet is optional, field by field: a type without one
+    (every type of velo and aivis today) and a field one lacks are no
+    event -- no render, no line in the log but the delivery's own."""
+
+    @pytest.mark.parametrize("type,letter", [
+        ("unit_event_in_app", None),
+        ("e_inbox_body", (None, "ru body of Anna")),
+        ("e_inbox", ("Anna -- ru title", "ru body")),
+    ])
+    async def test_one_line_whatever_the_sheet(
+        self, type: str, letter: tuple[str | None, str] | None,
+    ) -> None:
+        notification, delivery, recipient = _letter(type)
+        with capture_logs() as logs:
+            answer = await InAppFormatter().deliver(
+                notification, delivery, recipient,
+            )
+        assert [e["event"] for e in logs] == ["in_app_delivery"]
+        rendered = render_in_app(notification, recipient)
+        if letter is None:
+            assert answer is True and rendered is None
+        else:
+            assert rendered is not None
+            assert (rendered.title, rendered.body) == letter

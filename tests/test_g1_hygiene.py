@@ -130,6 +130,12 @@ ALLOWED: dict[tuple[str, str, str], str] = {
         _NOT_A_JOB + "LLMAnswer.body, the model's answer for the product",
     ("app/engine/service.py", "_answer_row", "body"):
         _NOT_A_JOB + "LLMReply.body, the model's answer being stored",
+    ("app/engine/service.py", "_keep_in_app_text", "title"):
+        _NOT_A_JOB + "InAppLetter.title, the letter's copy rendered for "
+        "the bell of its own recipient, stored in in_app_texts (E)",
+    ("app/engine/service.py", "_keep_in_app_text", "body"):
+        _NOT_A_JOB + "InAppLetter.body, the letter's copy rendered for "
+        "the bell of its own recipient, stored in in_app_texts (E)",
     ("app/engine/service.py", "purge_llm_answers", "body"):
         _NOT_A_JOB + "LLMAnswer.body in a WHERE",
     ("app/api/messaging.py", "_message_out", "body"):
