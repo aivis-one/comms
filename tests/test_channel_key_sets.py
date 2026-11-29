@@ -53,6 +53,7 @@ from app.core.channels import (
     evaluate_channels,
 )
 from app.core.config import Settings
+from app.core.modules import module_flag_keys
 from app.engine.constants import (
     DeliveryChannel,
     DeliveryStatus,
@@ -329,8 +330,9 @@ class TestStartupRefusal:
                 "EMAIL_ENABLED": "false",
                 "LLM_ENABLED": "false",
                 # Required at every start since L-1 (app/core/modules.py)
-                # and W4-1; not what this class is about.
-                "LOGIN_ENABLED": "false",
+                # and W4-1; not what this class is about. Every module's
+                # flag, by the registry: the flags A-1 and later add too.
+                **dict.fromkeys(module_flag_keys(), "false"),
                 "LANGUAGES": "en",
                 "DEFAULT_LANGUAGE": "en",
                 **env,

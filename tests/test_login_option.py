@@ -160,9 +160,13 @@ class TestTheRefusal:
 
 
 class TestTheRegistry:
-    def test_login_is_the_one_module(self) -> None:
-        assert [spec.name for spec in MODULE_SPECS] == ["login"]
-        (login,) = MODULE_SPECS
+    def test_login_is_a_module_and_the_first(self) -> None:
+        """Was test_login_is_the_one_module: right while `login` was the
+        one module; A-1 added `login_email` (tests/test_login_email_option.py),
+        so the registry is held whole here and `login` is found by its
+        place -- its spec as L-1 made it, nothing of it changed."""
+        assert [spec.name for spec in MODULE_SPECS] == ["login", "login_email"]
+        login = MODULE_SPECS[0]
         assert login.flag == "LOGIN_ENABLED"
         assert login.keys == ("TELEGRAM_LOGIN_CLIENT_SECRET",)
         assert login.channels == ("telegram",)

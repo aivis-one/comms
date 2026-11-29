@@ -4,8 +4,10 @@
 #
 # An option of the instance (primer.yaml `options`) is a channel
 # (app/core/channels.py) or a MODULE: a capability of comms that is not
-# a way to send -- the sign-in through Telegram (`login`). A module is
-# switched like a channel and by nothing else:
+# a way to send -- the sign-in through Telegram (`login`), the sign-in by
+# a code sent by e-mail (`login_email`). Each module is an option of its
+# own: one does not need, imply or exclude another. A module is switched
+# like a channel and by nothing else:
 #
 #     flag `false`     -> the module is off on this deploy; its keys are
 #                         NOT read and NOT checked, whatever they hold
@@ -78,6 +80,17 @@ MODULE_SPECS: tuple[ModuleSpec, ...] = (
         keys=("TELEGRAM_LOGIN_CLIENT_SECRET",),
         channels=("telegram",),
         channel_key_checks=(("TELEGRAM_BOT_TOKEN", telegram_bot_id_problem),),
+    ),
+    # The sign-in by a code sent by e-mail: the code goes out by the
+    # channel `email`, so the channel is needed. Its one key is the
+    # pepper of the stored codes, minted by the machine -- held by the
+    # rule of every key (set, not whitespace alone), never by a form of
+    # its own: comms checks the form of no minted secret.
+    ModuleSpec(
+        name="login_email",
+        flag="LOGIN_EMAIL_ENABLED",
+        keys=("LOGIN_CODE_PEPPER",),
+        channels=("email",),
     ),
 )
 

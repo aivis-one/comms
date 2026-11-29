@@ -29,7 +29,7 @@
 schema: 1
 name: comms
 kind: service
-options: [telegram, email, llm, login]
+options: [telegram, email, llm, login, login_email]
 
 stacks:
   comms:
@@ -60,6 +60,9 @@ env:
   # renders `false` for a passport without it (pridem/stacks/options.py
   # flag(), the machine v0.1.8).
   LOGIN_ENABLED: { source: passport, key: options.login }
+  # The sign-in by a code sent by e-mail, a module alike; it needs the
+  # option `email`, and neither sign-in needs the other.
+  LOGIN_EMAIL_ENABLED: { source: passport, key: options.login_email }
   # The instance's languages and its default (protocol 5.2.2): comms has
   # none of its own -- its product's, from the passport (W4-1). A text
   # falls back to DEFAULT_LANGUAGE (app/engine/template_engine.py).
@@ -80,6 +83,10 @@ env:
   # the option off the machine writes its literal into it (off() and
   # LITERAL of pridem/stacks/options.py) and comms does not read it.
   TELEGRAM_LOGIN_CLIENT_SECRET: { source: asked, when: login }
+  # The pepper of the sign-in's codes, the machine's. Under
+  # `when: login_email`: with the option off the machine mints nothing,
+  # writes its literal into it, and comms does not read it.
+  LOGIN_CODE_PEPPER: { source: minted, when: login_email }
   # The point of the product's object store (W4-2): `<alias>:<port>`, the
   # one place a letter's audio link may point -- `http://<it>/...` (protocol
   # 4.7). Under `when: llm` (S-1): only the llm channel reads it. With the

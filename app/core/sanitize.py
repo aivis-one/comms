@@ -38,12 +38,14 @@ from typing import Any
 #                       value after its name, a JSON object of     pair,
 #                       sets; a set's key of any shape as          json key
 #                       "key": "<key>" (R-4)
+#   LOGIN_CODE_PEPPER   the whole value after its name (A-1: the   pair
+#                       name in the key)
 # The names of the list are written in the key below and held to the
 # secrets of the instance -- primer.yaml, by the data SEC-1 reads -- by
 # tests/test_sanitizer_service_secrets.py: a new secret whose name the
 # key does not know is red there.
-# The passwords and the service token the deploy machine mints
-# (token_urlsafe: 43 characters of [A-Za-z0-9_-]) are caught in the
+# The passwords, the service token and the pepper the deploy machine
+# mints (token_urlsafe: 43 characters of [A-Za-z0-9_-]) are caught in the
 # userinfo, header and bearer forms above, and NOT bare -- see the KNOWN
 # CEILING at the long-hex pattern below.
 #
@@ -99,9 +101,9 @@ from typing import Any
 #        secret, api_key/api-key/apikey, authorization, secret_key,
 #        private_key, credential/credentials -- REV-4b; cookie,
 #        session_id/sessionid, passphrase, pgpassword,
-#        secret_access_key -- REV-6; and the two names of this service
+#        secret_access_key -- REV-6; and the names of this service
 #        that end in no such word: comms_service_token_next,
-#        llm_key_sets -- R-4; never a bare
+#        llm_key_sets -- R-4; login_code_pepper -- A-1; never a bare
 #        "key": idempotency_key and correlation_key are on every line
 #        comms writes) with any
 #        prefix joined by _ or - (access_token, db_password,
@@ -192,24 +194,25 @@ _LLM_KEY_RE = re.compile(r"\bsk-[A-Za-z0-9_-]{20,}")
 #      red start on a valid configuration).
 _LONG_HEX_RE = re.compile(r"\b[0-9a-fA-F]{48,}\b")
 # The key: a credential word -- or a name of this service's secrets
-# that ends in none (R-4) -- with any prefix joined by _ or -. LINEAR on
-# any text (REV-6): the prefix starts only where no letter, digit, _ or -
-# stands before it, and every repetition ends in a separator its letters
-# cannot take -- one way to split a run, so no start inside a run is
-# tried and nothing is tried twice. The prefix SAN-1 wrote,
-# \b(?:[a-z0-9]+[_-])*, tried every start of a run like "a-a-a-...":
-# quadratic, 22 s on 80 000 characters. The names R-4 added are words of
-# the same list, behind the same prefix: whole literals, nothing that
-# repeats -- they widen no form. A rule "a credential word anywhere in
-# the name" is not this list: it would take token_status,
-# password_changed, passphrase_hint, and still miss llm_key_sets (no
-# bare "key" -- see the list of pattern 2).
+# that ends in none (R-4, A-1) -- with any prefix joined by _ or -.
+# LINEAR on any text (REV-6): the prefix starts only where no letter,
+# digit, _ or - stands before it, and every repetition ends in a
+# separator its letters cannot take -- one way to split a run, so no
+# start inside a run is tried and nothing is tried twice. The prefix
+# SAN-1 wrote, \b(?:[a-z0-9]+[_-])*, tried every start of a run like
+# "a-a-a-...": quadratic, 22 s on 80 000 characters. The names R-4 and
+# A-1 added are words of the same list, behind the same prefix: whole
+# literals, nothing that repeats -- they widen no form. A rule "a
+# credential word anywhere in the name" is not this list: it would take
+# token_status, password_changed, passphrase_hint, and still miss
+# llm_key_sets (no bare "key" -- see the list of pattern 2).
 _KEY = (
     r"(?<![a-z0-9_-])(?:[a-z0-9]*[_-])*"
     r"(?:password|passwd|pwd|token|secret|api[_-]?key|apikey|authorization"
     r"|secret[_-]?key|private[_-]?key|credentials?"
     r"|cookie|session[_-]?id|passphrase|pgpassword|secret[_-]?access[_-]?key"
-    r"|comms[_-]service[_-]token[_-]next|llm[_-]key[_-]sets)"
+    r"|comms[_-]service[_-]token[_-]next|llm[_-]key[_-]sets"
+    r"|login[_-]code[_-]pepper)"
 )
 _REDACTED = "[redacted]"
 _QUERY_KEYVAL_RE = re.compile(

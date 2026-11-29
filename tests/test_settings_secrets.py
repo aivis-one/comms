@@ -21,6 +21,7 @@ of this file; so is repr=False on a setting that holds no secret.
 from typing import Any
 
 from app.core.config import Settings
+from app.core.modules import module_flag_keys
 from tests.test_primer_yaml import _ENV, COMPOSED, NOT_IN_ENV
 
 # The sources of `env` whose value is a secret.
@@ -128,7 +129,9 @@ def _marked() -> tuple[Settings, dict[str, str]]:
         "telegram_enabled": "false",
         "email_enabled": "false",
         "llm_enabled": "false",
-        "login_enabled": "false",
+        # Every module's flag, by the registry -- `login_email` (A-1)
+        # among them; was `login_enabled` alone, the one module then.
+        **{flag.lower(): "false" for flag in module_flag_keys()},
         "languages": "en,ru",
         "default_language": "en",
         **values,

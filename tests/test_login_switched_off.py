@@ -1,22 +1,25 @@
-"""L-1: with the option `login` off, comms is v4.0.1 (the guard).
+"""L-1: with the options `login` and `login_email` off, comms is v4.0.1
+(the guard).
 
 A product installs a release of comms with its passport unchanged; with
-`login` off nothing of the module may show. Three things are held, each
-against v4.0.1 frozen in a fixture:
+the sign-ins off nothing of their modules may show. Three things are
+held, each against v4.0.1 frozen in a fixture:
 
   - the application's routes (method, path) are v4.0.1's
     (tests/fixtures/routes_v4.0.1.json, taken by _PROBE below from the
     code of the tag ec2ca8d, the same as primer@6bbc1e8's);
   - primer.yaml is v4.0.1's (tests/fixtures/primer_v4.0.1.json: the tag's
-    file parsed -- data, comments do not count) with two changes, nothing
-    else: the option (v4.2) -- `login` in `options` and its two keys in
-    `env` -- and the seam of the product's storage under the option that
-    reads it (v4.3, S-1, the machine's DM-122) -- PRODUCT_STORAGE_ADDRESS
-    with `when: llm`, the rest of the key as it was;
-  - the environment of a v4.0.1 instance plus LOGIN_ENABLED=false and
-    the machine's literal in the secret starts, with v4.0.1's routes;
-    the secret's value changes nothing that starts (its routes, the
-    channel map of /health, every other setting).
+    file parsed -- data, comments do not count) with three changes,
+    nothing else: the option (v4.2) -- `login` in `options` and its two
+    keys in `env` --, the seam of the product's storage under the option
+    that reads it (v4.3, S-1, the machine's DM-122) --
+    PRODUCT_STORAGE_ADDRESS with `when: llm`, the rest of the key as it
+    was --, and the option `login_email` (A-1) -- in `options`, its flag
+    and its pepper in `env`;
+  - the environment of a v4.0.1 instance plus both flags false and the
+    machine's literal in both secrets starts, with v4.0.1's routes; the
+    secrets' values change nothing that starts (its routes, the channel
+    map of /health, every other setting).
 
 The routes are read in a FRESH process that imports app.main under the
 instance's environment, as a process of comms starts: `app` is built
@@ -30,6 +33,10 @@ here. The twin of 3.1 --
 the same route included only with LOGIN_ENABLED true -- green; since
 L-2 that twin is the code (app/main.py), and with the option on the
 start of the sign-in is in the table (TestTheRoutesWithLoginOn).
+A-1: `login_email` out of `options`, its pepper without `when:
+login_email` or `asked` (M8-M10) -- red in TestThePrimerYaml; a route
+included with LOGIN_EMAIL_ENABLED true (M11) -- red in
+TestTheRoutesWithLoginEmailOn: the option has no route yet.
 """
 
 import copy
@@ -63,7 +70,14 @@ _LOGIN_ENV = {
     "LOGIN_ENABLED": {"source": "passport", "key": "options.login"},
     "TELEGRAM_LOGIN_CLIENT_SECRET": {"source": "asked", "when": "login"},
 }
-_NEW_SETTINGS = {key.lower() for key in _LOGIN_ENV}
+# The option `login_email` and what it adds (A-1, the contract's form
+# 4.4 section 1.1): one name, two keys -- the flag and the pepper of the
+# codes, the machine's.
+_LOGIN_EMAIL_ENV = {
+    "LOGIN_EMAIL_ENABLED": {"source": "passport", "key": "options.login_email"},
+    "LOGIN_CODE_PEPPER": {"source": "minted", "when": "login_email"},
+}
+_NEW_SETTINGS = {key.lower() for key in (*_LOGIN_ENV, *_LOGIN_EMAIL_ENV)}
 
 # The one change to a key of v4.0.1's `env` (v4.3.0, S-1, the machine's
 # DM-122): the seam of the product's storage is under the option that
@@ -76,6 +90,7 @@ _LITERAL = "primer-switched-off"
 # Assembled at run time (§0 §10): a value the test can find.
 _TOKEN = "123456" + ":" + "unit-test-login-guard"
 _MARK = "unit" + "-guard-" + "secret-mark"
+_PEPPER = "unit" + "-guard-" + "pepper-mark"
 
 # The instance's values of v4.0.1's settings that an option does not
 # switch, and of the channel keys when the passport switches telegram on.
@@ -86,6 +101,10 @@ _VALUES = {
     "PRODUCT_STORAGE_ADDRESS": "storage:9000",
     "TELEGRAM_BOT_TOKEN": _TOKEN,
     "TELEGRAM_BOT_URL": "https://t.me/unit_guard_bot",
+    "EMAIL_MAILGUN_API_KEY": "key-unit-guard",
+    "EMAIL_MAILGUN_DOMAIN": "mail.example.test",
+    "EMAIL_FROM_ADDRESS": "noreply@mail.example.test",
+    "EMAIL_MAILGUN_REGION": "eu",
 }
 # What compose builds from keys of `env` (tests/test_primer_yaml.py
 # COMPOSED): given as built.
@@ -126,8 +145,12 @@ print(json.dumps({
 """
 
 # The passports of a v4.0.1 instance tried here: every option off, and
-# the channel the module needs on.
-_PASSPORTS = {"none": frozenset(), "telegram": frozenset({"telegram"})}
+# the channel each module needs on.
+_PASSPORTS = {
+    "none": frozenset(),
+    "telegram": frozenset({"telegram"}),
+    "email": frozenset({"email"}),
+}
 
 
 def _instance_env(options: frozenset[str]) -> dict[str, str]:
@@ -158,14 +181,22 @@ def _run(code: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
 
 
 @cache
-def _probe(passport: str, secret: str, login: str = "false") -> dict[str, Any]:
+def _probe(
+    passport: str,
+    secret: str,
+    login: str = "false",
+    login_email: str = "false",
+    pepper: str = _LITERAL,
+) -> dict[str, Any]:
     """What a process of comms starts with: the v4.0.1 instance of
-    `passport` plus the option's flag `login` (off unless said) and
-    `secret`."""
+    `passport` plus the flag of each sign-in -- `login` and `login_email`,
+    off unless said -- and its secret: `secret` and `pepper`."""
     env = {
         **_instance_env(_PASSPORTS[passport]),
         "LOGIN_ENABLED": login,
         "TELEGRAM_LOGIN_CLIENT_SECRET": secret,
+        "LOGIN_EMAIL_ENABLED": login_email,
+        "LOGIN_CODE_PEPPER": pepper,
     }
     done = _run(_PROBE.replace("EXCLUDE", repr(_NEW_SETTINGS)), env)
     assert done.returncode == 0, done.stderr
@@ -198,17 +229,45 @@ class TestTheRoutesWithLoginOn:
         ])
 
 
+class TestTheRoutesWithLoginEmailOn:
+    def test_the_twin_with_login_email_on_has_v401s_routes(self) -> None:
+        """The twin of the guard for `login_email` (A-1): the same
+        instance with the option on -- the channel it needs on, its
+        pepper set -- starts, and its routes are v4.0.1's, nothing else:
+        the option has no route yet. The pair: the option is on in that
+        process, so the guard's off is the flag's work."""
+        switched_on = _probe("email", _LITERAL, login_email="true", pepper=_PEPPER)
+        assert switched_on["routes"] == _ROUTES_V401
+        assert switched_on["details"]["channels"]["email"] == "live"
+        done = _run(
+            "from app.core.config import settings; "
+            "print(settings.login_email_enabled)",
+            {
+                **_instance_env(_PASSPORTS["email"]),
+                "LOGIN_ENABLED": "false",
+                "LOGIN_EMAIL_ENABLED": "true",
+                "LOGIN_CODE_PEPPER": _PEPPER,
+            },
+        )
+        assert (done.returncode, done.stdout.strip()) == (0, "true"), done.stderr
+
+
 class TestTheStart:
     @pytest.mark.parametrize("passport", sorted(_PASSPORTS))
     def test_the_secret_changes_nothing(self, passport: str) -> None:
-        """With the flag false the secret is not read: the machine's
+        """With the flags false the secrets are not read: the machine's
         literal and any other value start the same comms. The pair: the
-        passport reaches the start -- telegram's state is its."""
+        passport reaches the start -- telegram's and email's states are
+        its."""
         switched_off = _probe(passport, _LITERAL)
         assert _probe(passport, _MARK) == switched_off
-        expected = "live" if passport == "telegram" else "not_configured"
-        assert switched_off["details"]["channels"]["telegram"] == expected
+        assert _probe(passport, _LITERAL, pepper=_PEPPER) == switched_off
+        assert _probe(passport, _MARK, pepper="") == switched_off
+        for channel in ("telegram", "email"):
+            expected = "live" if passport == channel else "not_configured"
+            assert switched_off["details"]["channels"][channel] == expected
         assert _MARK not in json.dumps(switched_off)
+        assert _PEPPER not in json.dumps(switched_off)
 
     def test_a_v401_environment_alone_is_refused(self) -> None:
         """LACK: the flag is required -- a v4.0.1 instance's environment
@@ -217,31 +276,37 @@ class TestTheStart:
         done = _run("import app.core.config", _instance_env(frozenset()))
         assert done.returncode == 1
         assert "LOGIN_ENABLED is not set" in done.stderr
+        assert "LOGIN_EMAIL_ENABLED is not set" in done.stderr
         assert "Traceback" not in done.stderr
 
 
 class TestThePrimerYaml:
-    def test_it_is_v401s_the_option_and_the_seam_under_llm(self) -> None:
-        """Data against data, two changes and nothing else: the option
-        and its two keys (v4.2), and the seam of the product's storage
-        under `when: llm` (v4.3, S-1, the machine's DM-122) -- no other
-        key, no other option, no other change to the seam, `provides`,
+    def test_it_is_v401s_the_two_options_and_the_seam_under_llm(self) -> None:
+        """Data against data, three changes and nothing else: the option
+        `login` and its two keys (v4.2), the seam of the product's
+        storage under `when: llm` (v4.3, S-1, the machine's DM-122), and
+        the option `login_email` and its two keys (A-1) -- no other key,
+        no other option, no other change to the seam, `provides`,
         `requires`, `accepts`, the stack and the report as they were. Was
-        test_it_is_v401s_and_the_option, with the first change alone,
-        until S-1 put the seam under its option. The pairs: each change
-        is one -- the login keys are new, and the seam is v4.0.1's, under
+        test_it_is_v401s_the_option_and_the_seam_under_llm, with the first
+        two changes, until A-1 added the third; before it
+        test_it_is_v401s_and_the_option, with the first alone, until S-1
+        put the seam under its option. The pairs: each change is one --
+        the keys of both options are new, and the seam is v4.0.1's, under
         no option, while `llm` is an option of v4.0.1."""
         assert _PRIMER_V401["options"] and _PRIMER_V401["env"]  # the pair
         assert "login" not in _PRIMER_V401["options"]
+        assert "login_email" not in _PRIMER_V401["options"]
         assert set(_LOGIN_ENV).isdisjoint(_PRIMER_V401["env"])
+        assert set(_LOGIN_EMAIL_ENV).isdisjoint(_PRIMER_V401["env"])
         assert set(_STORAGE_UNDER_LLM) <= set(_PRIMER_V401["env"])
         assert all(
             "when" not in _PRIMER_V401["env"][key] for key in _STORAGE_UNDER_LLM
         )
         assert "llm" in _PRIMER_V401["options"]
         expected = copy.deepcopy(_PRIMER_V401)
-        expected["options"] = [*expected["options"], "login"]
-        expected["env"] = {**expected["env"], **_LOGIN_ENV}
+        expected["options"] = [*expected["options"], "login", "login_email"]
+        expected["env"] = {**expected["env"], **_LOGIN_ENV, **_LOGIN_EMAIL_ENV}
         for key, change in _STORAGE_UNDER_LLM.items():
             expected["env"][key] = {**expected["env"][key], **change}
         assert expected == _PRIMER
