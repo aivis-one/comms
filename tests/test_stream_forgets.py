@@ -342,3 +342,62 @@ class TestThePushStream:
         await _run(redis, _empty_and_settled(redis, stream))
         assert await redis.xrange(settings.changes_stream) == before
         assert len(before) == 3  # the pair
+
+
+# =============================================================================
+# FIX F #1 -- a failure of the sweep is one line, and the reading begins
+# =============================================================================
+
+
+def _fails(redis: fakeaioredis.FakeRedis, command: str, error: Exception) -> None:
+    """`command` of the client raises `error` every time."""
+    async def failing(*_args: Any, **_kwargs: Any) -> Any:
+        raise error
+    setattr(redis, command, failing)
+
+
+class TestTheSweepIsCleaning:
+    @pytest.mark.parametrize(("command", "error"), [
+        ("xinfo_groups", TypeError("an answer that does not read")),
+        ("xinfo_groups", ReadOnlyError("You can't write against a read only replica.")),
+        ("xpending_range", ConnectionError("the connection was lost")),
+        ("xdel", ReadOnlyError("You can't write against a read only replica.")),
+    ], ids=["unreadable", "refused", "lost", "xdel-of-its-batch"])
+    async def test_a_failure_is_one_line_and_the_events_flow(
+        self, redis: fakeaioredis.FakeRedis, stream: str,
+        command: str, error: Exception,
+    ) -> None:
+        """History to sweep, then a new event: the sweep fails on its
+        `command`, one stream_sweep_skipped (the class and place, not the
+        words), and the new event is applied all the same."""
+        old = await _history(redis, stream, 2)
+        await redis.xreadgroup(_GROUP, "earlier", {stream: ">"}, count=2)
+        await redis.xack(stream, _GROUP, *old)
+        person = uuid4()
+        await _xadd(redis, stream, "user_upserted", _user_upserted_data(person))
+        real_xdel = redis.xdel
+        _fails(redis, command, error)
+        if command == "xdel":
+            # The sweep's own batch fails; the XDEL after an XACK works.
+            async def xdel(name: Any, *ids: Any) -> Any:
+                if len(ids) > 1:
+                    raise error
+                return await real_xdel(name, *ids)
+            redis.xdel = xdel  # type: ignore[method-assign]
+        with capture_logs() as logs:
+            task = asyncio.ensure_future(StreamConsumer(redis).run())
+            try:
+                async def applied() -> bool:
+                    return await _recipient(person)
+                await _until(applied, task)
+            finally:
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+        (skipped,) = _lines(logs, "stream_sweep_skipped")
+        assert type(error).__name__ in skipped["error"]  # class and place
+        assert str(error) not in json.dumps(skipped)
+        assert _lines(logs, "stream_sweep_failed") == []
+        assert _lines(logs, "stream_swept") == []
+        assert set(old) <= set(await _ids(redis, stream))  # left for next start
+

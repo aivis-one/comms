@@ -116,25 +116,33 @@
 # outcome committed and its XACK made: processed, a duplicate, refused
 # under its key or by its class, dropped -- is deleted (XDEL) right
 # after its XACK, by its id, through the same rule as the XACK (REDIS
-# ITSELF, below; _settle). THE ORDER IS COMMIT, THEN XACK, THEN XDEL:
+# ITSELF, below; _ack_until_done). THE ORDER IS COMMIT, THEN XACK, THEN XDEL:
 # the deletion never comes before the receipt, so a failure of it loses
 # nothing -- the entry is acknowledged and is never handed out again. An
 # entry left pending (held, held behind) and one not yet read are never
-# deleted. THE SWEEP at the start (_sweep) deletes what the group is
-# done with and the stream still holds -- the history before F, and an
-# entry whose XDEL a crash or the refusals cut short: every entry up to
-# the group's last-delivered-id that is not in its pending list. The
+# deleted. THE SWEEP at the start (_sweep) is CLEANING, nothing more: it
+# deletes what the group is done with and the stream still holds -- the
+# history before F, and an entry whose XDEL a crash or the refusals cut
+# short: every entry up to the group's last-delivered-id that is not in
+# its pending list. The
 # order of the two reads is the guarantee: the last-delivered-id FIRST,
 # then the pending list -- an entry handed out between the two has an id
 # past that bound and is not looked at; one acknowledged between the two
-# is done with. Pending of the WHOLE group, not this consumer's.
+# is done with. Pending of the WHOLE group, not this consumer's. A
+# failure of the sweep -- any: a refusal of redis, a lost connection, an
+# answer that does not read -- is one line (stream_sweep_skipped) and the
+# sweep waits for the next start; the reading of the stream begins. It
+# is never retried in place: that rule (REDIS ITSELF) is the XACK's and
+# the XDEL's of an entry, whose order the stream owes; the sweep owes it
+# nothing (_sweep_or_skip).
 # comms:events:changes, the push to the product, is another stream and
 # none of this (deploy/INTEGRATION.md section 10).
 #
 # KNOWN CEILING -- an entry acknowledged but not yet deleted (F).
 # Mechanics: a crash, or _REDIS_REFUSALS_BEFORE_EXIT refusals of the XDEL,
 # between the XACK and the XDEL of an entry leaves it in the stream,
-# acknowledged, until the next start's sweep -- one entry per such stop.
+# acknowledged, until the next start whose sweep goes through -- one
+# entry per such stop.
 # A group destroyed and created again from "0" in that window would read
 # it again: a replay, collapsed by the key for a request, a sync event
 # applied once more.
@@ -142,7 +150,8 @@
 # Task: none -- the window is one entry between two calls of one
 # connection, and the sweep closes it at the next start.
 # Unfreeze trigger: stream_swept with a count above zero at a start that
-# did not follow a crash, an OOM or a failover.
+# did not follow a crash, an OOM or a failover; OR stream_sweep_skipped
+# at start after start.
 # Agreed fix shape: XACKDEL of Redis 8.2 (acknowledge and delete in one
 # call) once comms' Redis is that version.
 # Rejected: MULTI/EXEC of XACK and XDEL -- the tests of the refusals of
@@ -150,7 +159,8 @@
 # XTRIM MINID by the oldest pending entry -- one entry held for good
 # would keep everything after it in the stream.
 #
-# REDIS ITSELF, on the XACK and the XDEL (review 3.14.0, 2.3, N3; F). It is retried IN
+# REDIS ITSELF, on the XACK and the XDEL of an entry (review 3.14.0, 2.3,
+# N3; F) -- not on the sweep, which is skipped instead. It is retried IN
 # PLACE (_until_done), the next entry not taken meanwhile: an entry left
 # pending would be handled again later, over the newer entries behind
 # it. A lost connection, a timeout, a redis loading its data, an OOM and
@@ -204,7 +214,6 @@
 # =============================================================================
 
 import asyncio
-import functools
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -375,7 +384,7 @@ class StreamConsumer:
         notification_request).
         """
         await self.ensure_group()
-        await self._sweep()
+        await self._sweep_or_skip()
         drained = await self._drain_pending()
         logger.info(
             "consumer_started",
@@ -831,14 +840,32 @@ class StreamConsumer:
     async def _delete(self, *entry_ids: str | bytes) -> None:
         await self._redis.xdel(self._stream, *entry_ids)
 
+    async def _sweep_or_skip(self) -> None:
+        """The sweep (WHAT IS DONE WITH LEAVES THE STREAM, the header) as
+        the cleaning it is: any failure of it -- a refusal of redis, a lost
+        connection, an answer that does not read as one -- is ONE line,
+        stream_sweep_skipped (the class and place of the failure, never
+        its text), and the sweep waits for the next start; the reading of
+        the stream begins. A cancellation is not caught."""
+        try:
+            await self._sweep()
+        except Exception as exc:
+            logger.warning(
+                "stream_sweep_skipped",
+                stream=self._stream,
+                group=self._group,
+                error=pipeline_error_of(exc),
+            )
+
     async def _sweep(self) -> int:
         """Delete every entry the group is done with that the stream still
         holds (WHAT IS DONE WITH LEAVES THE STREAM, the header): up to the
         group's last-delivered-id -- read FIRST -- and not in its pending
         list -- read after it, every consumer's. In batches of
-        _SWEEP_BATCH; each call of redis by the rule of the XACK
-        (_until_done). How many it deleted; a line when any."""
-        groups = await self._asked(lambda: self._redis.xinfo_groups(self._stream))
+        _SWEEP_BATCH; each call of redis once -- a failure ends the sweep
+        (_sweep_or_skip), never retried in place: the sweep owes the order
+        of the stream nothing. How many it deleted; a line when any."""
+        groups = await self._redis.xinfo_groups(self._stream)
         (group,) = [g for g in groups if _text(g.get("name")) == self._group]
         bound = _text(group.get("last-delivered-id"))
         if bound in ("", "0-0"):
@@ -847,10 +874,10 @@ class StreamConsumer:
         cursor = "-"
         while True:
             liveness.step()
-            page = await self._asked(functools.partial(
-                self._redis.xpending_range, self._stream, self._group,
+            page = await self._redis.xpending_range(
+                self._stream, self._group,
                 min=cursor, max="+", count=_SWEEP_BATCH,
-            ))
+            )
             pending.update(_text(row["message_id"]) for row in page)
             if len(page) < _SWEEP_BATCH:
                 break
@@ -859,18 +886,15 @@ class StreamConsumer:
         low = "-"
         while True:
             liveness.step()
-            batch = await self._asked(functools.partial(
-                self._redis.xrange, self._stream, min=low, max=bound,
-                count=_SWEEP_BATCH,
-            ))
+            batch = await self._redis.xrange(
+                self._stream, min=low, max=bound, count=_SWEEP_BATCH,
+            )
             done_with = [
                 _text(entry_id) for entry_id, _fields in batch
                 if _text(entry_id) not in pending
             ]
             if done_with:
-                await self._asked(functools.partial(
-                    self._redis.xdel, self._stream, *done_with,
-                ))
+                await self._redis.xdel(self._stream, *done_with)
                 deleted += len(done_with)
             if len(batch) < _SWEEP_BATCH:
                 break
@@ -881,21 +905,6 @@ class StreamConsumer:
                 deleted=deleted,
             )
         return deleted
-
-    async def _asked(self, call: Callable[[], Awaitable[Any]]) -> Any:
-        """One call of redis for the sweep, by the rule of the XACK
-        (_until_done), and its answer."""
-        answer: list[Any] = []
-
-        async def ask() -> None:
-            answer.append(await call())
-
-        await self._until_done(
-            "sweep", ask,
-            failed="stream_sweep_failed",
-            done_after_retry="stream_swept_after_retry",
-        )
-        return answer[-1]
 
 
 def _retryable(exc: BaseException) -> bool:

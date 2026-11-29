@@ -97,6 +97,23 @@ async def _command(reader: asyncio.StreamReader) -> list[str] | None:
     return parts
 
 
+def _bulk(text: str) -> bytes:
+    return b"$%d\r\n%s\r\n" % (len(text), text.encode())
+
+
+# XINFO GROUPS of redis 7 (RESP2) for one group just made: name,
+# consumers, pending, last-delivered-id, entries-read (nil), lag.
+_GROUP_JUST_MADE = (
+    b"*1\r\n*12\r\n"
+    + _bulk("name") + _bulk("comms")
+    + _bulk("consumers") + b":0\r\n"
+    + _bulk("pending") + b":0\r\n"
+    + _bulk("last-delivered-id") + _bulk("0-0")
+    + _bulk("entries-read") + b"$-1\r\n"
+    + _bulk("lag") + b":0\r\n"
+)
+
+
 @asynccontextmanager
 async def _live(seen: list[list[str]]) -> AsyncIterator[int]:
     """Answer like redis does for an empty stream: XREADGROUP with BLOCK
@@ -107,7 +124,12 @@ async def _live(seen: list[list[str]]) -> AsyncIterator[int]:
 
     Until review 3.14.0 every command but XREADGROUP got OK, a PING
     among them -- right while the client sent none; since it checks its
-    connections, an OK to the PING is a broken connection to it."""
+    connections, an OK to the PING is a broken connection to it. Since F
+    the consumer reads XINFO GROUPS at its start, for its sweep
+    (app/transport/consumer.py _sweep): it is answered as redis 7 answers
+    it for a group just made on an empty stream -- one group,
+    last-delivered-id 0-0 --, never OK, which no redis answers to it and
+    redis-py cannot read."""
 
     async def handle(
         reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
@@ -124,6 +146,8 @@ async def _live(seen: list[list[str]]) -> AsyncIterator[int]:
                     writer.write(b"*-1\r\n")
                 elif name == "PING":
                     writer.write(b"+PONG\r\n")
+                elif name == "XINFO" and command[1].upper() == "GROUPS":
+                    writer.write(_GROUP_JUST_MADE)
                 else:
                     writer.write(b"+OK\r\n")
                 await writer.drain()
@@ -298,7 +322,7 @@ class TestTheConsumer:
         block: the loop keeps reading; nothing is raised."""
         seen: list[list[str]] = []
         async with _live(seen) as port:
-            with _redis_at(port):
+            with _redis_at(port), capture_logs() as logs:
                 task = asyncio.create_task(run_consumer_loop())
                 try:
                     await _until(lambda: task.done() or sum(
@@ -314,6 +338,10 @@ class TestTheConsumer:
         assert str(_BLOCK_MS) in blocking[0]
         # The pair: the connection was checked on the wire (health check).
         assert ["PING"] in seen
+        # F: the sweep read the group as redis answers it -- through, not
+        # skipped (FIX F #1).
+        assert ["XINFO", "GROUPS", settings.comms_events_stream] in seen
+        assert [e for e in logs if e["event"] == "stream_sweep_skipped"] == []
 
 
 class TestTheProcess:
