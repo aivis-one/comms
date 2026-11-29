@@ -47,6 +47,7 @@ from app.core.exceptions import ProfileError
 from app.profile import loader
 from app.profile.loader import (
     CHANNEL_NAMES,
+    DELIVERY,
     LANES,
     PUSH_ON,
     RECIPIENT_SCHEDULE,
@@ -260,6 +261,7 @@ class TestTheTypeRecordTable:
         assert _ticked(rows["lane"][1]) == set(LANES)
         assert _ticked(rows["push_on"][1]) == set(PUSH_ON)
         assert _ticked(rows["recipient_schedule"][1]) == set(RECIPIENT_SCHEDULE)
+        assert _ticked(rows["delivery"][1]) == set(DELIVERY)
         assert _ticked(rows["channels"][1]) == set(CHANNEL_NAMES)
 
     def test_the_bounds_are_the_codes(self) -> None:
@@ -280,7 +282,8 @@ class TestTheTypeRecordTable:
         and on an llm type in turn -- and compared with the marks."""
         samples: dict[str, Any] = {
             "category": "c", "lane": "bulk", "push_on": "outcome",
-            "recipient_schedule": "bypass", "expires_after": "10m",
+            "recipient_schedule": "bypass", "delivery": "every",
+            "expires_after": "10m",
             "retry_max_attempts": 2, "retry_backoff_seconds": 1,
             "answer_keep": "1h", "max_body_chars": 10, "max_audio_bytes": 10,
         }

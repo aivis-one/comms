@@ -729,6 +729,27 @@ class LLMCall(Base):
     )
 
 
+class FirstWithAddressJob(Base):
+    """A job whose type declared `delivery: first_with_address` (B).
+
+    The type's rule AT INTAKE -- a snapshot like notifications.channels:
+    a profile changed between intake and resolve does not change which
+    channels an accepted job is delivered through. One row per such job,
+    written at intake beside it; no row is the default rule, `every`.
+    The one reader is app/engine/service.py resolve_notification.
+
+    The writers of this row: intake (insert), the cascade of the job's
+    deletion. Migration 0044.
+    """
+
+    __tablename__ = "first_with_address_jobs"
+
+    notification_id: Mapped[UUID] = mapped_column(
+        ForeignKey("notifications.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+
+
 class LLMAnswer(Base):
     """The model's answer to an llm job, and who gave it (P5-1, §14.12).
 

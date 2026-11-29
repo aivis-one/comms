@@ -106,6 +106,23 @@ class RecipientSchedule(StrEnum):
     BYPASS = "bypass"
 
 
+class Delivery(StrEnum):
+    """Which of a type's channels a recipient is delivered through (B):
+    the values of the profile field `delivery`, default first
+    (app/profile/loader.py DELIVERY). A job keeps the value it was
+    accepted with -- a row of first_with_address_jobs, absent for
+    `every`; the one reader is app/engine/service.py
+    resolve_notification. A rule of comms over the recipient's
+    addresses, never a condition over the letter.
+    """
+
+    # Every channel of the type, as before the field existed (default).
+    EVERY = "every"
+    # in_app when listed, plus the first external channel of the list
+    # that is on for the instance and has the recipient's address.
+    FIRST_WITH_ADDRESS = "first_with_address"
+
+
 class PushOn(StrEnum):
     """What a type pushes back to the product (spec §7.4): the values of
     the profile field `push_on`, in the order the schema publishes them

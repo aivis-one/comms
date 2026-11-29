@@ -129,6 +129,7 @@ fields further, and do not repeat them.
 |---|---|---|---|
 | `category` | a non-empty string, at most 50 characters -- the product's own key, never interpreted (not on an llm type) | none | the preference category: a recipient who muted it is not sent the type (section 6); a type without one is never muted |
 | `channels` | a non-empty list of distinct names from `email`, `in_app`, `llm`, `telegram`; `llm` goes alone | `[in_app]` | where the type is delivered; a request never names a channel |
+| `delivery` | one of `every`, `first_with_address` (not on an llm type); `first_with_address` needs a channel besides the inbox | `every` | which of the channels a recipient gets: each one, or `in_app` and the first other channel with their address (`delivery`, below) |
 | `lane` | one of `interactive`, `critical`, `normal`, `bulk` | `normal` | the lane its jobs travel in (`lane`, below) |
 | `push_on` | one of `outcome`, `outcome_and_deferral`, `none` | `none` | what comes back on the push stream (section 10) |
 | `recipient_schedule` | one of `respect`, `bypass` (not on an llm type) | `respect` | whether its deliveries wait for the recipient's allowed periods (`recipient_schedule`, below) |
@@ -297,6 +298,49 @@ later", `expiry_at` behave as for any type.
 The value is taken when the request is accepted: a job keeps the one
 its type had then, whatever a later profile says.
 
+### `delivery` -- the first channel with the recipient's address
+
+A type routed to several outside channels sends each recipient a
+message in each of them -- and a person without Telegram is a failed
+`no_address` delivery in Telegram every time. A type that needs to reach
+the person once, by whatever they have, declares:
+
+    delivery: first_with_address
+
+| value | a recipient's deliveries |
+|---|---|
+| `every` | one in each channel of `channels` -- the default, for a type that does not declare it |
+| `first_with_address` | `in_app`, when `channels` lists it, plus ONE of the other channels: the first in the order of `channels` that is on for the instance and has the recipient's address |
+
+Example: `channels: [in_app, telegram, email]` -- the inbox, plus
+Telegram for a person with a Telegram id, else e-mail.
+
+What has an address: Telegram -- a Telegram id; e-mail -- an address
+comms can send to, which is not one with a line break, a space, a comma
+or a semicolon, or without an `@` between two parts (the address book,
+section 7, takes these; such an address counts as none). A channel
+switched off on the instance (section 3a) is passed over like one
+without an address.
+
+When none of the channels that are on has the recipient's address, the
+recipient still gets ONE delivery, in the first of them, and it is
+`failed`, `no_address` -- your address book's gap, seen in the journal
+and by key (section 8); it is no failure of the channel in its health
+(section 5). When none of the type's channels besides `in_app` is on at
+all, that one delivery is in the first of them and ends in "channel
+unavailable" (section 3a). A recipient who muted the type's category
+gets nothing, as with `every`: comms does not move on to another
+channel for them.
+
+The channel is chosen when the job is resolved, once per recipient, by
+the addresses and the instance's channels as they are then; a delivery
+keeps its channel to the end, so an address that comes or goes while it
+waits does not move it. The value of the field is taken when the
+request is accepted, like `recipient_schedule`. A type that declares
+`first_with_address` with `in_app` alone in `channels` -- nothing to
+choose from -- refuses the start, named; so does the field on an llm
+type.
+
 ## 3a. How a product declares its channels
 
 Every product has a different set of delivery channels, and a channel
@@ -334,7 +378,9 @@ the delivery row, whose `error_message` names the flag:
 
 The job's other channels go as usual: a job for `[in_app, email]` with
 email off is `partial_sent`, its `in_app` delivery `sent`; a job whose
-every channel is off is `failed`. It is never reported as a success. An
+every channel is off is `failed`. A type that declares
+`delivery: first_with_address` passes a switched-off channel over for
+the next one (section 3, `delivery`). It is never reported as a success. An
 llm job with the llm channel off is accepted the same way -- its
 `llm_audio` link included, which is then not checked against the
 product's storage (section 11) and never fetched -- and its one

@@ -58,6 +58,7 @@ from sqlalchemy import (
     ColumnElement,
     Select,
     any_,
+    bindparam,
     case,
     delete,
     exists,
@@ -68,15 +69,21 @@ from sqlalchemy import (
     tuple_,
     update,
 )
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
+from sqlalchemy.types import Uuid
 
 from app.audience.models import Recipient
 from app.audience.prefs import muted_recipient_ids
 from app.audience.schedule import recipient_deferred_until
-from app.core.channels import LLM_BODY_DOWNLOAD_TIMEOUT, body_link_allowed
+from app.core.channels import (
+    LLM_BODY_DOWNLOAD_TIMEOUT,
+    ChannelState,
+    body_link_allowed,
+)
 from app.core.config import settings
 from app.core.constants import MAX_LLM_LETTER_CHARS
 from app.core.database import is_unique_violation_of, wait_for_attempts
@@ -108,8 +115,10 @@ from app.engine.formatters import (
     Sent,
     get_formatter,
     get_model_channel,
+    has_address,
 )
 from app.engine.models import (
+    FirstWithAddressJob,
     IntakeOutcome,
     LLMAnswer,
     LLMCall,
@@ -121,7 +130,13 @@ from app.engine.models import (
 from app.engine.resolver import resolve_targets
 from app.engine.wake import signal_lane
 from app.profile.loader import MAX_DURATION_DAYS, is_llm_route, longest_llm_list
-from app.profile.registry import Decided, Layer, RecipientSchedule, registry
+from app.profile.registry import (
+    Decided,
+    Delivery,
+    Layer,
+    RecipientSchedule,
+    registry,
+)
 
 logger = structlog.get_logger()
 
@@ -943,6 +958,11 @@ async def create_notification(
     )
     session.add(notification)
     await session.flush()
+    if record.value("delivery") == Delivery.FIRST_WITH_ADDRESS:
+        # The type's rule AT INTAKE (B): a snapshot like `channels`; no
+        # row is `every`. The loader refuses the field on an llm type.
+        session.add(FirstWithAddressJob(notification_id=notification.id))
+        await session.flush()
     if llm is not None and llm_encoded is not None:
         # The letter, its hash and the type's key sets and answer term,
         # AT INTAKE (P5-1): a snapshot like `channels`.
@@ -1123,13 +1143,22 @@ async def resolve_notification(
             )
             return []
 
-    # The channels the profile routed the type to at intake.
+    # The channels the profile routed the type to at intake, and the rule
+    # among them, at intake too (B): a row of first_with_address_jobs,
+    # none for `every`.
     channels = notification.channels
+    routes: dict[UUID, list[str]]
+    if await session.get(FirstWithAddressJob, notification.id) is None:
+        routes = {recipient_id: channels for recipient_id in recipient_ids}
+    else:
+        routes = await _first_with_address_routes(
+            session, channels, recipient_ids,
+        )
 
     # Create delivery records.
     deliveries: list[NotificationDelivery] = []
     for recipient_id in recipient_ids:
-        for channel in channels:
+        for channel in routes[recipient_id]:
             delivery = NotificationDelivery(
                 notification_id=notification.id,
                 recipient_id=recipient_id,
@@ -1155,6 +1184,85 @@ async def resolve_notification(
     )
 
     return deliveries
+
+
+async def _first_with_address_routes(
+    session: AsyncSession,
+    channels: list[str],
+    recipient_ids: list[UUID],
+) -> dict[UUID, list[str]]:
+    """The channels of each recipient under `delivery: first_with_address`
+    (B): in_app when the type lists it, plus ONE external channel -- the
+    first of the list that is on for this instance and has the
+    recipient's address (has_address, the channel's own gate).
+
+    No such channel -- the recipient has no address in any channel that
+    is on -- is still one delivery, into the first external channel that
+    is on: its formatter ends it failed, no_address, the product's data
+    defect seen in the journal. No external channel on at all is one
+    delivery into the first external channel of the list, which ends in
+    "channel unavailable" as every delivery into a switched-off channel
+    does. The order is the list's; the loader refuses the rule on a type
+    with in_app alone, so the list has an external channel.
+
+    The addresses of the whole audience come in ONE read, the ids as one
+    array parameter: no query per recipient, and no bind parameter per
+    recipient either (the wire's 32767 -- the KNOWN CEILING of
+    app/audience/prefs.py muted_recipient_ids is not repeated here).
+
+    KNOWN CEILING (acknowledged by design, do not "fix" ad hoc):
+      1. Mechanics: the channel is chosen HERE, at resolve, by the
+         addresses and the channel flags as they are now. A delivery can
+         wait long after it (the schedule gate holds it for hours, a
+         transient retry backs off): an address that goes away meanwhile
+         ends it failed no_address, a flag switched off by a restart ends
+         it in "channel unavailable", and an address that appears in
+         another channel is not used.
+      2. Status: acknowledged by design.
+      3. Task: none -- the form of v4.4 (section 2) decides the channel
+         per recipient once; no change of channel after resolve was
+         asked for.
+      4. Reopen when: the journal shows deliveries of first_with_address
+         jobs ending no_address or "channel unavailable" while the
+         recipient had an address in another channel that was on at the
+         time of the attempt.
+      5. Agreed fix shape: choose again at the attempt, for a delivery
+         that has not yet been attempted, before the formatter is asked.
+      6. Rejected: moving a waiting delivery to another channel -- a
+         delivery's channel is its identity (the journal's rows, the
+         inbox, the push, the read by key), and a delivery that changes
+         channel rewrites that history.
+    """
+    live = {
+        name for name, state in settings.channel_states.items()
+        if state == ChannelState.LIVE
+    }
+    external = [c for c in channels if c != DeliveryChannel.IN_APP]
+    switched_on = [c for c in external if c in live]
+    rows = await session.execute(
+        select(Recipient.id, Recipient.telegram_id, Recipient.email).where(
+            Recipient.id == any_(
+                bindparam("recipient_ids", recipient_ids, ARRAY(Uuid)),
+            ),
+        )
+    )
+    addresses = {row.id: (row.telegram_id, row.email) for row in rows}
+    routes: dict[UUID, list[str]] = {}
+    for recipient_id in recipient_ids:
+        # Every resolved recipient has its row: a recipient is never
+        # deleted, only tombstoned (app/audience/sync.py).
+        telegram_id, email = addresses[recipient_id]
+        chosen = next(
+            (
+                channel for channel in switched_on
+                if has_address(channel, telegram_id=telegram_id, email=email)
+            ),
+            switched_on[0] if switched_on else external[0],
+        )
+        routes[recipient_id] = [
+            c for c in channels if c == DeliveryChannel.IN_APP or c == chosen
+        ]
+    return routes
 
 
 async def deliver_notification(

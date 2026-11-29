@@ -567,9 +567,10 @@ class TelegramFormatter:
                 the deep link cannot be encoded (item 3), or the
                 Telegram API reports a permanent failure.
         """
-        # NULL is "no chat" (F1.4); a 0 can no longer arrive
-        # (ck_recipients_telegram_id_not_zero).
-        if recipient.telegram_id is None:
+        # The channel's address gate (_telegram_chat), the one the choice
+        # of a channel asks too (has_address, B).
+        chat_id = _telegram_chat(recipient.telegram_id)
+        if chat_id is None:
             raise NoAddressError("Recipient has no telegram_id")
 
         # Lazy import: aiogram types only needed on the real send path.
@@ -684,7 +685,7 @@ class TelegramFormatter:
 
         try:
             await self._bot.send_message(
-                chat_id=recipient.telegram_id,
+                chat_id=chat_id,
                 text=text,
                 parse_mode=ParseMode.HTML,
                 reply_markup=keyboard,
@@ -861,6 +862,8 @@ class EmailFormatter:
     ) -> bool | Sent:
         """Send one email; True (or Sent, TPL-1) when the provider
         accepted it."""
+        # The value behind has_address(email): the gate and the address
+        # are one function (_usable_email_address).
         address = _usable_email_address(recipient.email)
         if address is None:
             # The recipient snapshot arrives over the bus and an address
@@ -1699,6 +1702,43 @@ def _usable_email_address(value: str | None) -> str | None:
     if any(ch in address for ch in _EMAIL_LIST_SEPARATORS):
         return None
     return address
+
+
+def _telegram_chat(value: int | None) -> int | None:
+    """The recipient's Telegram chat, or None when there is none. NULL is
+    "no chat" (F1.4); a 0 cannot arrive (ck_recipients_telegram_id_not_zero),
+    so the stored value is the chat."""
+    return value
+
+
+# THE ADDRESS GATE OF EVERY EXTERNAL CHANNEL (B), one per channel. The
+# channel's formatter refuses a recipient its gate says no to (failed,
+# no_address), and resolve_notification asks the same gate when a type's
+# `delivery: first_with_address` picks the recipient's channel
+# (app/engine/service.py) -- one question in one place, so the channel
+# picked is never one its formatter would refuse for want of an address.
+# Keyed by every channel but in_app (the inbox needs no address) and
+# llm (no recipient): a test holds the keys to that set both ways.
+_ADDRESS_GATES: dict[str, Callable[[int | None, str | None], bool]] = {
+    DeliveryChannel.TELEGRAM: (
+        lambda telegram_id, email: _telegram_chat(telegram_id) is not None
+    ),
+    DeliveryChannel.EMAIL: (
+        lambda telegram_id, email: _usable_email_address(email) is not None
+    ),
+}
+
+# The channels that take a recipient's outside address -- the keys of
+# _ADDRESS_GATES, for the readers that ask "is this channel external".
+EXTERNAL_CHANNELS: frozenset[str] = frozenset(_ADDRESS_GATES)
+
+
+def has_address(
+    channel: str, *, telegram_id: int | None, email: str | None,
+) -> bool:
+    """Whether a recipient with these address-book fields can be sent to
+    through the external `channel` -- the channel's own gate."""
+    return _ADDRESS_GATES[channel](telegram_id, email)
 
 
 def _address_defect(value: str | None) -> str:

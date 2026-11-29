@@ -60,9 +60,13 @@
 # link to (P5-2) is held to `max_audio_bytes`. llm shares a type
 # with no other channel, and the fields that concern a person --
 # `category` (the mute gate), `recipient_schedule` (the person's hours),
-# `max_body_chars` (the letter for people) -- are refused on it when
-# declared; `answer_keep` and `max_audio_bytes` are refused when declared
-# on a type for people.
+# `max_body_chars` (the letter for people), `delivery` (the person's
+# channels) -- are refused on it when declared; `answer_keep` and
+# `max_audio_bytes` are refused when declared on a type for people.
+#
+# DELIVERY first_with_address (B) picks among the type's EXTERNAL
+# channels -- every one but in_app -- so a type for people that declares
+# it with in_app alone has nothing to pick from: refused, named.
 # The kind is a SHAPE of the record, not a condition: nothing in it reads
 # a message. The answer is kept by duration, not by a storage class: the
 # owner's decision (§14.12 item 5) is a term per type, and no class set
@@ -76,7 +80,10 @@
 # ACCEPTED: the channel is an option of the instance, and a delivery
 # into it ends in the outcome "channel unavailable" while the type's
 # other channels go on (owner's decision 05.11; the product guards the
-# channel it needs by its own options_required). The channel-name check
+# channel it needs by its own options_required) -- except under
+# `delivery: first_with_address`, which passes over a switched-off
+# channel like one without the recipient's address (B,
+# app/engine/service.py resolve_notification). The channel-name check
 # against the capability registry is the same enumeration check every
 # channel list gets. A broken flag or key set is not checked here at
 # all: the settings validator refuses it before this module runs
@@ -233,6 +240,7 @@ from app.core.lanes import Lane
 from app.core.sanitize import exception_text
 from app.profile.registry import (
     Decided,
+    Delivery,
     Layer,
     ProfileRegistry,
     PushOn,
@@ -290,6 +298,12 @@ CHANNEL_NAMES: tuple[str, ...] = tuple(
 # name, with the one explanation below (G1 item 4).
 _UNRENDERED_CHANNEL = "in_app"
 
+# The inbox channel, the one channel of a type for people that is not
+# EXTERNAL: `delivery: first_with_address` (B) keeps it and picks among
+# the rest. Its own name, not _UNRENDERED_CHANNEL's: that one answers
+# "renders no template", this one "is no outside address".
+_IN_APP = "in_app"
+
 
 def _unrendered_complaint(path: str) -> str:
     """Why a sheet for in_app is refused -- base and overlay alike."""
@@ -334,6 +348,14 @@ RECIPIENT_SCHEDULE: tuple[str, ...] = tuple(
     value.value for value in RecipientSchedule
 )
 _DEFAULT_RECIPIENT_SCHEDULE = RecipientSchedule.RESPECT.value
+
+# Which of a type's channels a recipient gets (B): one value of a closed
+# set, like recipient_schedule -- a rule comms applies over the
+# recipient's addresses, never a condition the profile writes. The
+# values are the registry's Delivery; the default is today's behavior,
+# every channel of the list.
+DELIVERY: tuple[str, ...] = tuple(value.value for value in Delivery)
+_DEFAULT_DELIVERY = Delivery.EVERY.value
 
 # Duration literal: a positive integer and one unit letter. No
 # fractions, no compound forms ("1h30m"), no bare numbers -- a bare
@@ -719,7 +741,9 @@ _DEFAULT_MAX_AUDIO_BYTES = 2 * 1024 * 1024
 
 # The fields that concern a person, refused when DECLARED on an llm
 # kind -- it has no person: no mute, no hours, no letter for people.
-_PERSON_FIELDS = ("category", "max_body_chars", "recipient_schedule")
+_PERSON_FIELDS = (
+    "category", "delivery", "max_body_chars", "recipient_schedule",
+)
 
 
 def is_llm_route(channels: tuple[str, ...] | list[str]) -> bool:
@@ -897,6 +921,15 @@ _FIELDS: dict[str, _Field] = {
         default=lambda: (
             _DEFAULT_RECIPIENT_SCHEDULE,
             "comms default: recipient_schedule not declared",
+        ),
+    ),
+    # Which of the channels a recipient gets (B): every one, or in_app
+    # plus the first external one with the recipient's address.
+    # Snapshotted onto each job at intake (first_with_address_jobs).
+    "delivery": _Field(
+        check=_one_of(DELIVERY),
+        default=lambda: (
+            _DEFAULT_DELIVERY, "comms default: delivery not declared",
         ),
     ),
     # How long a request of this type stays deliverable.
@@ -1410,7 +1443,8 @@ def _check_kinds(
 ) -> None:
     """The llm kind's shape (see the header): llm alone in `channels`,
     `llm_sets` exactly on that kind, no person's field declared on it,
-    no `answer_keep` declared off it."""
+    no `answer_keep` declared off it; and `delivery: first_with_address`
+    only on a type with a channel besides in_app."""
     for key, record in types.items():
         channels = record.value("channels")
         llm_sets = record.fields["llm_sets"]
@@ -1431,6 +1465,17 @@ def _check_kinds(
                         f"no recipient -- remove the field",
                     ))
             continue
+        if (
+            record.value("delivery") == Delivery.FIRST_WITH_ADDRESS
+            and all(channel == _IN_APP for channel in channels)
+        ):
+            violations.append(Violation(
+                _TYPES_FILE, key, "delivery",
+                f"type {key!r} declares `delivery: "
+                f"{Delivery.FIRST_WITH_ADDRESS.value}` but routes to "
+                f"{_IN_APP!r} alone; the rule picks among the channels "
+                f"besides {_IN_APP!r} -- add one, or remove the field",
+            ))
         if LLM_CHANNEL in channels:
             violations.append(Violation(
                 _TYPES_FILE, key, "channels",
