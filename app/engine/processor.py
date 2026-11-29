@@ -151,7 +151,7 @@ from app.engine.service import (
     delete_terminal_notifications_batch,
     deliver_notification,
     first_waiting_delivery,
-    forget_llm_letter,
+    forget_letters,
     purge_llm_answers,
     resolve_notification,
     rollup_notification,
@@ -1024,7 +1024,7 @@ async def _close_at_ceiling(
             # Nothing to fold: the resolve failed (branch (a) above).
             notification.status = NotificationStatus.FAILED
             journal.record_job(session, notification, JournalStep.CEILING)
-            await forget_llm_letter(session, notification)
+            await forget_letters(session, notification)
             return 0
     closed = await close_waiting_deliveries(
         session,

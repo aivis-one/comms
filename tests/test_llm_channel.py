@@ -1363,9 +1363,14 @@ class TestTheChecks:
                 id=job_id,
             )
 
-    async def test_only_the_llm_delivery_has_no_recipient(
+    async def test_no_channel_but_llm_and_email_goes_without_a_recipient(
         self, provider: _Provider, db_session: Any,
     ) -> None:
+        """Was test_only_the_llm_delivery_has_no_recipient: right until A-3
+        let an email go without one -- a letter to an address outside the
+        address book (migration 0045, tests/test_login_letter.py). What it
+        held still holds: telegram never goes without a recipient, llm
+        never with one."""
         from tests.helpers import create_recipient
 
         job_id = await self._people_job()
@@ -1386,9 +1391,12 @@ class TestTheChecks:
             id=job_id, r=recipient.id,
         )
 
-    async def test_the_journal_names_a_recipient_except_on_llm(
+    async def test_the_journal_names_a_recipient_but_on_llm_and_email(
         self, provider: _Provider,
     ) -> None:
+        """Was test_the_journal_names_a_recipient_except_on_llm: right until
+        A-3 (migration 0045) let an email's row go without one. What it
+        held still holds: telegram's row names its recipient, llm's never."""
         job_id = await self._people_job()
         await self._refused(
             "ck_transitions_subject_shape",

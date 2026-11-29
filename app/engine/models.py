@@ -381,11 +381,14 @@ class NotificationDelivery(UUIDMixin, Base):
     )
 
     # De-domainization: points at the sync-projection recipient
-    # (= product user id), not a product-local users table. NULL exactly
-    # on the llm channel (P5-1): the model is not a person of the
+    # (= product user id), not a product-local users table. NULL on the
+    # llm channel always (P5-1): the model is not a person of the
     # address book, and its delivery is not a recipient's -- forgetting,
     # the inbox and the gates, all of which ask by recipient, never meet
-    # it. CHECK ck_deliveries_recipient_by_channel (migration 0026).
+    # it. NULL too on the email delivery of a job of the target
+    # "address" (A-3): a letter to an address outside the address book,
+    # met by none of them alike. CHECK ck_deliveries_recipient_by_channel
+    # (migrations 0026, 0045).
     recipient_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("recipients.id", ondelete="CASCADE"),
         nullable=True,
@@ -806,3 +809,37 @@ class LLMAnswer(Base):
     keep_until: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False,
     )
+
+
+class LoginLetter(Base):
+    """The letter of a sign-in by a code (A-3): what its one delivery
+    needs that the job does not keep.
+
+    One row per job of the target "address" (app/engine/constants.py
+    ADDRESS_TARGET), written at intake beside the job, in the start's
+    transaction (app/engine/login_letter.py). THE ADDRESS as it was
+    entered -- the letter goes there; THE CODE masked with the pepper
+    and the job's id (app/login/codes.py mask_code); a link's label;
+    the language of the letter. The three that tell of a person -- the
+    address, the code, the label -- are cleared at the job's outcome
+    (app/engine/service.py forget_login_letter), under the job's row
+    lock; the language stays with the row.
+
+    The writers of this row: intake (insert), the outcome (address,
+    code and label -> NULL), the cascade of the job's deletion.
+    """
+
+    __tablename__ = "login_letters"
+
+    notification_id: Mapped[UUID] = mapped_column(
+        ForeignKey("notifications.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    # NULL once the job has its outcome (ck_login_letters_cleared).
+    address: Mapped[str | None] = mapped_column(String(320), nullable=True)
+    # Six digits, masked; NULL with the address.
+    code: Mapped[str | None] = mapped_column(String(6), nullable=True)
+    # A link's only; NULL once the job has its outcome.
+    link_label: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    # One of the instance's LANGUAGES, chosen at the start.
+    language: Mapped[str] = mapped_column(String(3), nullable=False)

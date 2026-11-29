@@ -228,6 +228,7 @@ from app.core.bounds import (
 from app.core.channels import CHANNEL_SPECS
 from app.core.constants import (
     DOMAIN_LITERAL_PATTERNS,
+    LOGIN_LETTER_TYPE,
     MAX_BODY_LEN,
     MAX_CATEGORY_LEN,
     MAX_LLM_AUDIO_BYTES,
@@ -728,6 +729,8 @@ def _check_channels(value: Any) -> str | None:
 # whose channels are exactly this one is of the llm kind.
 LLM_CHANNEL = "llm"
 _LLM_ROUTE = (LLM_CHANNEL,)
+# The channel of the sign-in's letter (A-3, login_letter_problems).
+_EMAIL_CHANNEL = "email"
 
 # How long an llm answer is kept when the type does not say (P5-1,
 # spec §14.12 item 5: "a short default"): a day covers a product that
@@ -2252,6 +2255,58 @@ def install_overlay(
     )
 
 
+# The fields of the sign-in's letter that its texts are made of: an
+# email's subject and body (A-3). Without either the letter would go
+# with the job's stored text, which for this type is empty.
+_LOGIN_LETTER_FIELDS = ("subject", "body")
+
+
+def login_letter_problems(
+    profile: Profile, languages: Sequence[str],
+) -> list[str]:
+    """What keeps the profile from carrying the letter of a sign-in by a
+    code (A-3, the contract's form 4.4, part A 1.5), asked only with
+    LOGIN_EMAIL_ENABLED true: the type LOGIN_LETTER_TYPE declared, its
+    channels exactly [email], its lane interactive, and an email subject
+    and body in every one of `languages` -- the instance's LANGUAGES: the
+    start may name any of them. Each problem names the type and what is
+    missing; empty when the profile is good."""
+    record = profile.types.get(LOGIN_LETTER_TYPE)
+    if record is None:
+        return [
+            f"type {LOGIN_LETTER_TYPE} is not declared: the option "
+            f"login_email sends its code by a letter of that type -- "
+            f"channels [email], lane interactive, an email subject and "
+            f"body in every language of LANGUAGES"
+        ]
+    problems: list[str] = []
+    channels = list(record.value("channels"))
+    if channels != [_EMAIL_CHANNEL]:
+        problems.append(
+            f"type {LOGIN_LETTER_TYPE}: channels {channels} -- the letter "
+            f"of a sign-in goes by email alone: channels [email]"
+        )
+    if record.value("lane") != Lane.INTERACTIVE:
+        problems.append(
+            f"type {LOGIN_LETTER_TYPE}: lane {record.value('lane')} -- a "
+            f"code someone waits for goes in the lane interactive"
+        )
+    for language in languages:
+        sheet = profile.templates.get(language, {}).get(LOGIN_LETTER_TYPE, {})
+        email = sheet.get(_EMAIL_CHANNEL, {})
+        missing = [
+            field for field in _LOGIN_LETTER_FIELDS
+            if not isinstance(email.get(field), str)
+        ]
+        if missing:
+            problems.append(
+                f"type {LOGIN_LETTER_TYPE}: no email {' and '.join(missing)} "
+                f"in {language} -- every language of LANGUAGES has the "
+                f"letter's subject and body"
+            )
+    return problems
+
+
 def install_profile_from_settings() -> bool:
     """Startup entry point: load the profile from TEMPLATES_DIR, then
     the text overlay from TEMPLATES_OVERLAY_DIR when it is set.
@@ -2285,6 +2340,19 @@ def install_profile_from_settings() -> bool:
             else None
         ),
     )
+    if settings.login_email_enabled == "true":
+        # The sign-in's letter (A-3): checked on the base -- an overlay
+        # replaces texts and never removes one.
+        problems = login_letter_problems(
+            profile, settings.languages.split(","),
+        )
+        if problems:
+            raise ProfileError(
+                "the profile cannot carry the letter of the sign-in by "
+                "a code (LOGIN_EMAIL_ENABLED=true):\n  "
+                + "\n  ".join(problems),
+                tuple(problems),
+            )
     overlay = (
         load_overlay(
             FileOverlaySource(Path(settings.templates_overlay_dir)), profile,

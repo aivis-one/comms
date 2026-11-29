@@ -228,6 +228,36 @@ class ChannelFormatter(Protocol):
         ...
 
 
+@dataclass(frozen=True)
+class AddressLetter:
+    """A letter to an address outside the address book (A-3): what the
+    delivery of a job of the target "address" carries instead of a
+    recipient -- the address as it was entered, the language, and the
+    variables the job does not keep: the code (unmasked for this attempt
+    only) and a link's label. The address, the code and the label are
+    kept out of the repr."""
+
+    address: str = field(repr=False)
+    code: str = field(repr=False)
+    link_label: str | None = field(repr=False)
+    language: str
+
+
+class AddressChannel(Protocol):
+    """A channel that can send to an address outside the address book:
+    email (EmailFormatter), and its stand-in when the channel is off
+    (UnavailableChannelFormatter)."""
+
+    async def deliver_to_address(
+        self,
+        notification: Notification,
+        delivery: NotificationDelivery,
+        letter: AddressLetter,
+    ) -> bool | Sent:
+        """Send the job's letter to `letter.address` -- as deliver."""
+        ...
+
+
 class InAppFormatter:
     """in_app delivery -- the delivery row IS the inbox entry.
 
@@ -271,11 +301,21 @@ class UnavailableChannelFormatter:
         self._channel = channel
         self._reason = reason
 
+    async def deliver_to_address(
+        self,
+        notification: Notification,
+        delivery: NotificationDelivery,
+        letter: AddressLetter,
+    ) -> bool:
+        """An address letter on a channel absent here: refused like
+        deliver."""
+        return await self.deliver(notification, delivery, None)
+
     async def deliver(
         self,
         notification: Notification,
         delivery: NotificationDelivery,
-        recipient: Recipient,
+        recipient: Recipient | None,
     ) -> bool:
         """Refuse loudly: log at error level, raise permanent failure."""
         logger.error(
@@ -854,6 +894,37 @@ class EmailFormatter:
         # marks the channel as broken.
         self._configuration_reported = False
 
+    async def deliver_to_address(
+        self,
+        notification: Notification,
+        delivery: NotificationDelivery,
+        letter: AddressLetter,
+    ) -> bool | Sent:
+        """Send the letter of a job of the target "address" (A-3) to the
+        address as it was entered, composed from the profile in the
+        letter's language with the code and the label as variables --
+        held in memory for this call only. Its job carries no email of the
+        product's own (EM-1): the sign-in's letter is always composed."""
+        # The label is a variable of every purpose -- empty but for a
+        # link: one template of the type serves them all, and a variable
+        # a letter did not carry would drop the field to the job's
+        # stored text, which for this type is empty (TPL-1).
+        extra: dict[str, Any] = {
+            "code": letter.code, "link_label": letter.link_label or "",
+        }
+        subject, body, rendered = self._compose(
+            notification, letter.language, extra,
+        )
+        data = {
+            "from": self._from_address,
+            "to": [letter.address],
+            "subject": subject,
+            "text": body,
+            **_NO_TRACKING,
+        }
+        await self._post(notification, delivery, data)
+        return sent_letter(rendered)
+
     async def deliver(
         self,
         notification: Notification,
@@ -894,7 +965,15 @@ class EmailFormatter:
         else:
             # Composed from the profile, the request byte for byte as
             # before EM-1 -- the same fields in the same order.
-            subject, body, rendered = self._compose(notification, recipient)
+            # NULL is "no language" (F1.4) -- the one way to say it; a
+            # blank string can no longer arrive
+            # (ck_recipients_locale_not_blank).
+            locale = (
+                recipient.locale
+                if recipient.locale is not None
+                else settings.default_language
+            )
+            subject, body, rendered = self._compose(notification, locale, {})
             data = {
                 "from": self._from_address,
                 "to": [address],
@@ -903,6 +982,17 @@ class EmailFormatter:
                 **_NO_TRACKING,
             }
 
+        await self._post(notification, delivery, data)
+        return sent_letter(rendered)
+
+    async def _post(
+        self,
+        notification: Notification,
+        delivery: NotificationDelivery,
+        data: dict[str, Any],
+    ) -> None:
+        """Hand one message to the provider and read its answer: returns
+        when the provider accepted it, raises as _interpret decides."""
         try:
             response = await self._client.post(
                 self._url,
@@ -925,25 +1015,22 @@ class EmailFormatter:
             raise
 
         self._interpret(response, notification, delivery)
-        return sent_letter(rendered)
 
     # -- composition --------------------------------------------------
 
     def _compose(
-        self, notification: Notification, recipient: Recipient,
+        self,
+        notification: Notification,
+        locale: str,
+        extra: Mapping[str, Any],
     ) -> tuple[str, str, list[RenderedField | None]]:
-        """Subject and body for this notification, in the recipient's
-        locale, with the fallbacks the channel needs -- and the two
-        rendered fields, for the paths that did not resolve (TPL-1). The
-        text is plain: a placeholder goes as it is."""
-        variables = build_variables(notification)
-        # NULL is "no language" (F1.4) -- the one way to say it; a blank
-        # string can no longer arrive (ck_recipients_locale_not_blank).
-        locale = (
-            recipient.locale
-            if recipient.locale is not None
-            else settings.default_language
-        )
+        """Subject and body for this notification, in `locale`, with the
+        fallbacks the channel needs -- and the two rendered fields, for
+        the paths that did not resolve (TPL-1). The text is plain: a
+        placeholder goes as it is. `extra`: variables beside the job's --
+        an address letter's code and label (A-3), never stored with the
+        job; the job's own title and body still win."""
+        variables = {**extra, **build_variables(notification)}
 
         rendered_subject = render_field(
             notification_type=notification.type,

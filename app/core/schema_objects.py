@@ -490,8 +490,9 @@ MIGRATION_OWNED_CHECKS = frozenset({
     # A job of an llm type has no letter for people and no audience; any
     # other job has all four (P5-1, migration 0026).
     "ck_notifications_letter_by_kind",
-    # Only the llm channel's delivery has no recipient (P5-1, migration
-    # 0026).
+    # The llm channel's delivery has no recipient (P5-1, migration
+    # 0026); an email may have none -- a letter to an address outside the
+    # address book (A-3, migration 0045); every other channel has one.
     "ck_deliveries_recipient_by_channel",
     # A signed link to an audio body never outlives its letter (P5-2,
     # migration 0028).
@@ -545,6 +546,15 @@ MIGRATION_OWNED_CHECKS = frozenset({
     "ck_login_codes_address",
     "ck_login_codes_failures",
     "ck_login_codes_one_end",
+    # The letter of a sign-in by a code (A-3, migration 0045): the
+    # address and the masked code together -- both cleared at the job's
+    # outcome --, six digits, a label only beside an address. 0045 also
+    # widened ck_deliveries_recipient_by_channel and
+    # ck_transitions_subject_shape (listed above): the email channel may
+    # go without a recipient.
+    "ck_login_letters_cleared",
+    "ck_login_letters_code",
+    "ck_login_letters_label",
 })
 
 

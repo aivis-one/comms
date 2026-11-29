@@ -5,8 +5,9 @@
 #
 # A product starts a sign-in by e-mail for an address (the option
 # `login_email`): comms makes the attempt (32 random bytes, 43 characters
-# of base64url, handed to the product) and a code of six digits (sent to
-# the address by a letter -- A-3, not here). The attempt lives
+# of base64url, handed to the product) and a code of six digits, sent to
+# the address by a letter the start's hook orders in its transaction (A-3,
+# app/engine/login_letter.py; LetterOrder). The attempt lives
 # CODE_LIFETIME from its start; the code is checked against it until it
 # is right once (the attempt TAKEN) or wrong MAX_WRONG_CODES times (the
 # attempt DEAD). The row is deleted CODE_KEEP after it was created, by
@@ -27,8 +28,10 @@
 #
 # WHAT IS NEVER WRITTEN to a log, an answer of an error or a repr: the
 # attempt, the code, the pepper, the IP, the address. This module logs
-# nothing; the results hide them from their repr; the code and the IP
-# never reach a statement of the database (their HMACs do).
+# nothing; the results hide them from their repr; the IP never reaches a
+# statement of the database (its HMAC does), nor does the code from here
+# (its HMAC does) -- its letter keeps it masked (mask_code) until the
+# letter's outcome.
 #
 # THE LIMITS (the contract's form 4.4, part A 1.3) are counted over the
 # rows of this table, in windows of created_at -- every purpose in one
@@ -70,11 +73,13 @@ import hashlib
 import hmac
 import ipaddress
 import secrets
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import StrEnum
 
 from sqlalchemy import Interval, bindparam, text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.database import get_session_factory
@@ -274,6 +279,49 @@ _INSERT = text(
 ).bindparams(bindparam("lifetime", CODE_LIFETIME, type_=Interval()))
 
 
+@dataclass(frozen=True)
+class LetterOrder:
+    """What the letter of a started attempt needs, handed to the start's
+    hook (start_code `on_started`) inside the start's transaction: the
+    address as it was entered, the code, a link's label, the language
+    (None -- the instance's default), the attempt's term. The address,
+    the code and the label are kept out of the repr."""
+
+    attempt_hash: str
+    purpose: Purpose
+    address: str = field(repr=False)
+    address_key: str
+    code: str = field(repr=False)
+    link_label: str | None = field(repr=False)
+    language: str | None
+    expires_at: datetime
+
+
+# The hook a start runs in its transaction before the commit, with the
+# start's session: the attempt and what the hook writes commit together
+# or not at all. Not run for a locked address (no letter goes).
+OnStarted = Callable[[AsyncSession, LetterOrder], Awaitable[None]]
+
+
+def mask_code(code: str, salt: str) -> str:
+    """The code as it may be kept until its letter is sent: shifted by a
+    pad of six digits keyed with the pepper and `salt` (one pad per
+    salt), modulo 10^6. Without the pepper the stored digits are as good
+    as random; with it, unmask_code gives the code back."""
+    return f"{(int(code) + _pad(salt)) % 10**CODE_DIGITS:0{CODE_DIGITS}d}"
+
+
+def unmask_code(masked: str, salt: str) -> str:
+    """The code mask_code hid under `salt`."""
+    return f"{(int(masked) - _pad(salt)) % 10**CODE_DIGITS:0{CODE_DIGITS}d}"
+
+
+def _pad(salt: str) -> int:
+    digest = bytes.fromhex(_keyed("letter", salt))
+    pad: int = int.from_bytes(digest[:8], "big") % 10**CODE_DIGITS
+    return pad
+
+
 async def start_code(
     *,
     purpose: Purpose,
@@ -281,14 +329,19 @@ async def start_code(
     link_label: str | None = None,
     link_key: str | None = None,
     client_ip: str | None = None,
+    language: str | None = None,
+    on_started: OnStarted | None = None,
 ) -> CodeStarted | RateLimited:
     """Start a sign-in by a code for `address`, or refuse it by a limit.
 
     In a session of its own, COMMITTED before it returns: the locks of
     the limits are held by nobody while the caller sends the letter.
     The forms of what is given -- the address, the IP, a link's label
-    and key, given for a link and only for it -- are the caller's to
-    check (the route); the table refuses what breaks its CHECKs.
+    and key, given for a link and only for it, the language -- are the
+    caller's to check (the route); the table refuses what breaks its
+    CHECKs. `on_started` -- the letter's hook (A-3,
+    app/engine/login_letter.py): run with the start's session before its
+    commit, unless the address is locked.
     """
     address_key = _keyed("address", normalized(address))
     link_key_hash = None if link_key is None else _keyed("link", link_key)
@@ -326,8 +379,14 @@ async def start_code(
             "ip_key": ip_key,
             "code_hash": _code_hash(attempt_hash, code),
         })
+        assert expires_at is not None  # RETURNING of the row just inserted
+        if on_started is not None and not locked:
+            await on_started(session, LetterOrder(
+                attempt_hash=attempt_hash, purpose=purpose, address=address,
+                address_key=address_key, code=code, link_label=link_label,
+                language=language, expires_at=expires_at,
+            ))
         await session.commit()
-    assert expires_at is not None  # RETURNING of the row just inserted
     return CodeStarted(
         attempt=attempt, expires_at=expires_at,
         code=None if locked else code,

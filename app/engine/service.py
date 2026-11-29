@@ -85,7 +85,7 @@ from app.core.channels import (
     body_link_allowed,
 )
 from app.core.config import settings
-from app.core.constants import MAX_LLM_LETTER_CHARS
+from app.core.constants import LOGIN_LETTER_TYPE, MAX_LLM_LETTER_CHARS
 from app.core.database import is_unique_violation_of, wait_for_attempts
 from app.core.exceptions import NotFoundError, ValidationError
 from app.core.lanes import Lane
@@ -93,6 +93,7 @@ from app.core.sanitize import exception_text, sanitize_text, sanitized_traceback
 from app.engine import journal
 from app.engine.constants import (
     ACTIVE_STATUSES,
+    ADDRESS_TARGET,
     ChannelAnswer,
     DeliveryChannel,
     DeliveryStatus,
@@ -104,6 +105,8 @@ from app.engine.constants import (
     WaitReason,
 )
 from app.engine.formatters import (
+    AddressChannel,
+    AddressLetter,
     ChannelFormatter,
     ConfigurationError,
     LLMReply,
@@ -122,6 +125,7 @@ from app.engine.models import (
     IntakeOutcome,
     LLMAnswer,
     LLMCall,
+    LoginLetter,
     Notification,
     NotificationDelivery,
     NotificationTransition,
@@ -129,6 +133,7 @@ from app.engine.models import (
 )
 from app.engine.resolver import resolve_targets
 from app.engine.wake import signal_lane
+from app.login.codes import unmask_code
 from app.profile.loader import MAX_DURATION_DAYS, is_llm_route, longest_llm_list
 from app.profile.registry import (
     Decided,
@@ -771,6 +776,7 @@ async def create_notification(
     scheduled_at: datetime | None = None,
     expiry_at: datetime | None = None,
     correlation: str | None = None,
+    address_target: bool = False,
 ) -> Notification:
     """Create a new Notification record.
 
@@ -814,6 +820,11 @@ async def create_notification(
         expiry_at: The envelope's expiry. Wins over the profile's
             expires_after, which counts from scheduled_at.
         correlation: The product's own reference, stored untouched.
+        address_target: The job goes to an address outside the address
+            book (A-3): target_type must then be ADDRESS_TARGET, which no
+            intake path passes -- only the sign-in's letter
+            (app/engine/login_letter.py), whose row in login_letters it
+            writes beside.
 
     Returns:
         The created Notification (flushed, not committed).
@@ -880,7 +891,10 @@ async def create_notification(
                 f"most {max_body_chars} (max_body_chars)"
             )
 
-    if target_type is not None and target_type not in _VALID_TARGET_TYPES:
+    if address_target:
+        # Never from an intake path: the target is comms' own (A-3).
+        assert target_type == ADDRESS_TARGET
+    elif target_type is not None and target_type not in _VALID_TARGET_TYPES:
         raise ValidationError(
             f"Invalid target_type: {target_type}. "
             f"Valid: {', '.join(sorted(_VALID_TARGET_TYPES))}"
@@ -996,8 +1010,11 @@ async def create_notification(
         "notification_created",
         notification_id=str(notification.id),
         type=type,
+        # An address job's value is the address's fingerprint: its type
+        # alone goes to the log (DB-1: nothing derived from an address).
         target=(
-            f"{target_type}:{target_value}" if target_type is not None
+            target_type if address_target
+            else f"{target_type}:{target_value}" if target_type is not None
             else None
         ),
         channels=channels,
@@ -1059,6 +1076,33 @@ async def resolve_notification(
             notification_id=notification.id,
             recipient_id=None,
             channel=DeliveryChannel.LLM,
+            status=DeliveryStatus.PENDING,
+        )
+        session.add(delivery)
+        journal.record_delivery(
+            session, notification, delivery, JournalStep.RESOLVE,
+        )
+        notification.status = NotificationStatus.PROCESSING
+        journal.record_job(session, notification, JournalStep.RESOLVE)
+        await session.flush()
+        logger.info(
+            "notification_resolved",
+            notification_id=str(notification.id),
+            recipients=0,
+            channels=1,
+            deliveries=1,
+        )
+        return [delivery]
+
+    # -- A job of the target "address" (A-3): ONE delivery, on the email
+    # channel, without a recipient -- the address is the job's letter's
+    # (login_letters), not the address book's: no resolve, no mute gate,
+    # which ask about people. --
+    if notification.target_type == ADDRESS_TARGET:
+        delivery = NotificationDelivery(
+            notification_id=notification.id,
+            recipient_id=None,
+            channel=DeliveryChannel.EMAIL,
             status=DeliveryStatus.PENDING,
         )
         session.add(delivery)
@@ -1392,9 +1436,15 @@ async def deliver_notification(
             select(Recipient).where(Recipient.id.in_(people)),
         )
         recipients_by_id = {r.id: r for r in recipient_result.scalars().all()}
+    # Without a recipient: the llm delivery, with its job's call, or the
+    # email of a job of the target "address" (A-3), with its letter.
     call: LLMCall | None = None
+    letter: AddressLetter | None = None
     if None in recipient_ids:
-        call = await session.get(LLMCall, notification.id)
+        if is_llm_route(notification.channels):
+            call = await session.get(LLMCall, notification.id)
+        else:
+            letter = await _address_letter(session, notification)
 
     # -- Accepted by the channel in an attempt that did not commit: the
     # letter is out. Read once per pass, by (recipient, channel). --
@@ -1450,12 +1500,24 @@ async def deliver_notification(
         # below, which ask about a person. Its job's call carries the
         # letter and the sets (ck_deliveries_recipient_by_channel: the
         # llm delivery and the recipient-less one are the same). --
-        if delivery.recipient_id is None:
-            assert call is not None and call.letter is not None
+        if delivery.recipient_id is None and call is not None:
+            assert call.letter is not None
             tasks.append(
                 _deliver_single(
                     semaphore, get_model_channel(), notification, delivery,
                     None, call,
+                )
+            )
+            continue
+        # -- The email of a job of the target "address" (A-3): no
+        # recipient, so none of the gates below either -- the code of a
+        # sign-in goes at any hour, to the address it was asked for. --
+        if delivery.recipient_id is None:
+            assert letter is not None
+            tasks.append(
+                _deliver_single(
+                    semaphore, get_formatter(delivery.channel), notification,
+                    delivery, letter,
                 )
             )
             continue
@@ -1754,7 +1816,7 @@ async def _deliver_single(
     formatter: ChannelFormatter | ModelChannel,
     notification: Notification,
     delivery: NotificationDelivery,
-    recipient: Recipient | None,
+    recipient: Recipient | AddressLetter | None,
     call: LLMCall | None = None,
 ) -> tuple[NotificationDelivery, _DeliveryOutcome]:
     """Deliver a single notification with concurrency control.
@@ -1827,7 +1889,15 @@ async def _deliver_single(
             # The two shapes of a channel: a person's channel is given a
             # recipient, the model channel a call -- the caller passes
             # exactly one of the two (deliver_notification).
-            if call is None:
+            if isinstance(recipient, AddressLetter):
+                # An address outside the address book (A-3).
+                success = await asyncio.wait_for(
+                    cast(AddressChannel, formatter).deliver_to_address(
+                        notification, delivery, recipient,
+                    ),
+                    timeout=timeout,
+                )
+            elif call is None:
                 assert recipient is not None
                 success = await asyncio.wait_for(
                     cast(ChannelFormatter, formatter).deliver(
@@ -2132,12 +2202,66 @@ async def rollup_notification(
         return
     notification.status = verdict
     journal.record_job(session, notification, step)
-    await forget_llm_letter(session, notification)
+    await forget_letters(session, notification)
     await session.flush()
     logger.info(
         "notification_rollup",
         notification_id=str(notification.id),
         status=notification.status,
+    )
+
+
+async def forget_letters(
+    session: AsyncSession, notification: Notification,
+) -> None:
+    """What a job keeps only until its outcome, cleared at it: the
+    model's letter (forget_llm_letter) and the sign-in's letter
+    (forget_login_letter). Called beside the three transitions that give
+    a job its outcome, under its row lock -- see forget_llm_letter."""
+    await forget_llm_letter(session, notification)
+    await forget_login_letter(session, notification)
+
+
+async def forget_login_letter(
+    session: AsyncSession, notification: Notification,
+) -> None:
+    """Clear the address, the masked code and the label of a sign-in's
+    letter that reached its outcome (A-3): they were only ever needed to
+    send it. The language stays. A no-op for a job of another type, and
+    for one still active. The caller holds the job's row lock; the row
+    written is login_letters, whose other writers are intake and the
+    cascade -- its foreign key is not changed, so the UPDATE takes no
+    lock on the job."""
+    if notification.type != LOGIN_LETTER_TYPE:
+        return
+    if notification.status in (
+        NotificationStatus.PENDING, NotificationStatus.PROCESSING,
+    ):
+        return
+    await session.execute(
+        update(LoginLetter)
+        .where(
+            LoginLetter.notification_id == notification.id,
+            LoginLetter.address.is_not(None),
+        )
+        .values(address=None, code=None, link_label=None)
+    )
+
+
+async def _address_letter(
+    session: AsyncSession, notification: Notification,
+) -> AddressLetter:
+    """The letter of a job of the target "address", its code unmasked
+    for this attempt only -- held in memory, never written back. A job
+    still waiting has its letter (forget_login_letter clears it only at
+    the outcome)."""
+    row = await session.get(LoginLetter, notification.id)
+    assert row is not None and row.address is not None and row.code is not None
+    return AddressLetter(
+        address=row.address,
+        code=unmask_code(row.code, str(notification.id)),
+        link_label=row.link_label,
+        language=row.language,
     )
 
 
@@ -2381,7 +2505,7 @@ async def close_notifications(
             # Not resolved: no deliveries exist to carry the outcome.
             notification.status = outcome
             journal.record_job(session, notification, step)
-            await forget_llm_letter(session, notification)
+            await forget_letters(session, notification)
             continue
         await close_waiting_deliveries(
             session, notification, delivery_outcome, step,

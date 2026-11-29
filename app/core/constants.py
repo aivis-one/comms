@@ -326,3 +326,11 @@ DOMAIN_LITERAL_PATTERNS = (
     re.compile(r"https?://", re.IGNORECASE),
     re.compile(r"\b(?:t\.me|telegram\.(?:org|me))\b", re.IGNORECASE),
 )
+
+
+# The type of the letter of a sign-in by a code (A-3, the contract's form
+# 4.4, part A 1.5): its texts are the product's -- the profile declares
+# it with channels [email] and lane interactive and an email subject and
+# body in every language of the instance, or a start with LOGIN_EMAIL_ENABLED
+# true is refused (app/profile/loader.py login_letter_problems).
+LOGIN_LETTER_TYPE = "login.email_code"

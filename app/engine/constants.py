@@ -263,3 +263,13 @@ class TargetType(enum.StrEnum):
     USER = "user"
     GROUP = "group"
     ALL = "all"
+
+
+# THE TARGET "ADDRESS" (A-3): a job whose one delivery, on the email
+# channel, goes to an address outside the address book -- no recipient
+# row, no resolve, no gate that asks about a person. NOT a TargetType on
+# purpose: the intake (API, stream) validates against TargetType, and an
+# address job is made only inside comms, by the sign-in's letter
+# (app/engine/login_letter.py). Its target_value is the address's keyed
+# fingerprint; the address itself is in login_letters until the outcome.
+ADDRESS_TARGET = "address"
