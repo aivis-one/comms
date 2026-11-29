@@ -63,6 +63,16 @@ for a field still takes the stored title or body you sent -- your own
 text, not a hole in one (see "What it can change" under
 `TEMPLATES_OVERLAY_DIR` below, and "What email reads from the profile" in §3a).
 
+**`{x:mask_email}` -- an address, masked.** One format spec is comms'
+own, for every channel's template: `{new_address:mask_email}` prints
+the address masked by one rule -- the first character of the part
+before the `@` and `***`, the `@`, the first character of the domain and
+`***`, then the domain's last label: `anna.k@example.com` prints
+`a***@e***.com`. A value that does not look like an address (no `@` or
+more than one, an empty part, a domain without a dot) prints `***`. The
+start and `comms validate` know it; written with anything beside it
+(`{x:mask_email:>9}`) it is refused as any spec Python does not take.
+
 **What a template field may not do.** The start refuses a template that
 takes an attribute of a variable (`{user.name}`, `{x.__class__}` -- use
 `{user[name]}`), puts a field inside a format spec (`{amount:{width}}`),
@@ -148,6 +158,7 @@ fields further, and do not repeat them.
 |---|---|---|---|
 | `category` | a non-empty string, at most 50 characters -- the product's own key, never interpreted (not on an llm type) | none | the preference category: a recipient who muted it is not sent the type (section 6); a type without one is never muted |
 | `channels` | a non-empty list of distinct names from `email`, `in_app`, `llm`, `telegram`; `llm` goes alone | `[in_app]` | where the type is delivered; a request never names a channel |
+| `address_target` | `true` or `false` (not on an llm type); `true` needs `channels: [email]` | `false` | whether a request may send the type to an address outside the address book (`address_target`, below) |
 | `delivery` | one of `every`, `first_with_address` (not on an llm type); `first_with_address` needs a channel besides the inbox | `every` | which of the channels a recipient gets: each one, or `in_app` and the first other channel with their address (`delivery`, below) |
 | `lane` | one of `interactive`, `critical`, `normal`, `bulk` | `normal` | the lane its jobs travel in (`lane`, below) |
 | `push_on` | one of `outcome`, `outcome_and_deferral`, `none` | `none` | what comes back on the push stream (section 10) |
@@ -396,6 +407,34 @@ request is accepted, like `recipient_schedule`. A type that declares
 `first_with_address` with `in_app` alone in `channels` -- nothing to
 choose from -- refuses the start, named; so does the field on an llm
 type.
+
+### `address_target` -- a letter to an address outside the address book
+
+A letter to an address that is no recipient's -- the old address of a
+person who changes theirs, say -- goes by a request like any job, with
+`target_type: address` and the address as `target_value` (section 7).
+Only a type that declares it takes such a request:
+
+    account.email_changed:
+      channels: [email]
+      address_target: true
+
+The type has the email channel alone; anything else beside
+`address_target: true` refuses the start, named. A request with the
+target `address` for a type without it is rejected at intake, naming
+the type. The type may still take the other targets.
+
+What comms does with it: one email delivery without a recipient -- no
+recipient row is made, no mute or channel switch is asked, the address
+book is not read --, to the address as it was sent, composed from the
+type's templates (a request with its own `email` block is rejected:
+the letter is the templates'), in the request's `language` or the
+default. The address is kept only to send it, and cleared at the job's
+outcome; the job itself keeps none -- its `target_value` is empty
+(section 8) -- and no log line carries it. The variables are your
+`action_data`, as for every letter: `{old_address}`, `{new_address}`,
+written as you like, `{new_address:mask_email}` masked (above). The
+key, the terms and the journal are a job's as always.
 
 ## 3a. How a product declares its channels
 
@@ -993,8 +1032,9 @@ never interprets.
 | `v` | required | frame | `1` |
 | `idempotency_key` | required | envelope | string, 1..200 -- names the request (see below) |
 | `type` | required | envelope | string, 1..50, declared by the profile; the profile routes it to its channels |
-| `target_type` | by type | envelope | `user` \| `group` \| `all` -- required for a type delivered to people, refused for an llm type (section 11) |
-| `target_value` | by type | envelope | a recipient uuid, a group key (1..100), or `*`, matching `target_type`; at most 200 characters in any form -- a uuid is kept and compared as sent, never rewritten; with `target_type` or not at all |
+| `target_type` | by type | envelope | `user` \| `group` \| `all` \| `address` -- required for a type delivered to people, refused for an llm type (section 11); `address` only for a type that declares `address_target` (section 3) |
+| `target_value` | by type | envelope | a recipient uuid, a group key (1..100), `*`, or one email address, matching `target_type`; at most 200 characters in any form but the address, which takes up to 320 by the email channel's rule (an `@` inside it, no space, no line break, no comma or semicolon) -- a uuid is kept and compared as sent, never rewritten; the address is not kept in the job (section 3, `address_target`); with `target_type` or not at all |
+| `language` | optional | envelope | one of the instance's `LANGUAGES`, the language of a letter to an address -- only with `target_type: address`, refused with any other; without it, the default language |
 | `scheduled_at` | optional | envelope | ISO 8601 with a zone -- "not before"; at most 3650 days ahead of the intake, refused under the key past that |
 | `expiry_at` | optional | envelope | ISO 8601 with a zone; in the future and after `scheduled_at`; wins over the profile's `expires_after` |
 | `correlation` | optional | envelope | string, 1..200 -- the product's own reference, stored untouched (see below) |
@@ -1002,7 +1042,7 @@ never interprets.
 | `body` | by type | letter | 1..5000; as `title` |
 | `action_data` | optional | letter | a JSON object: `action` (the deep-link intent), `params` (scalar deep-link parameters; one whose value is `null` is no parameter -- the telegram link is built as if it were absent), every other key a scalar template variable; the one value of a link for every channel that links -- the telegram deep link and, with `email_open` on, the email's `{open_link}` (§3a);  at most 65536 bytes as compact UTF-8 JSON, the whole object; refused for an llm type |
 | `llm` | by type | letter | the model's letter (section 11) -- required for an llm type, refused for any other |
-| `email` | optional | letter | your own email, sent as it is (section 3a, "Your own email"): an object of `subject` (1..500, one line: no `\r` or `\n`), `text` (1..64000) and an optional `html` (1..256000, or absent, or `null`); none of them blank (only whitespace); no other key; `null` is no block. Only for a type with `email` among its channels -- refused for any other, an llm type included. One block per job: every recipient of the job gets the same email |
+| `email` | optional | letter | your own email, sent as it is (section 3a, "Your own email"): an object of `subject` (1..500, one line: no `\r` or `\n`), `text` (1..64000) and an optional `html` (1..256000, or absent, or `null`); none of them blank (only whitespace); no other key; `null` is no block. Only for a type with `email` among its channels -- refused for any other, an llm type included, and with `target_type: address`. One block per job: every recipient of the job gets the same email |
 | `llm_audio` | optional | envelope | the signed link to the letter's audio body, and its format (section 11) -- an llm type only |
 
 There is no channel and no priority on a request. The channel is the
@@ -1109,7 +1149,7 @@ correlation; what it means is the product's.
 | `v` | required | `1` |
 | `types` | required | a list of 1..1000 type keys, repeats counted; each a string of 1..200 |
 | `correlation` | required | string, 1..200 -- equal to the `correlation` the jobs were sent with |
-| `target_type` | optional | with `target_value`, both or neither; the same forms as in `notification_request` |
+| `target_type` | optional | with `target_value`, both or neither; the same forms as in `notification_request` but `address` -- a job to an address keeps no address to match |
 | `target_value` | optional | with `target_type`, both or neither; the same forms and bounds as in `notification_request` |
 
 Every job of one of `types` with that exact `correlation` (and that
@@ -1313,8 +1353,8 @@ without changing any field that was there.
 | `id` | the job's id |
 | `type` | the request type |
 | `category` | the category it was gated by, or `null` |
-| `target_type` | `user`, `group`, `all`; `null` for an llm job (it has no audience) |
-| `target_value` | the address as sent; `null` for an llm job |
+| `target_type` | `user`, `group`, `all`, `address`; `null` for an llm job (it has no audience) |
+| `target_value` | the address as sent; empty for `address` (the job keeps no address, section 3); `null` for an llm job |
 | `correlation` | as sent, untouched, or `null` |
 | `status` | `pending`, `processing`; or the outcome: `sent`, `partial_sent`, `failed`, `no_recipients`, `suppressed`, `expired`, `cancelled` |
 | `created_at` | when it was accepted |

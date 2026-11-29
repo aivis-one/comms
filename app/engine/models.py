@@ -732,6 +732,36 @@ class LLMCall(Base):
     )
 
 
+class ProductAddressLetter(Base):
+    """A product's letter to an address outside the address book (G2):
+    what its one delivery needs that the job does not keep.
+
+    One row per job a product sent to the target "address" (app/engine/
+    constants.py ADDRESS_TARGET), written at intake beside the job --
+    the sign-in's letter keeps its own (login_letters, A-3). THE ADDRESS
+    as it was entered -- the letter goes there; never in the job's
+    target_value (empty), never in a log. Cleared at the job's outcome
+    (app/engine/service.py forget_letters), under the job's row lock.
+    THE LANGUAGE of the letter: the request's, or the default -- no
+    person's, it stays.
+
+    The writers of this row: intake (insert), the outcome (address ->
+    NULL), the cascade of the job's deletion. Migration 0048.
+    """
+
+    __tablename__ = "address_letters"
+
+    notification_id: Mapped[UUID] = mapped_column(
+        ForeignKey("notifications.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    # NULL once the job has its outcome; never empty
+    # (ck_address_letters_address).
+    address: Mapped[str | None] = mapped_column(String(320), nullable=True)
+    # One of the instance's LANGUAGES.
+    language: Mapped[str] = mapped_column(String(3), nullable=False)
+
+
 class InAppText(Base):
     """The inbox text of one in_app delivery, rendered for its recipient
     at the send (E): the fields the type's in_app sheet gave, in the

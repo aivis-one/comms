@@ -90,7 +90,8 @@ from app.core.constants import (
 from app.core.exceptions import ValidationError
 from app.core.sanitize import exception_text
 from app.core.storable import UNSTORABLE, storable
-from app.engine.constants import TargetType
+from app.engine.constants import ADDRESS_TARGET, DeliveryChannel, TargetType
+from app.engine.formatters import has_address
 from app.engine.service import stream_fingerprint
 from app.messaging.constants import MAX_SECTION_KEY_LEN, MAX_SECTION_LABEL_LEN
 
@@ -172,6 +173,10 @@ class NotificationRequest:
     # the ENVELOPE, beside the letter, not inside it: comms reads the
     # envelope and never the letter.
     llm_audio: dict[str, Any] | None
+    # The language of a letter to an address (G2): no recipient to take
+    # it from. Only beside `target_type: address`; the service checks it
+    # against LANGUAGES.
+    language: str | None = None
 
 
 @dataclass(frozen=True)
@@ -790,10 +795,17 @@ def validate_llm_audio(
 
 
 def _validate_target(
-    target_type: Any, target_value: Any, event: str
+    target_type: Any, target_value: Any, event: str, *, address: bool = False,
 ) -> tuple[str, str]:
     """Per-target_type form check for target_value (early signal; the
     membership/type checks happen downstream).
+
+    THE TARGET "address" (G2) only where `address` -- a request
+    (notification_request), never a cancel: a job to an address keeps
+    no address to match. Its value is one e-mail address by the rule of
+    the e-mail channel (has_address), no space at either end, at most
+    MAX_EMAIL_LEN; a refusal names the field and the rule, never the
+    value -- the address is a person's.
 
     THE LENGTH FIRST, for every target type (R-2): a uuid form passes
     UUID() at any length (it drops every '-', 'urn:' and 'uuid:'), and
@@ -801,13 +813,30 @@ def _validate_target(
     the INSERT, and the request was held with its person behind it. A
     refusal here names the field and the width, never the value.
     """
+    if address and target_type == ADDRESS_TARGET:
+        if (
+            not isinstance(target_value, str)
+            or len(target_value) > MAX_EMAIL_LEN
+            or target_value != target_value.strip()
+            or not has_address(
+                DeliveryChannel.EMAIL, telegram_id=None, email=target_value,
+            )
+        ):
+            raise ValidationError(
+                f"{event}: field 'target_value' must be one e-mail address "
+                f"when target_type is {ADDRESS_TARGET} -- an @ inside it, "
+                f"no space, no line break, no comma or semicolon, at most "
+                f"{MAX_EMAIL_LEN} characters"
+            )
+        return ADDRESS_TARGET, target_value
     if target_type not in (
         TargetType.USER,
         TargetType.GROUP,
         TargetType.ALL,
     ):
+        kinds = "user/group/all/address" if address else "user/group/all"
         raise ValidationError(
-            f"{event}: target_type must be one of user/group/all, "
+            f"{event}: target_type must be one of {kinds}, "
             f"got {target_type!r}"
         )
     if isinstance(target_value, str) and len(target_value) > MAX_TARGET_VALUE_LEN:
@@ -1002,6 +1031,8 @@ NOTIFICATION_REQUEST_ENVELOPE_FIELDS = frozenset({
     # The SIGNED link to the letter's audio body (section 11): it travels
     # in the envelope, beside the letter and never inside it.
     "llm_audio",
+    # The language of a letter to an address (G2).
+    "language",
 })
 NOTIFICATION_REQUEST_LETTER_FIELDS = frozenset({
     "title",
@@ -1092,6 +1123,17 @@ def _parse_notification_request(
             _require(data, "target_type", event),
             _require(data, "target_value", event),
             event,
+            address=True,
+        )
+    language: str | None = None
+    if "language" in data:
+        if target_type != ADDRESS_TARGET:
+            raise ValidationError(
+                f"{event}: field 'language' goes only with target_type "
+                f"{ADDRESS_TARGET} -- a recipient's language is their own"
+            )
+        language = _string(
+            data["language"], "language", event, max_len=MAX_LOCALE_LEN,
         )
     title: str | None = None
     if "title" in data:
@@ -1147,6 +1189,7 @@ def _parse_notification_request(
         llm=llm,
         email=email,
         llm_audio=llm_audio,
+        language=language,
     )
 
 

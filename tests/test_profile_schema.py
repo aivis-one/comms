@@ -253,9 +253,12 @@ class TestFieldTypes:
     def test_the_field_set_is_exactly_this(self) -> None:
         """The closed field set. recipient_schedule joined it in H3 (a
         type that does not wait for the recipient's schedule), delivery
-        in B (which of the channels a recipient gets); the set stays
-        closed, and every other name is still refused."""
+        in B (which of the channels a recipient gets), address_target in
+        G2 (a letter to an address outside the address book); the set
+        stays closed, and every other name is still refused."""
         assert RECORD_FIELDS == (
+            # G2: a request may send the type to an address.
+            "address_target",
             # P5-1: how long a model's answer is kept (the llm kind).
             "answer_keep",
             "category",
@@ -277,8 +280,8 @@ class TestFieldTypes:
 
     def test_every_field_declared_lands_on_the_profile_layer(self) -> None:
         """Every field of the record, declared -- recipient_schedule
-        included since H3, delivery since B -- is decided by the profile
-        layer.
+        included since H3, delivery since B, address_target since G2 --
+        is decided by the profile layer.
 
         Since P5-1 no ONE type can declare every field: the person's
         fields are refused on the llm kind and the llm kind's on a type
@@ -293,6 +296,8 @@ class TestFieldTypes:
                 "push_on": "outcome_and_deferral",
                 "recipient_schedule": "bypass",
                 "delivery": "first_with_address",
+                # G2: `false` -- `true` needs the e-mail channel alone.
+                "address_target": False,
                 "expires_after": "7d",
                 "retry_max_attempts": 5,
                 "retry_backoff_seconds": 0,

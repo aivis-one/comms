@@ -80,7 +80,8 @@
 # with no other channel, and the fields that concern a person --
 # `category` (the mute gate), `recipient_schedule` (the person's hours),
 # `max_body_chars` (the letter for people), `delivery` (the person's
-# channels) -- are refused on it when declared; `answer_keep` and
+# channels), `address_target` (a letter to an address, G2) -- are
+# refused on it when declared; `answer_keep` and
 # `max_audio_bytes` are refused when declared on a type for people.
 #
 # DELIVERY first_with_address (B) picks among the type's EXTERNAL
@@ -270,7 +271,7 @@ from app.profile.registry import (
     registry,
 )
 from app.profile.telegram_html import telegram_html_problem
-from app.profile.template_fields import field_problem
+from app.profile.template_fields import MASK_EMAIL_SPEC, field_problem
 
 logger = structlog.get_logger()
 
@@ -723,6 +724,14 @@ def _describe(value: Any) -> str:
     return f"{value!r} ({type(value).__name__})"
 
 
+def _strict_bool(value: Any) -> str | None:
+    """Parser for a YAML boolean: true or false, nothing that looks like
+    one (a quoted "true", a 1)."""
+    if isinstance(value, bool):
+        return None
+    return f"found {_describe(value)}; expected true or false"
+
+
 def _one_of(allowed: tuple[str, ...]) -> Callable[[Any], str | None]:
     """Parser for a single value from a closed set."""
 
@@ -790,7 +799,8 @@ _DEFAULT_MAX_AUDIO_BYTES = 2 * 1024 * 1024
 # The fields that concern a person, refused when DECLARED on an llm
 # kind -- it has no person: no mute, no hours, no letter for people.
 _PERSON_FIELDS = (
-    "category", "delivery", "max_body_chars", "recipient_schedule",
+    "address_target", "category", "delivery", "max_body_chars",
+    "recipient_schedule",
 )
 
 
@@ -974,6 +984,13 @@ _FIELDS: dict[str, _Field] = {
     # Which of the channels a recipient gets (B): every one, or in_app
     # plus the first external one with the recipient's address.
     # Snapshotted onto each job at intake (first_with_address_jobs).
+    # Whether a request may send the type to an address outside the
+    # address book (G2): `target_type: address`, the e-mail channel
+    # alone (_check_kinds). Off by default.
+    "address_target": _Field(
+        check=_strict_bool,
+        default=lambda: (False, "comms default: address_target not declared"),
+    ),
     "delivery": _Field(
         check=_one_of(DELIVERY),
         default=lambda: (
@@ -1511,8 +1528,9 @@ def _check_kinds(
 ) -> None:
     """The llm kind's shape (see the header): llm alone in `channels`,
     `llm_sets` exactly on that kind, no person's field declared on it,
-    no `answer_keep` declared off it; and `delivery: first_with_address`
-    only on a type with a channel besides in_app."""
+    no `answer_keep` declared off it; `delivery: first_with_address`
+    only on a type with a channel besides in_app; `address_target: true`
+    only on a type of the e-mail channel alone (G2)."""
     for key, record in types.items():
         channels = record.value("channels")
         llm_sets = record.fields["llm_sets"]
@@ -1543,6 +1561,13 @@ def _check_kinds(
                 f"{Delivery.FIRST_WITH_ADDRESS.value}` but routes to "
                 f"{_IN_APP!r} alone; the rule picks among the channels "
                 f"besides {_IN_APP!r} -- add one, or remove the field",
+            ))
+        if record.value("address_target") and list(channels) != ["email"]:
+            violations.append(Violation(
+                _TYPES_FILE, key, "address_target",
+                f"type {key!r} declares `address_target: true` but routes "
+                f"to {', '.join(channels)}; a letter to an address goes by "
+                f"the e-mail channel alone -- `channels: [email]`",
             ))
         if LLM_CHANNEL in channels:
             violations.append(Violation(
@@ -1764,7 +1789,9 @@ class _FormatProbe:
     """
 
     def __format__(self, spec: str) -> str:
-        if not spec:
+        if not spec or spec == MASK_EMAIL_SPEC:
+            # The spec of comms' own (G2) takes any value: a value that
+            # is no address prints `***` (template_fields.mask_email).
             return ""
         for probe_value in ("", 0, 0.0):
             try:

@@ -95,6 +95,8 @@ ALLOWED: dict[tuple[str, str, str], str] = {
     ("app/engine/models.py", "Notification.__repr__", "target_type"): _ADDRESS,
     ("app/engine/models.py", "Notification.__repr__", "target_value"): _ADDRESS,
     ("app/engine/service.py", "resolve_notification", "target_type"): _ADDRESS,
+    ("app/engine/service.py", "forget_address_letter", "target_type"):
+        _ADDRESS + ": a job to an address (G2) clears the address it kept",
     ("app/engine/service.py", "resolve_notification", "target_value"): _ADDRESS,
     ("app/engine/reminders.py", "cancel_reminders", "target_type"): _ADDRESS,
     ("app/engine/reminders.py", "cancel_reminders", "target_value"): _ADDRESS,

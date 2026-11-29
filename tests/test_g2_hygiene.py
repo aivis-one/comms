@@ -247,6 +247,9 @@ class TestTheTypeRecordTable:
                 field = source.removeprefix("settings: ").lower()
                 default = Settings.model_fields[field].default
                 assert cell == f"`{default}` by default", name
+            elif isinstance(value, bool):
+                # G2: a YAML boolean, written as the profile writes it.
+                assert cell == f"`{str(value).lower()}`", name
             elif value in (None, ()):
                 assert cell == "none", name
             elif isinstance(value, tuple):
@@ -283,6 +286,7 @@ class TestTheTypeRecordTable:
         samples: dict[str, Any] = {
             "category": "c", "lane": "bulk", "push_on": "outcome",
             "recipient_schedule": "bypass", "delivery": "every",
+            "address_target": False,
             "expires_after": "10m",
             "retry_max_attempts": 2, "retry_backoff_seconds": 1,
             "answer_keep": "1h", "max_body_chars": 10, "max_audio_bytes": 10,

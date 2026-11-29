@@ -657,7 +657,8 @@ class TestTheContract:
         table against the code's three sets, both ways.
 
         The count was 13 until EM-1, and right; EM-1 added `email` to
-        the letter, so the request has 14 fields now."""
+        the letter, so the request had 14 fields; G2 added `language` to
+        the envelope (a letter to an address), so it has 15."""
         start = _DOC.index("### `notification_request` -- a job")
         table = _DOC[start:_DOC.index("\n### ", start + 1)]
         column: dict[str, set[str]] = {}
@@ -674,7 +675,7 @@ class TestTheContract:
         # The pair: the table was read, every field of the request is in it.
         assert sum(map(len, column.values())) == len(
             EVENT_FIELDS["notification_request"]
-        ) == 14
+        ) == 15
 
     async def test_the_line_of_a_drop_is_section_7s(
         self, redis: fakeaioredis.FakeRedis, stream: str,

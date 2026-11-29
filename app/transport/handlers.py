@@ -58,7 +58,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.audience import sync
 from app.core.exceptions import ValidationError
 from app.core.sanitize import exception_text
-from app.engine.constants import IntakeOutcomeClass
+from app.engine.constants import ADDRESS_TARGET, IntakeOutcomeClass
 from app.engine.reminders import cancel_reminders
 from app.engine.service import (
     Intake,
@@ -194,6 +194,7 @@ async def _handle_notification_request(
             scheduled_at=event.scheduled_at,
             expiry_at=event.expiry_at,
             correlation=event.correlation,
+            language=event.language,
         )
     except ValidationError as exc:
         # The request cannot be accepted (undeclared type, an expiry
@@ -235,7 +236,12 @@ async def _handle_notification_request(
         notification_id=str(notification.id),
         idempotency_key=event.idempotency_key,
         type=event.type,
-        target=f"{event.target_type}:{event.target_value}",
+        # A job to an address (G2) logs its kind alone: the address is a
+        # person's, kept only to send and cleared at the outcome.
+        target=(
+            ADDRESS_TARGET if event.target_type == ADDRESS_TARGET
+            else f"{event.target_type}:{event.target_value}"
+        ),
     )
     return HandleResult.PROCESSED
 

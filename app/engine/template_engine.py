@@ -54,7 +54,12 @@ import structlog
 
 from app.core.config import settings
 from app.profile.registry import TextDecided, registry
-from app.profile.template_fields import path_has_attribute, spec_too_wide
+from app.profile.template_fields import (
+    MASK_EMAIL_SPEC,
+    mask_email,
+    path_has_attribute,
+    spec_too_wide,
+)
 
 logger = structlog.get_logger()
 
@@ -126,6 +131,9 @@ class _LetterFormatter(Formatter):
     def format_field(self, value: Any, format_spec: str) -> str:
         if isinstance(value, _Unresolved):
             return self._escape("{" + value.path + "}")
+        if format_spec == MASK_EMAIL_SPEC:
+            # The spec of comms' own (G2), one rule for every channel.
+            return self._escape(mask_email(value))
         if spec_too_wide(format_spec):
             raise ValueError("a width or precision above the template limit")
         return str(super().format_field(value, format_spec))

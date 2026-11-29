@@ -562,6 +562,9 @@ MIGRATION_OWNED_CHECKS = frozenset({
     # The inbox text of an in_app delivery (E, migration 0047): a row
     # holds at least one field of the sheet -- none would be no row.
     "ck_in_app_texts_some",
+    # A product's letter to an address (G2, migration 0048): the address,
+    # while kept, is not empty.
+    "ck_address_letters_address",
 })
 
 

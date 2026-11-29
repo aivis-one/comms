@@ -237,15 +237,16 @@ class ChannelFormatter(Protocol):
 
 @dataclass(frozen=True)
 class AddressLetter:
-    """A letter to an address outside the address book (A-3): what the
-    delivery of a job of the target "address" carries instead of a
-    recipient -- the address as it was entered, the language, and the
-    variables the job does not keep: the code (unmasked for this attempt
-    only) and a link's label. The address, the code and the label are
-    kept out of the repr."""
+    """A letter to an address outside the address book (A-3, G2): what
+    the delivery of a job of the target "address" carries instead of a
+    recipient -- the address as it was entered, the language, and, for
+    the sign-in's letter, the variables the job does not keep: the code
+    (unmasked for this attempt only) and a link's label. A product's
+    letter (G2) has neither: its variables are its action_data. The
+    address, the code and the label are kept out of the repr."""
 
     address: str = field(repr=False)
-    code: str = field(repr=False)
+    code: str | None = field(repr=False)
     link_label: str | None = field(repr=False)
     language: str
 
@@ -1001,18 +1002,21 @@ class EmailFormatter:
         delivery: NotificationDelivery,
         letter: AddressLetter,
     ) -> bool | Sent:
-        """Send the letter of a job of the target "address" (A-3) to the
-        address as it was entered, composed from the profile in the
-        letter's language with the code and the label as variables --
-        held in memory for this call only. Its job carries no email of the
-        product's own (EM-1): the sign-in's letter is always composed."""
+        """Send the letter of a job of the target "address" (A-3, G2) to
+        the address as it was entered, composed from the profile in the
+        letter's language -- with the code and the label as variables for
+        the sign-in's, held in memory for this call only. Its job carries
+        no email of the product's own (EM-1): the intake refuses one with
+        this target, and the letter is always composed."""
         # The label is a variable of every purpose -- empty but for a
         # link: one template of the type serves them all, and a variable
         # a letter did not carry would drop the field to the job's
-        # stored text, which for this type is empty (TPL-1).
-        extra: dict[str, Any] = {
-            "code": letter.code, "link_label": letter.link_label or "",
-        }
+        # stored text, which for this type is empty (TPL-1). A product's
+        # letter has neither: its variables are its action_data.
+        extra: dict[str, Any] = (
+            {} if letter.code is None
+            else {"code": letter.code, "link_label": letter.link_label or ""}
+        )
         subject, body, rendered = self._compose(
             notification, letter.language, extra,
         )

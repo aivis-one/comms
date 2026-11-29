@@ -36,6 +36,7 @@ from app.core.config import settings
 from app.core.database import get_engine, get_session_factory
 from app.engine import processor
 from app.engine.constants import (
+    ADDRESS_TARGET,
     ChannelAnswer,
     DeliveryStatus,
     FailureClass,
@@ -774,7 +775,12 @@ class TestContract:
         ("form", "field", "values"),
         [
             ("job", "status", {s.value for s in NotificationStatus}),
-            ("job", "target_type", {s.value for s in TargetType}),
+            # G2: a product's job may go to an address (ADDRESS_TARGET),
+            # beside the address book's targets.
+            (
+                "job", "target_type",
+                {s.value for s in TargetType} | {ADDRESS_TARGET},
+            ),
             ("pipeline", "step", {s.value for s in PipelineStep}),
             ("intake_item", "outcome", {s.value for s in IntakeOutcomeClass}),
             ("delivery_item", "status", {s.value for s in DeliveryStatus}),

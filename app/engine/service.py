@@ -132,6 +132,7 @@ from app.engine.models import (
     Notification,
     NotificationDelivery,
     NotificationTransition,
+    ProductAddressLetter,
     PushOutbox,
 )
 from app.engine.resolver import resolve_targets
@@ -827,6 +828,7 @@ async def create_notification(
     expiry_at: datetime | None = None,
     correlation: str | None = None,
     address_target: bool = False,
+    language: str | None = None,
 ) -> Notification:
     """Create a new Notification record.
 
@@ -870,11 +872,16 @@ async def create_notification(
         expiry_at: The envelope's expiry. Wins over the profile's
             expires_after, which counts from scheduled_at.
         correlation: The product's own reference, stored untouched.
-        address_target: The job goes to an address outside the address
-            book (A-3): target_type must then be ADDRESS_TARGET, which no
-            intake path passes -- only the sign-in's letter
-            (app/engine/login_letter.py), whose row in login_letters it
-            writes beside.
+        address_target: The sign-in's letter (A-3): the job goes to an
+            address outside the address book, its target_type
+            ADDRESS_TARGET and its row in login_letters written by the
+            caller (app/engine/login_letter.py). A PRODUCT's request to
+            the target address (G2) comes without it: its type must
+            declare `address_target: true`, and the address goes to
+            address_letters here -- the job keeps none.
+        language: The language of a product's letter to an address (G2),
+            one of LANGUAGES; DEFAULT_LANGUAGE without it. Only with the
+            target address.
 
     Returns:
         The created Notification (flushed, not committed).
@@ -941,9 +948,33 @@ async def create_notification(
                 f"most {max_body_chars} (max_body_chars)"
             )
 
+    product_address: str | None = None
     if address_target:
-        # Never from an intake path: the target is comms' own (A-3).
+        # The sign-in's letter: the target is comms' own (A-3).
         assert target_type == ADDRESS_TARGET
+    elif target_type == ADDRESS_TARGET:
+        # A product's letter to an address (G2): its type allows it, the
+        # letter is the templates' (no email of its own), and the
+        # address leaves the job for address_letters.
+        if not record.value("address_target"):
+            raise ValidationError(
+                f"type {type} does not take the target {ADDRESS_TARGET}: "
+                f"its profile does not declare address_target"
+            )
+        if email is not None:
+            raise ValidationError(
+                f"the request may not carry 'email' with the target "
+                f"{ADDRESS_TARGET}: that letter is composed from the "
+                f"type's templates"
+            )
+        languages = settings.languages.split(",")
+        if language is not None and language not in languages:
+            raise ValidationError(
+                f"field 'language' must be one of the instance's "
+                f"languages: {', '.join(languages)}"
+            )
+        product_address = target_value
+        target_value = ""
     elif target_type is not None and target_type not in _VALID_TARGET_TYPES:
         raise ValidationError(
             f"Invalid target_type: {target_type}. "
@@ -1027,6 +1058,13 @@ async def create_notification(
     )
     session.add(notification)
     await session.flush()
+    if product_address is not None:
+        session.add(ProductAddressLetter(
+            notification_id=notification.id,
+            address=product_address,
+            language=language or settings.default_language,
+        ))
+        await session.flush()
     if record.value("delivery") == Delivery.FIRST_WITH_ADDRESS:
         # The type's rule AT INTAKE (B): a snapshot like `channels`; no
         # row is `every`. The loader refuses the field on an llm type.
@@ -2393,11 +2431,13 @@ async def forget_letters(
     session: AsyncSession, notification: Notification,
 ) -> None:
     """What a job keeps only until its outcome, cleared at it: the
-    model's letter (forget_llm_letter) and the sign-in's letter
-    (forget_login_letter). Called beside the three transitions that give
+    model's letter (forget_llm_letter), the sign-in's letter
+    (forget_login_letter) and the address of a product's letter
+    (forget_address_letter, G2). Called beside the three transitions that give
     a job its outcome, under its row lock -- see forget_llm_letter."""
     await forget_llm_letter(session, notification)
     await forget_login_letter(session, notification)
+    await forget_address_letter(session, notification)
 
 
 async def forget_login_letter(
@@ -2426,13 +2466,51 @@ async def forget_login_letter(
     )
 
 
+async def forget_address_letter(
+    session: AsyncSession, notification: Notification,
+) -> None:
+    """Clear the address of a product's letter that reached its outcome
+    (G2): it was only ever needed to send it. The language stays. A
+    no-op for another job, and for one still active. As
+    forget_login_letter: the caller holds the job's row lock; the row
+    written is address_letters, whose other writers are intake and the
+    cascade."""
+    if (
+        notification.target_type != ADDRESS_TARGET
+        or notification.type == LOGIN_LETTER_TYPE
+    ):
+        return
+    if notification.status in (
+        NotificationStatus.PENDING, NotificationStatus.PROCESSING,
+    ):
+        return
+    await session.execute(
+        update(ProductAddressLetter)
+        .where(
+            ProductAddressLetter.notification_id == notification.id,
+            ProductAddressLetter.address.is_not(None),
+        )
+        .values(address=None)
+    )
+
+
 async def _address_letter(
     session: AsyncSession, notification: Notification,
 ) -> AddressLetter:
-    """The letter of a job of the target "address", its code unmasked
-    for this attempt only -- held in memory, never written back. A job
-    still waiting has its letter (forget_login_letter clears it only at
-    the outcome)."""
+    """The letter of a job of the target "address": the sign-in's (A-3),
+    its code unmasked for this attempt only -- held in memory, never
+    written back; or a product's (G2), its address and language. A job
+    still waiting has its letter (forget_letters clears it only at the
+    outcome)."""
+    if notification.type != LOGIN_LETTER_TYPE:
+        product = await session.get(ProductAddressLetter, notification.id)
+        assert product is not None and product.address is not None
+        return AddressLetter(
+            address=product.address,
+            code=None,
+            link_label=None,
+            language=product.language,
+        )
     row = await session.get(LoginLetter, notification.id)
     assert row is not None and row.address is not None and row.code is not None
     return AddressLetter(

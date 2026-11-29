@@ -21,6 +21,12 @@
 #     than a whole letter means nothing to the person (a telegram text is
 #     4096 characters, app/engine/formatters.py; an email body 5000,
 #     MAX_BODY_LEN) and costs the worker the memory of it.
+#
+# ONE SPEC OF COMMS' OWN (G2): `{x:mask_email}` prints an e-mail address
+# masked by one rule (mask_email), in every channel's render and known to
+# the loader's dry run -- so a template that writes it passes the start
+# and `comms validate`. The spec stands alone: `mask_email` and nothing
+# beside it.
 # =============================================================================
 
 import re
@@ -38,6 +44,31 @@ _SPEC_RE = re.compile(
     r"(?:\.(?P<precision>\d+))?[a-zA-Z%]?",
     re.DOTALL,
 )
+
+
+# The spec of comms' own (G2): an e-mail address, masked.
+MASK_EMAIL_SPEC = "mask_email"
+
+# What a value that is no address prints, and what stands for the hidden
+# part of one.
+_MASKED = "***"
+
+
+def mask_email(value: object) -> str:
+    """An e-mail address masked by the one rule of comms (G2): the first
+    character of the local part and `***`, `@`, the first character of
+    the domain and `***`, then the domain's last label --
+    `anna.k@example.com` -> `a***@e***.com`. A value that does not look
+    like an address -- not a string, no `@` or more than one, an empty
+    part, a domain without a dot or with an empty label at either end --
+    prints `***`: nothing of it shows."""
+    if not isinstance(value, str) or value.count("@") != 1:
+        return _MASKED
+    local, domain = value.split("@")
+    labels = domain.split(".")
+    if not local or len(labels) < 2 or not labels[0] or not labels[-1]:
+        return _MASKED
+    return f"{local[0]}{_MASKED}@{domain[0]}{_MASKED}.{labels[-1]}"
 
 
 def spec_too_wide(spec: str) -> bool:
