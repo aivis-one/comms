@@ -26,6 +26,20 @@
 #                               -> TestCost
 #   M12 the window clamped instead of refused
 #                               -> TestWindowBounds
+#
+# Part C (a recipient without an address is not a channel answer):
+#   C-M1 the no_address filter dropped from window_counts
+#                               -> TestNoAddressIsNotAnAnswer (pipeline, empty)
+#   C-M2 `!=` instead of IS DISTINCT FROM (answers without a class lost)
+#                               -> ...test_answers_without_a_class_still_count
+#   C-M3 the filter takes message_rejected out too
+#                               -> ...test_answers_without_a_class_still_count
+#   C-M4 no channel row written for a missing address
+#                               -> ...test_the_outcome_of_the_delivery_is_kept
+#   C-M5 a missing address mapped to another class
+#                               -> ...test_the_outcome_of_the_delivery_is_kept
+#   C-M6 no_address back among the refusal classes
+#                               -> TestWhatIsCounted.test_refusal_classes_...
 # =============================================================================
 
 import ast
@@ -63,11 +77,12 @@ from app.engine.formatters import (
     PermanentDeliveryError,
     channel_map,
 )
-from app.engine.health import REFUSAL_CLASSES, window_counts
+from app.engine.health import NOT_AN_ANSWER, REFUSAL_CLASSES, window_counts
 from app.engine.models import Notification, NotificationTransition
 from app.engine.processor import process_pending_notifications
 from app.engine.service import _failure_class_of, create_notification
 from tests.helpers import (
+    add_to_group,
     configure_every_channel,
     create_recipient,
     intake_fields,
@@ -275,6 +290,14 @@ class TestWhatIsCounted:
     async def test_only_configuration_is_in_the_numerator(
         self, client: AsyncClient,
     ) -> None:
+        """Of the refusals, only `configuration` is in the numerator;
+        `message_rejected` is in the denominator beside it.
+
+        It was right before part C that a `no_address` refusal is not in
+        the numerator, and it still is not -- but it counted as an
+        answer (4 answers, 0.25). Part C took it out of the count
+        altogether: the address is checked by comms before the channel
+        is called, so it is no answer of the channel's (3 answers)."""
         job = await _job()
         await _rows(job, outcome=ChannelAnswer.REFUSED,
                     failure_class=FailureClass.CONFIGURATION)
@@ -284,14 +307,13 @@ class TestWhatIsCounted:
                     failure_class=FailureClass.MESSAGE_REJECTED)
         await _rows(job, outcome=ChannelAnswer.ACCEPTED)
         email = (await _health(client))["channels"]["email"]
-        assert email["answers"] == 4
-        assert email["by_outcome"][ChannelAnswer.REFUSED] == 3
+        assert email["answers"] == 3
+        assert email["by_outcome"][ChannelAnswer.REFUSED] == 2
         assert email["refused_by_class"] == {
             FailureClass.CONFIGURATION: 1,
-            FailureClass.NO_ADDRESS: 1,
             FailureClass.MESSAGE_REJECTED: 1,
         }
-        assert email["configuration_share"] == 0.25
+        assert email["configuration_share"] == 1 / 3
 
     async def test_retries_count_once_each_on_purpose(
         self, client: AsyncClient,
@@ -333,13 +355,161 @@ class TestWhatIsCounted:
         assert shallow == channel_map(settings)
 
     def test_refusal_classes_are_the_ones_a_refusal_can_carry(self) -> None:
-        """Pinned to the one place that decides a refusal's class."""
+        """Pinned to the one place that decides a refusal's class: each
+        class it decides is either a refusal health counts or the one
+        that is no answer of a channel -- never both, never neither.
+
+        Until part C the two sets were equal: every class of a channel
+        exception was a class of refusal in health. `no_address` left the
+        count on purpose (comms' own check before the call), so the link
+        now runs through NOT_AN_ANSWER, and a new class still has to be
+        placed on one side."""
         decided = {
             _failure_class_of(cls("x"))
             for cls in PermanentDeliveryError.__subclasses__()
         }
         assert decided, "the pair: there are refusal classes at all"
-        assert decided == set(REFUSAL_CLASSES)
+        assert NOT_AN_ANSWER in decided, "the pair: the excluded class is real"
+        assert NOT_AN_ANSWER not in REFUSAL_CLASSES
+        assert decided == set(REFUSAL_CLASSES) | {NOT_AN_ANSWER}
+
+
+# -----------------------------------------------------------------------------
+# Part C: a recipient without an address is not a channel answer
+# -----------------------------------------------------------------------------
+
+
+async def _two_letters_one_without_an_address(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
+) -> tuple[str, UUID, _Provider401]:
+    """One email letter to two recipients through the real pipeline: one
+    has no address, the other has one and the provider refuses it 401.
+    Returns the job's key, the recipient without an address and the
+    provider."""
+    configure_every_channel(monkeypatch)
+    provider = _Provider401()
+    bare = await create_recipient(db_session)
+    addressed = await create_recipient(
+        db_session, email=f"r{uuid4().hex[:8]}@unit-test.invalid",
+    )
+    group = f"g{uuid4().hex[:8]}"
+    for recipient in (bare, addressed):
+        await add_to_group(db_session, group, recipient.id)
+    fields = intake_fields()
+    await create_notification(
+        db_session, **fields,
+        type="unit_event_email", title="T", body="B",
+        target_type=TargetType.GROUP, target_value=group,
+    )
+    await db_session.commit()
+    with _email_answering_401(provider):
+        await process_pending_notifications()
+    return fields["idempotency_key"], bare.id, provider
+
+
+class TestNoAddressIsNotAnAnswer:
+    async def test_through_the_pipeline_it_is_not_counted(
+        self,
+        client: AsyncClient,
+        db_session: AsyncSession,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The letter without an address never reaches the provider, so
+        the channel answered once: one configuration refusal, 100 %."""
+        _, _, provider = await _two_letters_one_without_an_address(
+            db_session, monkeypatch,
+        )
+        assert provider.calls == 1, "the pair: the addressed one was sent"
+
+        email = (await _health(client))["channels"]["email"]
+        assert email["answers"] == 1
+        assert email["by_outcome"][ChannelAnswer.REFUSED] == 1
+        assert email["refused_by_class"] == {
+            FailureClass.CONFIGURATION: 1,
+            FailureClass.MESSAGE_REJECTED: 0,
+        }
+        assert email["configuration_share"] == 1.0
+
+    async def test_the_outcome_of_the_delivery_is_kept(
+        self,
+        client: AsyncClient,
+        db_session: AsyncSession,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Health does not count it; the delivery and its path say it as
+        before: failed `no_address`, and the channel row in the path."""
+        key, bare, _ = await _two_letters_one_without_an_address(
+            db_session, monkeypatch,
+        )
+        base = "/api/v1/notifications/by-key"
+        deliveries = (
+            await client.get(f"{base}/deliveries", params={"key": key})
+        ).json()["items"]
+        assert {
+            (d["recipient_id"], d["status"], d["failure_class"])
+            for d in deliveries
+        } >= {(str(bare), "failed", FailureClass.NO_ADDRESS)}
+        assert len(deliveries) == 2, "the pair: both deliveries are read"
+
+        path = (
+            await client.get(f"{base}/path", params={"key": key})
+        ).json()["items"]
+        channel_rows = [
+            (row["outcome"], row["failure_class"])
+            for row in path
+            if row["subject"] == JournalSubject.CHANNEL
+            and row["recipient_id"] == str(bare)
+        ]
+        assert channel_rows == [
+            (ChannelAnswer.REFUSED, FailureClass.NO_ADDRESS),
+        ]
+
+    async def test_only_missing_addresses_read_as_an_empty_window(
+        self, client: AsyncClient,
+    ) -> None:
+        """A channel nobody can be reached on is not a refusing channel:
+        no answers, and null -- not 0.0 -- for the headline figure."""
+        job = await _job()
+        await _rows(job, channel="telegram", outcome=ChannelAnswer.REFUSED,
+                    failure_class=FailureClass.NO_ADDRESS, count=3)
+        telegram = (await _health(client))["channels"]["telegram"]
+        assert telegram["answers"] == 0
+        assert set(telegram["by_outcome"].values()) == {0}
+        assert set(telegram["refused_by_class"].values()) == {0}
+        assert telegram["configuration_share"] is None
+        # The pair: an answer of the channel beside them is counted.
+        await _rows(job, channel="telegram", outcome=ChannelAnswer.REFUSED,
+                    failure_class=FailureClass.CONFIGURATION)
+        telegram = (await _health(client))["channels"]["telegram"]
+        assert telegram["answers"] == 1
+        assert telegram["configuration_share"] == 1.0
+
+    async def test_answers_without_a_class_still_count(
+        self, client: AsyncClient,
+    ) -> None:
+        """The filter keeps every row whose class is NULL (every answer
+        but a refusal) and both classes of refusal that are answers."""
+        job = await _job()
+        others = [a for a in ChannelAnswer if a != ChannelAnswer.REFUSED]
+        assert others, "the pair: there are answers without a class"
+        for answer in others:
+            await _rows(job, outcome=answer)
+        await _rows(job, outcome=ChannelAnswer.REFUSED,
+                    failure_class=FailureClass.NO_ADDRESS)
+        await _rows(job, outcome=ChannelAnswer.REFUSED,
+                    failure_class=FailureClass.MESSAGE_REJECTED)
+        await _rows(job, outcome=ChannelAnswer.REFUSED,
+                    failure_class=FailureClass.CONFIGURATION)
+        email = (await _health(client))["channels"]["email"]
+        assert email["answers"] == len(others) + 2
+        assert email["by_outcome"] == {
+            **{a.value: 1 for a in others}, ChannelAnswer.REFUSED: 2,
+        }
+        assert email["refused_by_class"] == {
+            FailureClass.CONFIGURATION: 1,
+            FailureClass.MESSAGE_REJECTED: 1,
+        }
+        assert email["configuration_share"] == 1 / (len(others) + 2)
 
 
 # -----------------------------------------------------------------------------

@@ -604,7 +604,7 @@ like every `/api/v1` route.
       "state": "live",
       "answers": 12,
       "by_outcome": {"accepted": 0, "refused": 12, "rate_limited": 0, "transient": 0, "timeout": 0, "error": 0},
-      "refused_by_class": {"configuration": 12, "message_rejected": 0, "no_address": 0},
+      "refused_by_class": {"configuration": 12, "message_rejected": 0},
       "configuration_share": 1.0
     }
   }
@@ -620,14 +620,19 @@ means zero.
 | `state` | what the deploy has: `live` -- the channel is on (section 3a); `not_configured` -- it is off on this instance; `not_implemented` -- comms has no such channel |
 | `answers` | every answer the channel gave in the window -- one per call, so the retries of one letter count once each |
 | `by_outcome` | the answers by what the channel said: took it, refused it, asked to wait (429), failed transiently, did not answer in time, or comms itself failed around the call |
-| `refused_by_class` | the refusals by class: `configuration` -- the channel is dead on this deploy, fix the deploy; `message_rejected` -- this letter will not arrive, others go; `no_address` -- the recipient has no address in this channel, fix the sync |
+| `refused_by_class` | the refusals by class: `configuration` -- the channel is dead on this deploy, fix the deploy; `message_rejected` -- this letter will not arrive, others go |
 | `configuration_share` | refusals of class `configuration` / `answers` -- the headline figure. **`null` when there were no answers**: nothing happened, which is neither healthy nor dead |
 
 `live` with a `configuration_share` near 1 is the case this exists for:
 the keys are there and the provider refuses them -- fix the deploy.
 Suppressed recipients and scheduled waits are not channel answers and
-are not counted. Answers are counted from comms' own transition record;
-nothing is stored as "health", and comms acts on none of it.
+are not counted. Nor is a recipient without an address in the channel:
+comms finds that before it calls the channel, so the channel is never
+called, and that says nothing about the channel -- fix the sync. Such a
+delivery is still failed with `no_address` (`delivery_item` and the
+path, section 8); only this count leaves it out. Answers are counted
+from comms' own transition record; nothing is stored as "health", and
+comms acts on none of it.
 
 ### Lane depth
 

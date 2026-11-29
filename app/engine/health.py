@@ -15,7 +15,12 @@
 #
 # WHAT IS COUNTED: rows with subject `channel` only -- one row per call
 # a channel answered. Job, delivery and gate rows are transitions of
-# comms, not answers of a channel. RETRIES COUNT, ON PURPOSE: each row is
+# comms, not answers of a channel. Nor is a `channel` row of class
+# `no_address` (NOT_AN_ANSWER below): the adapter checks the address
+# before it calls anyone (app/engine/formatters.py), so a recipient
+# without one is the product's data, not the channel's answer -- the
+# row stays in the journal and the delivery stays failed `no_address`,
+# only this count leaves it out. RETRIES COUNT, ON PURPOSE: each row is
 # a call the channel answered. A refusal by configuration is permanent
 # and never retried (one row per delivery), so the headline figure's
 # numerator is not inflated; transient retries grow the denominator,
@@ -49,15 +54,19 @@ from app.engine.constants import (
 from app.engine.formatters import channel_map
 from app.engine.models import NotificationTransition
 
-# The classes a channel refusal can carry: exactly the classes
+# The class of a `channel` row that is no answer of the channel: the
+# recipient has no address in it, found by comms before the call.
+NOT_AN_ANSWER = FailureClass.NO_ADDRESS
+
+# The classes a counted channel refusal can carry: the classes
 # app/engine/service.py _failure_class_of maps a PermanentDeliveryError
-# to (a test pins the two together). TRANSIENT_EXHAUSTED and PIPELINE
-# are decided after the channel answered, on the delivery -- never on a
+# to, but NOT_AN_ANSWER (a test pins the two together: every decided
+# class is on exactly one side). TRANSIENT_EXHAUSTED and PIPELINE are
+# decided after the channel answered, on the delivery -- never on a
 # channel row.
 REFUSAL_CLASSES: tuple[FailureClass, ...] = (
     FailureClass.CONFIGURATION,
     FailureClass.MESSAGE_REJECTED,
-    FailureClass.NO_ADDRESS,
 )
 
 
@@ -104,7 +113,12 @@ class _Counts:
 def window_counts(window_from: datetime, window_to: datetime) -> Select[Any]:
     """The one aggregate: channel answers in [window_from, window_to],
     grouped by (channel, outcome, failure_class). A function of its own
-    so the suite can EXPLAIN the very statement the route runs."""
+    so the suite can EXPLAIN the very statement the route runs.
+
+    A row of class NOT_AN_ANSWER is left out here. IS DISTINCT FROM, not
+    `!=`: every answer but a refusal has a NULL class, and `!=` would
+    drop them all. The class is in the index (INCLUDE, migration 0018),
+    so the filter is read from it."""
     return (
         select(
             NotificationTransition.channel,
@@ -116,6 +130,9 @@ def window_counts(window_from: datetime, window_to: datetime) -> Select[Any]:
             NotificationTransition.subject == JournalSubject.CHANNEL,
             NotificationTransition.at >= window_from,
             NotificationTransition.at <= window_to,
+            NotificationTransition.failure_class.is_distinct_from(
+                NOT_AN_ANSWER,
+            ),
         )
         .group_by(
             NotificationTransition.channel,
