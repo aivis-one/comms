@@ -177,21 +177,29 @@ class TestNothingKept:
     ) -> None:
         """Every kind of bad entry, then a good one: all acknowledged, and
         the consumer's redis holds the inbound stream alone -- no stream
-        of what came in wrong."""
+        of what came in wrong. Since F not even the inbound stream keeps
+        them: each entry done with leaves it."""
         for _name, fields, _kind in _BAD:
             await fake_redis.xadd(a_stream, fields)
         person = uuid4()
         await _xadd(fake_redis, a_stream, "user_upserted", _user_upserted_data(person))
 
         async def done() -> bool:
-            return await _recipient(person) and await _no_pending(fake_redis, a_stream)
+            return (
+                await _recipient(person)
+                and await _no_pending(fake_redis, a_stream)
+                and await fake_redis.xlen(a_stream) == 0
+            )
 
         with capture_logs() as logs:
             await _run_until(StreamConsumer(fake_redis), done)
+        # The pair: the stream is there, its key; was "and holds what came
+        # in" (xlen == len(_BAD) + 1) until F -- each entry is gone, and
+        # what became of it is in the log and the database.
         assert await _keys(fake_redis) == {a_stream}
-        # The pair: the stream is there and holds what came in.
-        assert await fake_redis.xlen(a_stream) == len(_BAD) + 1
+        assert await fake_redis.xlen(a_stream) == 0
         assert len(_lines(logs, "event_dropped")) == len(_BAD)
+        assert await _recipient(person)
 
     def test_no_setting_of_a_dead_letter_stream(self) -> None:
         names = set(Settings.model_fields)
@@ -492,11 +500,13 @@ class TestHeldBySubject:
         """Run the consumer until `behind` entries are left pending and
         everything else is read; check `held` (a sync check of the state
         while held); mend; run until nothing is pending. The log lines."""
+        # Counted BEFORE the consumer starts: since F an entry it is done
+        # with leaves the stream, so a count taken after might miss it.
+        total = await redis.xlen(stream)
         task = asyncio.ensure_future(StreamConsumer(redis).run())
         try:
             with capture_logs() as logs:
                 deadline = asyncio.get_event_loop().time() + 5
-                total = await redis.xlen(stream)
                 while not (
                     await _pending(redis, stream) == behind
                     and len(_lines(logs, "event_processed"))

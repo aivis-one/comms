@@ -2522,6 +2522,17 @@ answer is kept by its type.
   goes with its thread when you delete the thread -- and forgetting a
   person keeps them, as it keeps the bodies of their messages.
 
+- **An event in `comms:events`** (section 7): until comms is done with
+  it -- processed, a duplicate, refused under its key or by its class,
+  or dropped --, then it is deleted from the stream, right after comms
+  has recorded its outcome and acknowledged it; at its start comms also
+  deletes what it was done with and the stream still holds (events of
+  earlier versions among them). An event comms holds (a failure of
+  comms', section 7) and one it has not read yet stay until it is done
+  with them -- none is lost. Your outbox writes as before. The push
+  stream `comms:events:changes` (section 10) is another stream and keeps
+  its own `MAXLEN`.
+
 - **An entry comms cannot take** (section 7, what "dropped" is):
   nowhere. It is acknowledged and leaves one line in comms' log, its
   address without its letter; nothing is replayed -- once the cause is

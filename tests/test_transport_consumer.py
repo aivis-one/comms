@@ -270,8 +270,11 @@ class TestIdempotency:
         await _xadd(redis, stream, "notification_request", data)
 
         async def both_acked() -> bool:
+            # Was `length == 2`: the stream kept what came in. Since F an
+            # entry comms is done with leaves it -- both gone, none
+            # pending, is both acked; the key stays (below).
             length: int = await redis.xlen(stream)
-            return length == 2 and await _no_pending(redis, stream)
+            return length == 0 and await _no_pending(redis, stream)
 
         await _run_until(StreamConsumer(redis), both_acked)
 
@@ -525,8 +528,10 @@ class TestReminderCancel:
         })
 
         async def all_acked() -> bool:
+            # Was `length == 4` -- until F, which deletes what is done
+            # with: all four gone and none pending.
             length: int = await redis.xlen(stream)
-            return length == 4 and await _no_pending(redis, stream)
+            return length == 0 and await _no_pending(redis, stream)
 
         await _run_until(StreamConsumer(redis), all_acked)
 
@@ -570,8 +575,9 @@ class TestReminderCancel:
         })
 
         async def acked() -> bool:
+            # Was `length == 1` -- until F: acked and gone.
             length: int = await redis.xlen(stream)
-            return length == 1 and await _no_pending(redis, stream)
+            return length == 0 and await _no_pending(redis, stream)
 
         await _run_until(StreamConsumer(redis), acked)
         assert await redis.keys("*") == [stream.encode()]
