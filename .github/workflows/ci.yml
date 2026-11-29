@@ -613,6 +613,15 @@ jobs:
             -v "$PWD/tests/fixtures/profile:/primer/data/profile:ro" \
             -e TEMPLATES_DIR=/primer/data/profile \
             comms:ci ${validate//<dir>//primer/data/profile}
+          # The set of texts (D) alike: the command of `accepts.texts`, the
+          # fixture profile's templates/ as the set -- the shape a
+          # package's comms/ has. A variable of its own: the step above is
+          # the profile's alone (tests/test_deploy_hardening.py).
+          texts_validate=$(python -c "import yaml; print(yaml.safe_load(open('primer.yaml'))['accepts']['texts']['validate'])")
+          docker run --rm --network none --cap-drop ALL \
+            -v "$PWD/tests/fixtures/profile/templates:/primer/data/texts:ro" \
+            -e TEMPLATES_TEXTS_DIR=/primer/data/texts \
+            comms:ci ${texts_validate//<dir>//primer/data/texts}
 
       # In the test stage, as the deploy machine runs it (W1-1): its
       # Python, Debian and packages, and its own copy of the tree --

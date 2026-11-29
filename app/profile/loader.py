@@ -16,6 +16,25 @@
 #   templates/{locale}.yaml -- {type: {channel: {field: template_str}}},
 #                  1:1 with registry.register_templates.
 #
+# THE SET OF TEXTS (D, TEMPLATES_TEXTS_DIR; the contract's form 4.4, part
+# D). The templates may come apart from the profile: a directory of
+# {locale}.yaml files of the same shape, directly in its root -- on a
+# box the comms/ directory of the product's package of texts, given by
+# the machine (primer.yaml `accepts.texts`). Set, the templates are the
+# set's ALONE, never merged with templates/, and a profile that has
+# templates/ too (an empty one as well) refuses the start naming both:
+# there is no implicit precedence. Read by FileProfileSource in place of
+# templates/ and checked by every check of templates/ below, findings
+# naming TEMPLATES_TEXTS_DIR/<locale>.yaml. At the start a set is held
+# to the instance too (texts_coverage_problems): every language of
+# LANGUAGES has every type and channel the set has templates of --
+# stricter than the profile's rule, and asked of a set only: an
+# instance on the profile's templates/ starts as before. The overlay
+# (below) lies over the templates in effect, the set's when set. The
+# machine checks a set alone before a deploy (`comms validate --texts`,
+# validate_texts: no profile, no instance); a product checks both
+# together (`comms validate --profile --texts`, validate_profile).
+#
 # THE SCHEMA IS A CLOSED, TYPED RECORD (F1.1). A profile maps a type to
 # how comms reaches out -- it declares, it never computes. That is not
 # a rule written here for people to obey; it is the shape of the data.
@@ -259,6 +278,9 @@ logger = structlog.get_logger()
 # File names inside the profile root.
 _TYPES_FILE = "types.yaml"
 _TEMPLATES_SUBDIR = "templates"
+# The label of a set of texts given apart from the profile (D): the
+# variable that names it -- its path is the machine's.
+_TEXTS_LABEL = "TEMPLATES_TEXTS_DIR"
 
 # The one schema version this service reads. The pre-F1.1 format (a
 # flat {type_key: spec} document without a version) is version 1 in
@@ -509,6 +531,9 @@ class RawProfile:
     types: Any
     templates_by_locale: dict[str, Any] = field(default_factory=dict)
     problems: tuple["Violation", ...] = ()
+    # Where the templates came from, as a finding names it: the
+    # profile's templates/, or the set of TEMPLATES_TEXTS_DIR (D).
+    templates_label: str = _TEMPLATES_SUBDIR
 
 
 class ProfileSource(Protocol):
@@ -552,10 +577,16 @@ class _DuplicateKeyLoader(yaml.SafeLoader):
 
 
 class FileProfileSource:
-    """Reads the profile from a directory (types.yaml + templates/)."""
+    """Reads the profile from a directory (types.yaml + templates/) -- or,
+    with `texts`, its types from `root` and its templates from the set
+    of texts `texts` alone (D, TEMPLATES_TEXTS_DIR): {locale}.yaml files
+    in its root, of the shape of templates/{locale}.yaml. A profile that
+    has templates/ beside a set is refused naming both: no text is
+    taken over another without a word."""
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, texts: Path | None = None) -> None:
         self._root = root
+        self._texts = texts
 
     def load(self) -> RawProfile:
         """Read and YAML-parse the profile files; no shape validation.
@@ -583,39 +614,30 @@ class FileProfileSource:
         violations: list[Violation] = []
         types_doc = self._read_yaml(types_path, _TYPES_FILE, violations)
 
-        templates_by_locale: dict[str, Any] = {}
         templates_dir = root / _TEMPLATES_SUBDIR
-        # No templates/ at all is a profile whose letters come as the
-        # product wrote them -- lawful, said nothing about (TPL-2). What
-        # IS in it is read whole: an entry that is not a <locale>.yaml
-        # file (en.yml, a directory, any other file) was skipped
-        # silently, its texts with it -- a typo that took a locale's
-        # templates away. Refused.
-        # A hidden entry (.gitkeep, .DS_Store) is a tool's, not the
-        # profile's: skipped, said nothing about -- a service file must
-        # not keep comms from starting.
-        if templates_dir.is_dir():
-            for path in sorted(templates_dir.iterdir()):
-                if path.name.startswith("."):
-                    continue
-                where = f"{_TEMPLATES_SUBDIR}/{path.name}"
-                if not (path.is_file() and path.suffix == ".yaml"):
-                    violations.append(Violation(
-                        where, "", "",
-                        f"is not a templates file: {_TEMPLATES_SUBDIR}/ holds "
-                        f"<locale>.yaml files only, and anything else in it "
-                        f"would be skipped with its texts",
-                    ))
-                    continue
-                try:
-                    templates_by_locale[path.stem] = self._read_yaml(
-                        path, where, violations,
-                    )
-                except ProfileError as refused:
-                    # The refusal's own one problem -- comms' words, the
-                    # parser's built through exception_text (_read_yaml).
-                    (problem,) = refused.findings
-                    violations.append(Violation(where, "", "", problem))
+        label = _TEMPLATES_SUBDIR
+        if self._texts is not None:
+            # The set of texts (D): read IN PLACE of templates/, never
+            # beside it -- and a profile that has templates/ too (an
+            # empty one as well) is refused naming both: no implicit
+            # precedence.
+            if not self._texts.is_dir():
+                raise ProfileError(
+                    f"The set of texts does not exist: {self._texts}. "
+                    f"Check {_TEXTS_LABEL}."
+                )
+            if templates_dir.is_dir():
+                violations.append(Violation(
+                    f"{_TEMPLATES_SUBDIR}/", "", "",
+                    f"the profile has {_TEMPLATES_SUBDIR}/ and {_TEXTS_LABEL} "
+                    f"is set: the templates come from one of them -- take "
+                    f"{_TEMPLATES_SUBDIR}/ out of the profile, or leave "
+                    f"{_TEXTS_LABEL} unset",
+                ))
+            templates_dir, label = self._texts, _TEXTS_LABEL
+        templates_by_locale = self._read_templates(
+            templates_dir, label, violations,
+        )
         # A directory beside types.yaml and templates/ is no part of the
         # profile -- `template/` may be templates/ mistyped. Said, not
         # refused: in v3 a refused profile is a comms that does not start,
@@ -636,7 +658,48 @@ class FileProfileSource:
             types=types_doc,
             templates_by_locale=templates_by_locale,
             problems=tuple(violations),
+            templates_label=label,
         )
+
+    @classmethod
+    def _read_templates(
+        cls, directory: Path, label: str, violations: list[Violation],
+    ) -> dict[str, Any]:
+        """The <locale>.yaml files of `directory`, parsed, by locale --
+        templates/ of a profile, or a set of texts (D); `label` names the
+        place in a finding. No directory at all is a profile whose
+        letters come as the product wrote them -- lawful, said nothing
+        about (TPL-2). What IS in it is read whole: an entry that is not
+        a <locale>.yaml file (en.yml, a directory, any other file) was
+        skipped silently, its texts with it -- a typo that took a
+        locale's templates away. Refused. A hidden entry (.gitkeep,
+        .DS_Store) is a tool's, not the profile's: skipped, said nothing
+        about -- a service file must not keep comms from starting."""
+        templates_by_locale: dict[str, Any] = {}
+        if not directory.is_dir():
+            return templates_by_locale
+        for path in sorted(directory.iterdir()):
+            if path.name.startswith("."):
+                continue
+            where = f"{label}/{path.name}"
+            if not (path.is_file() and path.suffix == ".yaml"):
+                violations.append(Violation(
+                    where, "", "",
+                    f"is not a templates file: {label}/ holds "
+                    f"<locale>.yaml files only, and anything else in it "
+                    f"would be skipped with its texts",
+                ))
+                continue
+            try:
+                templates_by_locale[path.stem] = cls._read_yaml(
+                    path, where, violations,
+                )
+            except ProfileError as refused:
+                # The refusal's own one problem -- comms' words, the
+                # parser's built through exception_text (_read_yaml).
+                (problem,) = refused.findings
+                violations.append(Violation(where, "", "", problem))
+        return templates_by_locale
 
     @staticmethod
     def _read_yaml(
@@ -1036,6 +1099,8 @@ class Profile:
 
     types: dict[str, TypeRecord]
     templates: dict[str, TemplateTree]
+    # Where the templates came from (RawProfile.templates_label).
+    templates_label: str = _TEMPLATES_SUBDIR
 
 
 def parse_profile(
@@ -1063,21 +1128,36 @@ def parse_profile(
             _check_llm_set_routes(types, llm_set_names, violations)
 
     declared = types or {}
+    templates = _parse_templates(raw, declared, violations)
+    _raise_if_any(violations)
+    return Profile(
+        types=declared, templates=templates, templates_label=raw.templates_label,
+    )
+
+
+def _parse_templates(
+    raw: RawProfile,
+    types: dict[str, TypeRecord] | None,
+    violations: list[Violation],
+) -> dict[str, TemplateTree]:
+    """Every locale's tree checked, then the Telegram text of each and
+    the languages among them. `types` None: a set of texts read alone
+    (`comms validate --texts`, D) -- whether a type is declared is not
+    asked."""
+    label = raw.templates_label
     templates: dict[str, TemplateTree] = {}
     for locale, doc in raw.templates_by_locale.items():
         templates[locale] = _parse_template_tree(
-            locale, doc, declared, violations,
+            locale, doc, types, violations, label,
         )
     for locale, default, type_key, problem in _telegram_markup_problems(templates):
         violations.append(Violation(
-            f"{_TEMPLATES_SUBDIR}/{locale}.yaml", type_key, _TELEGRAM_TEXT,
+            f"{label}/{locale}.yaml", type_key, _TELEGRAM_TEXT,
             f"{type_key}.{_TELEGRAM_TEXT} for "
             f"{_recipient(locale, default)}: {problem}",
         ))
-    violations.extend(_language_problems(templates))
-
-    _raise_if_any(violations)
-    return Profile(types=declared, templates=templates)
+    violations.extend(_language_problems(templates, label))
+    return templates
 
 
 # EVERY LANGUAGE OF THE PROFILE HAS EVERY TYPE (W4-1). A type with a
@@ -1094,9 +1174,12 @@ def parse_profile(
 # same hole for every one of them.
 
 
-def _language_problems(templates: Mapping[str, TemplateTree]) -> list[Violation]:
+def _language_problems(
+    templates: Mapping[str, TemplateTree], label: str = _TEMPLATES_SUBDIR,
+) -> list[Violation]:
     """Every type missing in a language of the profile; at the start,
-    a default language the profile has no templates in."""
+    a default language the profile has no templates in. `label` -- where
+    the templates came from (RawProfile.templates_label)."""
     violations: list[Violation] = []
     sheeted = {type_key for tree in templates.values() for type_key in tree}
     for locale in sorted(templates):
@@ -1105,7 +1188,7 @@ def _language_problems(templates: Mapping[str, TemplateTree]) -> list[Violation]
                 step for step in templates if type_key in templates[step]
             ))
             violations.append(Violation(
-                f"{_TEMPLATES_SUBDIR}/{locale}.yaml", type_key, "",
+                f"{label}/{locale}.yaml", type_key, "",
                 f"{type_key} has no sheet in {locale} and has one in "
                 f"{others}: every language of the profile has every type, "
                 f"for whichever of them is an instance's default language",
@@ -1113,7 +1196,7 @@ def _language_problems(templates: Mapping[str, TemplateTree]) -> list[Violation]
     default = _deploy().default_language
     if default is not None and sheeted and default not in templates:
         violations.append(Violation(
-            f"{_TEMPLATES_SUBDIR}/{default}.yaml", "", "",
+            f"{label}/{default}.yaml", "", "",
             f"the instance's default language {default} (DEFAULT_LANGUAGE) "
             f"has no templates; the profile's languages are "
             f"{', '.join(sorted(templates))} -- every text falls back to the "
@@ -1575,16 +1658,18 @@ def _domain_literal(value: str) -> str | None:
 def _parse_template_tree(
     locale: str,
     doc: Any,
-    types: dict[str, TypeRecord],
+    types: dict[str, TypeRecord] | None,
     violations: list[Violation],
+    label: str = _TEMPLATES_SUBDIR,
 ) -> TemplateTree:
     """Validate one locale's template document.
 
     Expected: {type: {channel: {field: template_str}}}. Every leaf is
     dry-run through format_map so a broken format spec is caught at
-    startup instead of on the delivery path.
+    startup instead of on the delivery path. `types` None: a set of
+    texts read alone (D) -- a type is not asked to be declared.
     """
-    where = f"{_TEMPLATES_SUBDIR}/{locale}.yaml"
+    where = f"{label}/{locale}.yaml"
     if doc is None:
         logger.warning("profile_templates_empty", locale=locale)
         return {}
@@ -1604,7 +1689,7 @@ def _parse_template_tree(
                 f"type key must be a non-empty string, got {type_key!r}",
             ))
             continue
-        if type_key not in types:
+        if types is not None and type_key not in types:
             violations.append(Violation(
                 where, type_key, "",
                 f"template for type {type_key!r}, which types.yaml does "
@@ -2146,17 +2231,73 @@ def load_profile(
     return parse_profile(source.load(), llm_set_names)
 
 
-def validate_profile(root: Path) -> tuple[str, ...]:
+def validate_profile(root: Path, texts: Path | None = None) -> tuple[str, ...]:
     """Every problem of the profile at `root`, checked as the start
     checks it but with no instance (INSTANCE_NOT_KNOWN): empty when the
-    profile is good. `comms validate --profile` (W4-1). Reads no
-    settings, installs nothing."""
+    profile is good. `comms validate --profile` (W4-1); with `texts`, its
+    templates are the set of texts there (D, `--profile --texts`). Reads
+    no settings, installs nothing."""
     with checked_against(INSTANCE_NOT_KNOWN):
         try:
-            load_profile(FileProfileSource(root))
+            load_profile(FileProfileSource(root, texts))
         except ProfileError as refused:
             return refused.findings
     return ()
+
+
+def validate_texts(directory: Path) -> tuple[str, ...]:
+    """Every problem of the set of texts at `directory` by itself (D,
+    `comms validate --texts`): the form of its files and trees, the
+    channels and their fields, the domain fence, the Telegram text, a
+    blank text, the languages among its own -- with no profile, so no
+    type is asked to be declared, and with no instance. Empty when the
+    set is good. Reads no settings, installs nothing."""
+    if not directory.is_dir():
+        return (
+            f"The set of texts does not exist: {directory}. "
+            f"Check {_TEXTS_LABEL}.",
+        )
+    violations: list[Violation] = []
+    with checked_against(INSTANCE_NOT_KNOWN):
+        raw = RawProfile(
+            types=None,
+            templates_by_locale=FileProfileSource._read_templates(
+                directory, _TEXTS_LABEL, violations,
+            ),
+            templates_label=_TEXTS_LABEL,
+        )
+        _parse_templates(raw, None, violations)
+        try:
+            _raise_if_any(violations)
+        except ProfileError as refused:
+            return refused.findings
+    return ()
+
+
+def texts_coverage_problems(
+    templates: Mapping[str, TemplateTree], languages: Sequence[str],
+) -> list[str]:
+    """What a set of texts (D) misses for the instance: every channel of
+    every type that has a sheet in any language of the set, in every
+    language of LANGUAGES -- the default among them. Stricter than the
+    profile's rule (every language OF THE PROFILE has every type): asked
+    of a set alone, at the start, where LANGUAGES is known (the
+    contract's form 4.4, part D). One problem per language, type and
+    channel."""
+    needed = sorted({
+        (type_key, channel)
+        for tree in templates.values()
+        for type_key, channels in tree.items()
+        for channel in channels
+    })
+    return [
+        f"{_TEXTS_LABEL}/{language}.yaml: {type_key}.{channel} is missing "
+        f"-- every language of LANGUAGES has every type and channel the "
+        f"set has templates of"
+        for language in languages
+        for type_key, channel in needed
+        if channel not in templates.get(language, {}).get(type_key, {})
+    ]
 
 
 @dataclass(frozen=True)
@@ -2225,7 +2366,7 @@ def install_profile(
         )
     for locale, tree in profile.templates.items():
         target.register_templates(
-            locale, tree, source=f"{_TEMPLATES_SUBDIR}/{locale}.yaml",
+            locale, tree, source=f"{profile.templates_label}/{locale}.yaml",
         )
     logger.info(
         "profile_installed",
@@ -2308,8 +2449,11 @@ def login_letter_problems(
 
 
 def install_profile_from_settings() -> bool:
-    """Startup entry point: load the profile from TEMPLATES_DIR, then
-    the text overlay from TEMPLATES_OVERLAY_DIR when it is set.
+    """Startup entry point: load the profile from TEMPLATES_DIR -- its
+    templates from TEMPLATES_TEXTS_DIR instead when that is set (D), the
+    set then held to every language of LANGUAGES --, then the text
+    overlay from TEMPLATES_OVERLAY_DIR when it is set, over the
+    templates in effect.
 
     Returns True when a profile was installed. An empty TEMPLATES_DIR
     is a deploy error -> ProfileError, in every environment (LEG-1:
@@ -2333,15 +2477,32 @@ def install_profile_from_settings() -> bool:
             "TEMPLATES_DIR is required. "
             "Point it at the product profile directory."
         )
+    # The set of texts (D): set -- the templates are its alone; unset
+    # (empty) -- the profile's templates/, as before it.
+    texts = (
+        Path(settings.templates_texts_dir) if settings.templates_texts_dir
+        else None
+    )
     profile = load_profile(
-        FileProfileSource(Path(settings.templates_dir)),
+        FileProfileSource(Path(settings.templates_dir), texts),
         llm_set_names=(
             tuple(settings.llm_sets) if settings.llm_enabled == "true"
             else None
         ),
     )
+    if texts is not None:
+        coverage = texts_coverage_problems(
+            profile.templates, settings.languages.split(","),
+        )
+        if coverage:
+            raise ProfileError(
+                f"the set of texts ({_TEXTS_LABEL}) does not cover the "
+                f"instance's languages:\n  " + "\n  ".join(coverage),
+                tuple(coverage),
+            )
     if settings.login_email_enabled == "true":
-        # The sign-in's letter (A-3): checked on the base -- an overlay
+        # The sign-in's letter (A-3): checked on the templates in effect
+        # -- the profile's, or the set of texts (D) --; an overlay
         # replaces texts and never removes one.
         problems = login_letter_problems(
             profile, settings.languages.split(","),

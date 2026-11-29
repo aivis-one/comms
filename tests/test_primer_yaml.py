@@ -151,10 +151,16 @@ class TestTheProfileIsData:
     kind removed, TEMPLATES_DIR back in `env` or among NOT_IN_ENV."""
 
     def test_the_profile_is_accepted_under_the_setting_comms_reads(self) -> None:
-        assert set(_ACCEPTS) == {"profile"}
+        """Was {"profile"} alone: D added the set of texts (the contract's
+        form 4.4, part D), given under TEMPLATES_TEXTS_DIR -- each kind
+        under the setting comms reads, empty by default."""
+        assert set(_ACCEPTS) == {"profile", "texts"}
         assert _ACCEPTS["profile"]["env"] == "TEMPLATES_DIR"
         assert "templates_dir" in Settings.model_fields
         assert _unset_default(_DEFAULTS["TEMPLATES_DIR"])
+        assert _ACCEPTS["texts"]["env"] == "TEMPLATES_TEXTS_DIR"
+        assert "templates_texts_dir" in Settings.model_fields
+        assert _unset_default(_DEFAULTS["TEMPLATES_TEXTS_DIR"])
 
     def test_every_process_takes_the_profile(self) -> None:
         """W7-1: each process of the image reads the profile at its start
@@ -163,10 +169,11 @@ class TestTheProfileIsData:
         of it. Without the field the machine binds it on `app` alone and
         the worker and the consumer refuse to start. Mutations: the field
         removed, a process left out, a name compose does not have."""
-        services = _ACCEPTS["profile"]["services"]
         assert sorted(_PROCESSES) == ["comms-app", "comms-consumer", "comms-worker"]
-        assert sorted(services) == sorted(_PROCESSES)
-        assert len(services) == len(set(services))
+        for kind in ("profile", "texts"):  # D: the set is read where the profile is
+            services = _ACCEPTS[kind]["services"]
+            assert sorted(services) == sorted(_PROCESSES), kind
+            assert len(services) == len(set(services)), kind
 
     def test_the_path_is_not_a_key_of_env(self) -> None:
         assert _ACCEPTED_ENV  # the pair: there is a variable to keep out
@@ -184,6 +191,15 @@ class TestTheProfileIsData:
             [w.replace("<dir>", "/primer/data/profile") for w in words[1:]],
         )
         assert (parsed.command, parsed.profile) == ("validate", "/primer/data/profile")
+        # D: the set's command alike -- the set alone, no profile.
+        words = _ACCEPTS["texts"]["validate"].split()
+        assert words[:2] == ["comms", "validate"] and "<dir>" in words
+        parsed = cli._parser().parse_args(
+            [w.replace("<dir>", "/primer/data/texts") for w in words[1:]],
+        )
+        assert (parsed.command, parsed.profile, parsed.texts) == (
+            "validate", None, "/primer/data/texts",
+        )
 
     def test_the_languages_come_from_the_passport(self) -> None:
         """W4-1: comms has no languages of its own (protocol 5.2.2)."""

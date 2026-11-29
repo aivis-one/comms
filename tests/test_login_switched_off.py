@@ -83,6 +83,15 @@ _NEW_SETTINGS = {key.lower() for key in (*_LOGIN_ENV, *_LOGIN_EMAIL_ENV)}
 # DM-122): the seam of the product's storage is under the option that
 # reads it, `llm`; the rest of the key is v4.0.1's.
 _STORAGE_UNDER_LLM = {"PRODUCT_STORAGE_ADDRESS": {"when": "llm"}}
+# The set of texts (D): a kind of data of its own -- the fourth change;
+# no package, no variable, so an instance without one is v4.0.1.
+_TEXTS_ACCEPTED = {
+    "texts": {
+        "validate": "comms validate --texts <dir>",
+        "env": "TEMPLATES_TEXTS_DIR",
+        "services": ["comms-app", "comms-worker", "comms-consumer"],
+    },
+}
 
 # What the machine writes into a key of a switched-off option (the
 # machine v0.1.8, pridem/stacks/options.py off() and LITERAL).
@@ -309,13 +318,16 @@ class TestTheStart:
 
 
 class TestThePrimerYaml:
-    def test_it_is_v401s_the_two_options_and_the_seam_under_llm(self) -> None:
-        """Data against data, three changes and nothing else: the option
+    def test_it_is_v401s_the_two_options_the_seam_and_the_texts(self) -> None:
+        """Data against data, four changes and nothing else: the option
         `login` and its two keys (v4.2), the seam of the product's
-        storage under `when: llm` (v4.3, S-1, the machine's DM-122), and
-        the option `login_email` and its two keys (A-1) -- no other key,
-        no other option, no other change to the seam, `provides`,
-        `requires`, `accepts`, the stack and the report as they were. Was
+        storage under `when: llm` (v4.3, S-1, the machine's DM-122), the
+        option `login_email` and its two keys (A-1), and the kind of data
+        `texts` beside `profile` (D) -- no other key, no other option, no
+        other change to the seam, `provides`, `requires`, the profile's
+        kind, the stack and the report as they were. Was
+        test_it_is_v401s_the_two_options_and_the_seam_under_llm, with
+        three changes, until D added the fourth; before it
         test_it_is_v401s_the_option_and_the_seam_under_llm, with the first
         two changes, until A-1 added the third; before it
         test_it_is_v401s_and_the_option, with the first alone, until S-1
@@ -337,4 +349,6 @@ class TestThePrimerYaml:
         expected["env"] = {**expected["env"], **_LOGIN_ENV, **_LOGIN_EMAIL_ENV}
         for key, change in _STORAGE_UNDER_LLM.items():
             expected["env"][key] = {**expected["env"][key], **change}
+        assert set(_TEXTS_ACCEPTED).isdisjoint(_PRIMER_V401["accepts"])
+        expected["accepts"] = {**expected["accepts"], **_TEXTS_ACCEPTED}
         assert expected == _PRIMER

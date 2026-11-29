@@ -526,7 +526,10 @@ class TestImageRuns:
         # before the start (test_the_start_is_migrated_first_by_primer_yamls_command).
         # W4-1: the runtime one more -- the profile's validator, as the
         # machine runs it (test_the_profile_is_validated_as_the_machine_does).
-        assert sorted(stage for stage, _ in runs) == ["runtime"] * 7 + ["test"] * 3
+        # D: the runtime one more -- the validator of a set of texts, as
+        # the machine runs it (tests/test_profile_texts.py
+        # TestTheImageStep).
+        assert sorted(stage for stage, _ in runs) == ["runtime"] * 8 + ["test"] * 3
         derives = [
             stage for stage, run in runs
             if re.search(r"comms:ci\s+comms derive bot-id\b", run)

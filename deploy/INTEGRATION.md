@@ -152,6 +152,41 @@ limit, never the letter. A letter Telegram itself refuses for the same
 reasons is `failed`, `message_rejected` on that attempt too -- never
 retried until it expires.
 
+### `TEMPLATES_TEXTS_DIR` -- the set of texts
+
+The templates may come apart from the profile: a **set of texts** --
+`{locale}.yaml` files directly in one directory, each of the shape of
+`templates/{locale}.yaml`. On a box it is the `comms/` directory of your
+package of texts: your `primer.yaml` gives it with the second `mount`
+of the `texts` slot, `{ dependency: comms, from: comms }`; the machine
+copies it read-only and names its path under `TEMPLATES_TEXTS_DIR` in
+every process of comms. No package, no variable: the templates are the
+profile's `templates/`, as before.
+
+**The set replaces, never merges.** With `TEMPLATES_TEXTS_DIR` set the
+templates are the set's alone, and a profile that has `templates/` too
+-- an empty one as well -- refuses the start, naming both: no text is
+taken over another without a word. Every check of `templates/` above
+holds for the set, its findings naming `TEMPLATES_TEXTS_DIR/<locale>.yaml`.
+The text overlay (below) lies over the templates in effect -- the set's.
+
+**Every language of the instance.** With a set the start asks more
+than of `templates/`: every language of `LANGUAGES` -- the default among
+them -- has every type and channel the set has templates of; a missing
+one refuses the start, each named by language, type and channel. A
+profile's `templates/` keeps the rule above (every language of the
+profile has every type).
+
+**Two checks before a rollout.** The machine runs **`comms validate
+--texts <dir>`** on the copy before the migration: the set by itself --
+the form of its files, the channels and fields, the domain fence, the
+Telegram text, the languages among its own; no profile is in that
+container, so whether a type is declared is not asked. A set it refuses
+stops the rollout there. Your CI runs **`comms validate --profile
+<profile> --texts <dir>`**: the profile with the set as its templates,
+every check of the start but the instance's languages, which only the
+start knows. A new tag of the package is a rollout that restarts comms.
+
 ### `TEMPLATES_OVERLAY_DIR` -- the text overlay
 
 One image and one profile can serve several installations whose
@@ -162,8 +197,8 @@ require it to cover every locale of the profile (that check is the
 product's).
 
 **Seam.** `TEMPLATES_OVERLAY_DIR` names the directory inside the
-container; empty or absent -> no overlay, the profile's texts exactly as
-they are. On a box it has no mount -- the machine has no kind of data for
+container; empty or absent -> no overlay, the texts in effect (the
+profile's, or the set's) exactly as they are. On a box it has no mount -- the machine has no kind of data for
 it -- so it is empty there, and the overlay is off.
 
 **Form.** `{locale}.yaml` files directly in the directory -- no

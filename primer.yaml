@@ -110,10 +110,22 @@ env:
 # start. tests/test_primer_yaml.py holds the list to the processes of
 # deploy/docker-compose.yml; a name compose does not have is a finding of
 # `pridem check` (scripts/check_primer_yaml.py).
+#
+# The set of texts (D, the contract's form 4.4, part D): the comms/
+# directory of the product's package of texts, given by the product's
+# `mount` of its `texts` slot (`{ dependency: comms, from: comms }`).
+# comms takes its templates from it IN PLACE of the profile's
+# templates/ (TEMPLATES_TEXTS_DIR); `validate` checks the set by itself
+# -- no profile is in that container (app/profile/loader.py
+# validate_texts). No package, no variable: the profile's templates/.
 accepts:
   profile:
     validate: "comms validate --profile <dir>"
     env: TEMPLATES_DIR
+    services: [comms-app, comms-worker, comms-consumer]
+  texts:
+    validate: "comms validate --texts <dir>"
+    env: TEMPLATES_TEXTS_DIR
     services: [comms-app, comms-worker, comms-consumer]
 
 # What comms takes from the product (W4-2): /health says whether the seams

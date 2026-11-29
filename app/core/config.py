@@ -420,6 +420,17 @@ class Settings(BaseSettings):
     # the profile -- see app/profile/loader.py:
     # install_profile_from_settings.
     templates_dir: str = ""
+    # Directory with the SET OF TEXTS (D): {locale}.yaml files of the
+    # shape of templates/{locale}.yaml -- the templates comms takes IN
+    # PLACE of the profile's templates/, never merged with them; a
+    # profile with templates/ beside it refuses the start, naming both.
+    # On a box the machine gives it: the comms/ directory of the
+    # product's package of texts, copied and bound read-only, its path
+    # under this variable (primer.yaml `accepts.texts`); no package, no
+    # variable. Empty = the profile's templates/, as before D. Set, every
+    # language of LANGUAGES must have every type and channel the set has
+    # templates of. See app/profile/loader.py, THE SET OF TEXTS.
+    templates_texts_dir: str = ""
     # Directory with the TEXT OVERLAY (PO-1): {locale}.yaml files of the
     # shape of templates/{locale}.yaml, each text replacing the base text
     # at the same locale, type, channel and field. On a box it has no

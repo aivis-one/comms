@@ -67,6 +67,15 @@
 #   its DEFAULT_LANGUAGE has templates -- the start checks.
 #   A failure of the check itself, not of the profile: by its class alone,
 #   exit 1, as the commands above.
+# `comms validate --texts <dir>` (D) checks a set of texts by itself, for
+# the machine's `validate` of primer.yaml `accepts.texts`: the form of its
+# files, the channels and fields, the domain fence, the Telegram text,
+# the languages among its own -- no profile is given to that container,
+# so no type is asked to be declared (app/profile/loader.py
+# validate_texts). `--profile <p> --texts <dir>`, a product's own check:
+# the profile with the set as its templates, every check of the start
+# with no instance. One of the two at least; the instance's LANGUAGES
+# only the start knows, and checks.
 # =============================================================================
 
 import argparse
@@ -304,30 +313,42 @@ def _parser() -> argparse.ArgumentParser:
     validate = commands.add_parser(
         "validate", help="check a product profile as comms' start checks it",
     )
+    validate.add_argument("--profile", help="the profile's directory")
     validate.add_argument(
-        "--profile", required=True, help="the profile's directory",
+        "--texts", help="a set of texts: TEMPLATES_TEXTS_DIR's directory",
     )
     return parser
 
 
-def validate_profile_at(profile: str) -> tuple[str, ...]:
-    """Every problem of the profile at `profile`, one line each: empty
-    when it is good. The loader is imported here, not at the top: `derive`
-    and `count` do not need it."""
-    from app.profile.loader import validate_profile
+def validate_profile_at(
+    profile: str | None, texts: str | None = None,
+) -> tuple[str, ...]:
+    """Every problem of the profile at `profile` -- its templates the set
+    at `texts` when given --, or of the set at `texts` alone, one line
+    each: empty when it is good. The loader is imported here, not at the
+    top: `derive` and `count` do not need it."""
+    from app.profile.loader import validate_profile, validate_texts
 
+    if profile is None:
+        assert texts is not None
+        findings = validate_texts(Path(texts))
+    else:
+        findings = validate_profile(
+            Path(profile), Path(texts) if texts is not None else None,
+        )
     return tuple(
         " ".join(line.strip() for line in finding.splitlines() if line.strip())
-        for finding in validate_profile(Path(profile))
+        for finding in findings
     )
 
 
-def _validate(profile: str) -> int:
-    """`comms validate --profile <dir>`: 0 and one line on stdout, or 1
-    and every problem, one line each on stderr."""
+def _validate(profile: str | None, texts: str | None = None) -> int:
+    """`comms validate --profile <dir>` / `--texts <dir>` / both: 0 and
+    one line on stdout, or 1 and every problem, one line each on
+    stderr."""
     label = "comms validate"
     try:
-        findings = validate_profile_at(profile)
+        findings = validate_profile_at(profile, texts)
     except Exception as error:
         print(f"{label}: failed ({type(error).__name__})", file=sys.stderr)
         return 1
@@ -335,7 +356,15 @@ def _validate(profile: str) -> int:
         print(f"{label}: {finding}", file=sys.stderr)
     if findings:
         return 1
-    print(f"{label}: the profile at {profile} is good")
+    if texts is None:
+        print(f"{label}: the profile at {profile} is good")
+    elif profile is None:
+        print(f"{label}: the set of texts at {texts} is good")
+    else:
+        print(
+            f"{label}: the profile at {profile} with the set of texts at "
+            f"{texts} is good"
+        )
     return 0
 
 
@@ -345,10 +374,13 @@ def main(
 ) -> int:
     """`comms derive <name>` / `comms count`: the value on stdout and 0,
     or one line on stderr and 1 (2: a wrong command line). `comms
-    validate --profile <dir>`: _validate."""
-    args = _parser().parse_args(argv)
+    validate --profile <dir>` / `--texts <dir>` / both: _validate."""
+    parser = _parser()
+    args = parser.parse_args(argv)
     if args.command == "validate":
-        return _validate(args.profile)
+        if args.profile is None and args.texts is None:
+            parser.error("validate takes --profile, --texts or both")
+        return _validate(args.profile, args.texts)
     source = os.environ if environ is None else environ
     produce: Callable[[Mapping[str, str]], str]
     if args.command == "count":
