@@ -1,0 +1,419 @@
+# =============================================================================
+# COMMS Service -- the sign-in by a code sent by e-mail: start, check,
+# purge (A-2)
+# =============================================================================
+#
+# A product starts a sign-in by e-mail for an address (the option
+# `login_email`): comms makes the attempt (32 random bytes, 43 characters
+# of base64url, handed to the product) and a code of six digits (sent to
+# the address by a letter -- A-3, not here). The attempt lives
+# CODE_LIFETIME from its start; the code is checked against it until it
+# is right once (the attempt TAKEN) or wrong MAX_WRONG_CODES times (the
+# attempt DEAD). The row is deleted CODE_KEEP after it was created, by
+# the worker's purge (app/worker.py). Who is let in, or what an address
+# proves to a product, is the product's: comms proves that the person
+# holds the mailbox, nothing more.
+#
+# WHAT IS KEPT. The SHA-256 of the attempt -- never the attempt. HMACs
+# keyed with the instance's pepper (LOGIN_CODE_PEPPER), each of its own
+# domain (_keyed): of the code (bound to the attempt), of the address in
+# lower case, of a link's key, of the browser's IP. The code is six
+# digits: a plain hash of it is reversed by trying a million; the
+# others are compared for equality only, which an HMAC keeps. In the
+# clear only what the letter and the answer need, and only while the
+# attempt is open: the address as it was entered (the letter goes
+# there) and a link's label; both, with the code's HMAC, are erased in
+# the statement that takes the attempt or kills it.
+#
+# WHAT IS NEVER WRITTEN to a log, an answer of an error or a repr: the
+# attempt, the code, the pepper, the IP, the address. This module logs
+# nothing; the results hide them from their repr; the code and the IP
+# never reach a statement of the database (their HMACs do).
+#
+# THE LIMITS (the contract's form 4.4, part A 1.3) are counted over the
+# rows of this table, in windows of created_at -- every purpose in one
+# count by the address, by the IP, and the lock; a link's distinct
+# addresses by its key. A start the limits refuse writes nothing and is
+# not counted. The LOCK of an address is silent: its start is answered
+# as any other, its row is written -- with the HMAC of a code nobody is
+# given, so that a check of it is a wrong code like any other -- and the
+# caller is told only that no letter may go (CodeStarted.code None).
+#
+# THE LOCK ORDER (the start; nothing else here takes an advisory lock):
+#   1. pg_advisory_xact_lock of the address's key,
+#   2. of the link's key, for a link,
+#   3. of the IP's key, when the IP is given,
+# then the windows are read and the row inserted. Each start takes at
+# most one key of each kind, always in this order, so two starts never
+# wait on each other in a cycle; the locks go with the start's commit.
+# Without them two starts of one address at once both counted four and
+# both wrote: the limits held only between starts one after another.
+#
+# THE WRITERS of a row: the start INSERTs a new one (a random key); the
+# check holds one row FOR NO KEY UPDATE -- it changes no key -- and
+# UPDATEs it in the same transaction; the purge DELETEs rows older than
+# CODE_KEEP. The check and the purge never want the same row (a row the
+# check writes is younger than CODE_LIFETIME); no foreign key points at
+# or from the table; the start's advisory locks are no row's. No cycle
+# to build.
+#
+# THE CHECK compares HMACs with hmac.compare_digest -- in Python, so
+# between the read and the write; the row is held from the read to the
+# commit, so two checks of one attempt at once run one after the other:
+# never two successes, never a wrong code not counted.
+#
+# ONE CLOCK: every time of a row is the database's now(); a window is
+# compared against now() of the transaction that reads it.
+# =============================================================================
+
+import hashlib
+import hmac
+import ipaddress
+import secrets
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from enum import StrEnum
+
+from sqlalchemy import Interval, bindparam, text
+
+from app.core.config import settings
+from app.core.database import get_session_factory
+from app.login.attempts import state_fingerprint
+
+# The terms of the contract (form 4.4, part A 1.3): constants of comms,
+# not settings.
+CODE_LIFETIME = timedelta(minutes=10)
+CODE_KEEP = timedelta(hours=24)
+CODE_DIGITS = 6
+MAX_WRONG_CODES = 5
+# Starts of one address (every purpose together) in a window.
+ADDRESS_STARTS = 5
+ADDRESS_WINDOW = timedelta(hours=1)
+# Starts from one IP, when the product gives it.
+IP_STARTS = 20
+IP_WINDOW = timedelta(hours=1)
+# Distinct addresses of one link's key.
+LINK_ADDRESSES = 5
+LINK_WINDOW = timedelta(hours=24)
+# LOCK_DEATHS dead attempts within LOCK_SPAN lock the address for
+# LOCK_TIME from the last of them.
+LOCK_DEATHS = 3
+LOCK_SPAN = timedelta(hours=1)
+LOCK_TIME = timedelta(hours=1)
+# The attempt: 32 random bytes, 43 characters of base64url.
+ATTEMPT_BYTES = 32
+# The widths of what a product gives, at most (the columns are as wide:
+# migration 0043; a link's key is kept as its HMAC).
+ADDRESS_MAX = 320
+LINK_LABEL_MAX = 200
+LINK_KEY_MAX = 128
+
+
+class Purpose(StrEnum):
+    """What the product proves the mailbox for -- one mechanism; the
+    text of the letter tells them apart."""
+
+    SIGN_IN = "sign_in"
+    VERIFY = "verify"
+    RESET = "reset"
+    LINK = "link"
+
+
+@dataclass(frozen=True)
+class CodeStarted:
+    """A start answered. `code` is None when the address is locked: the
+    answer is the same, and no letter may go. The attempt and the code
+    are kept out of the repr."""
+
+    attempt: str = field(repr=False)
+    expires_at: datetime
+    code: str | None = field(repr=False)
+
+
+@dataclass(frozen=True)
+class RateLimited:
+    """A start refused by a limit; nothing was written. `retry_after`:
+    whole seconds until a start of the same would be taken, at least 1."""
+
+    retry_after: int
+
+
+@dataclass(frozen=True)
+class CodeAccepted:
+    """The code was right: the attempt is taken. `address` as it was
+    entered, `subject` in lower case; both, and the label, are erased in
+    the row already and kept out of the repr here."""
+
+    purpose: Purpose
+    subject: str = field(repr=False)
+    address: str = field(repr=False)
+    link_label: str | None = field(repr=False)
+    verified_at: datetime
+
+
+@dataclass(frozen=True)
+class CodeWrong:
+    """A wrong code, counted; the attempt lives. `remaining`: wrong codes
+    it still takes before it dies (MAX_WRONG_CODES in all)."""
+
+    remaining: int
+
+
+class CodeRefused(StrEnum):
+    """Why a code was not checked against its attempt."""
+
+    # The attempt was never given, or it is older than CODE_KEEP
+    # (purged or not yet).
+    UNKNOWN = "unknown"
+    # Open, and CODE_LIFETIME has passed since its start.
+    EXPIRED = "expired"
+    # Taken already -- by an earlier check, or one that won a race.
+    REPLAYED = "replayed"
+    # Dead: MAX_WRONG_CODES wrong codes -- this one the last, or before.
+    EXHAUSTED = "exhausted"
+
+
+def normalized(address: str) -> str:
+    """The address as the limits, the lock and the subject read it: the
+    whole of it in lower case, by Python's rule -- never the database's,
+    whose lower() follows its collation. No rule of a mail service
+    (dots, `+`)."""
+    return address.lower()
+
+
+def _keyed(domain: str, value: str) -> str:
+    """HMAC-SHA256 of `value` under the pepper, in `domain`: one value
+    of two domains gives two keys. Hex."""
+    message = f"{domain}\0{value}".encode()
+    pepper = settings.login_code_pepper.encode()
+    return hmac.new(pepper, message, hashlib.sha256).hexdigest()
+
+
+def _code_hash(attempt_hash: str, code: str) -> str:
+    return _keyed("code", f"{attempt_hash}\0{code}")
+
+
+def _ip_key(client_ip: str) -> str:
+    """The IP in its one written form, keyed: `2001:DB8::1` and
+    `2001:db8:0::1` are one IP. Its form is the caller's to check."""
+    return _keyed("ip", ipaddress.ip_address(client_ip).compressed)
+
+
+def _lock_id(key: str) -> int:
+    """The advisory lock of a key: its first 8 bytes, a signed bigint.
+    Two keys sharing them only wait for each other."""
+    return int.from_bytes(bytes.fromhex(key[:16]), "big", signed=True)
+
+
+def _new_code() -> str:
+    return f"{secrets.randbelow(10 ** CODE_DIGITS):0{CODE_DIGITS}d}"
+
+
+_LOCK = text("SELECT pg_advisory_xact_lock(:id)")
+
+# The N-th newest row of a key in its window: while it exists, the key
+# has N starts in the window, and the window loses one when the N-th
+# newest leaves it -- the honest wait, in whole seconds, at least 1.
+_WAIT = (
+    "SELECT greatest(1, ceil(extract(epoch FROM"
+    " t.created_at + :window - now())))::int FROM ({rows}) t"
+)
+_NTH_NEWEST = (
+    "SELECT created_at FROM login_codes"
+    " WHERE {column} = :key AND created_at > now() - :window"
+    " ORDER BY created_at DESC OFFSET :n - 1 LIMIT 1"
+)
+_ADDRESS_WAIT = text(
+    _WAIT.format(rows=_NTH_NEWEST.format(column="address_key")),
+).bindparams(
+    bindparam("window", ADDRESS_WINDOW, type_=Interval()),
+    bindparam("n", ADDRESS_STARTS),
+)
+_IP_WAIT = text(
+    _WAIT.format(rows=_NTH_NEWEST.format(column="ip_key")),
+).bindparams(
+    bindparam("window", IP_WINDOW, type_=Interval()),
+    bindparam("n", IP_STARTS),
+)
+# A link's distinct OTHER addresses by the newest start of each: while
+# the N-th newest exists, a new address would be one too many; an
+# address the key had in the window is no new one.
+_LINK_WAIT = text(_WAIT.format(rows=(
+    "SELECT max(created_at) AS created_at FROM login_codes"
+    " WHERE link_key_hash = :key AND created_at > now() - :window"
+    " AND address_key <> :address_key"
+    " GROUP BY address_key"
+    " ORDER BY created_at DESC OFFSET :n - 1 LIMIT 1"
+))).bindparams(
+    bindparam("window", LINK_WINDOW, type_=Interval()),
+    bindparam("n", LINK_ADDRESSES),
+)
+# Locked: a death within LOCK_TIME that is the LOCK_DEATHS-th or later
+# within LOCK_SPAN up to it -- the lock lasts LOCK_TIME from the death
+# that made it.
+_LOCKED = text(
+    "SELECT EXISTS (SELECT 1 FROM login_codes d"
+    " WHERE d.address_key = :address_key"
+    " AND d.exhausted_at > now() - :lock_time"
+    " AND (SELECT count(*) FROM login_codes e"
+    " WHERE e.address_key = :address_key"
+    " AND e.exhausted_at > d.exhausted_at - :span"
+    " AND e.exhausted_at <= d.exhausted_at) >= :deaths)"
+).bindparams(
+    bindparam("lock_time", LOCK_TIME, type_=Interval()),
+    bindparam("span", LOCK_SPAN, type_=Interval()),
+    bindparam("deaths", LOCK_DEATHS),
+)
+_INSERT = text(
+    "INSERT INTO login_codes (attempt_hash, purpose, address, address_key,"
+    " link_label, link_key_hash, ip_key, code_hash, failures, created_at,"
+    " expires_at)"
+    " VALUES (:attempt_hash, :purpose, :address, :address_key, :link_label,"
+    " :link_key_hash, :ip_key, :code_hash, 0, now(), now() + :lifetime)"
+    " RETURNING expires_at"
+).bindparams(bindparam("lifetime", CODE_LIFETIME, type_=Interval()))
+
+
+async def start_code(
+    *,
+    purpose: Purpose,
+    address: str,
+    link_label: str | None = None,
+    link_key: str | None = None,
+    client_ip: str | None = None,
+) -> CodeStarted | RateLimited:
+    """Start a sign-in by a code for `address`, or refuse it by a limit.
+
+    In a session of its own, COMMITTED before it returns: the locks of
+    the limits are held by nobody while the caller sends the letter.
+    The forms of what is given -- the address, the IP, a link's label
+    and key, given for a link and only for it -- are the caller's to
+    check (the route); the table refuses what breaks its CHECKs.
+    """
+    address_key = _keyed("address", normalized(address))
+    link_key_hash = None if link_key is None else _keyed("link", link_key)
+    ip_key = None if client_ip is None else _ip_key(client_ip)
+    async with get_session_factory()() as session:
+        # THE LOCK ORDER (the header): the address, the link, the IP.
+        for key in (address_key, link_key_hash, ip_key):
+            if key is not None:
+                await session.execute(_LOCK, {"id": _lock_id(key)})
+        waits = [await session.scalar(_ADDRESS_WAIT, {"key": address_key})]
+        if link_key_hash is not None:
+            waits.append(await session.scalar(
+                _LINK_WAIT, {"key": link_key_hash, "address_key": address_key},
+            ))
+        if ip_key is not None:
+            waits.append(await session.scalar(_IP_WAIT, {"key": ip_key}))
+        over = [wait for wait in waits if wait is not None]
+        if over:
+            await session.rollback()
+            return RateLimited(retry_after=max(over))
+        locked = bool(await session.scalar(
+            _LOCKED, {"address_key": address_key},
+        ))
+        attempt = secrets.token_urlsafe(ATTEMPT_BYTES)
+        attempt_hash = state_fingerprint(attempt)
+        # A locked address gets the HMAC of a code nobody is given.
+        code = _new_code()
+        expires_at = await session.scalar(_INSERT, {
+            "attempt_hash": attempt_hash,
+            "purpose": purpose.value,
+            "address": address,
+            "address_key": address_key,
+            "link_label": link_label,
+            "link_key_hash": link_key_hash,
+            "ip_key": ip_key,
+            "code_hash": _code_hash(attempt_hash, code),
+        })
+        await session.commit()
+    assert expires_at is not None  # RETURNING of the row just inserted
+    return CodeStarted(
+        attempt=attempt, expires_at=expires_at,
+        code=None if locked else code,
+    )
+
+
+# The row of an attempt younger than CODE_KEEP, held to the commit.
+_HOLD = text(
+    "SELECT purpose, address, link_label, code_hash, failures,"
+    " taken_at IS NOT NULL AS taken, exhausted_at IS NOT NULL AS dead,"
+    " expires_at > now() AS in_term"
+    " FROM login_codes"
+    " WHERE attempt_hash = :attempt_hash AND created_at > now() - :keep"
+    " FOR NO KEY UPDATE"
+).bindparams(bindparam("keep", CODE_KEEP, type_=Interval()))
+_TAKE = text(
+    "UPDATE login_codes SET taken_at = now(), address = NULL,"
+    " link_label = NULL, code_hash = NULL"
+    " WHERE attempt_hash = :attempt_hash RETURNING taken_at"
+)
+_WRONG = text(
+    "UPDATE login_codes SET failures = failures + 1"
+    " WHERE attempt_hash = :attempt_hash RETURNING failures"
+)
+_DIE = text(
+    "UPDATE login_codes SET failures = :failures, exhausted_at = now(),"
+    " address = NULL, link_label = NULL, code_hash = NULL"
+    " WHERE attempt_hash = :attempt_hash"
+).bindparams(bindparam("failures", MAX_WRONG_CODES))
+
+
+async def check_code(
+    attempt: str, code: str,
+) -> CodeAccepted | CodeWrong | CodeRefused:
+    """Check `code` against the attempt -- taken at most once, ever.
+
+    In a session of its own, COMMITTED before it returns. One
+    transaction: the row held FOR NO KEY UPDATE, the HMACs compared in
+    constant time, one UPDATE. A taken attempt is REPLAYED and a dead one
+    EXHAUSTED whatever its term; an open one past its term is EXPIRED and
+    is not written.
+    """
+    attempt_hash = state_fingerprint(attempt)
+    async with get_session_factory()() as session:
+        row = (await session.execute(
+            _HOLD, {"attempt_hash": attempt_hash},
+        )).one_or_none()
+        if row is None:
+            await session.rollback()
+            return CodeRefused.UNKNOWN
+        if row.taken or row.dead or not row.in_term:
+            await session.rollback()
+            if row.taken:
+                return CodeRefused.REPLAYED
+            return CodeRefused.EXHAUSTED if row.dead else CodeRefused.EXPIRED
+        if hmac.compare_digest(_code_hash(attempt_hash, code), row.code_hash):
+            verified_at = await session.scalar(
+                _TAKE, {"attempt_hash": attempt_hash},
+            )
+            await session.commit()
+            return CodeAccepted(
+                purpose=Purpose(row.purpose),
+                subject=normalized(row.address),
+                address=row.address,
+                link_label=row.link_label,
+                verified_at=verified_at,
+            )
+        if row.failures + 1 >= MAX_WRONG_CODES:
+            await session.execute(_DIE, {"attempt_hash": attempt_hash})
+            await session.commit()
+            return CodeRefused.EXHAUSTED
+        failures = await session.scalar(_WRONG, {"attempt_hash": attempt_hash})
+        await session.commit()
+    return CodeWrong(remaining=MAX_WRONG_CODES - failures)
+
+
+_PURGE = text(
+    "DELETE FROM login_codes WHERE created_at < now() - :keep"
+).bindparams(bindparam("keep", CODE_KEEP, type_=Interval()))
+
+
+async def purge_login_codes() -> int:
+    """Delete every attempt older than CODE_KEEP; how many. One statement
+    over ix_login_codes_created_at, committed."""
+    async with get_session_factory()() as session:
+        result = await session.execute(_PURGE)
+        await session.commit()
+    count: int = result.rowcount  # type: ignore[attr-defined]
+    return count

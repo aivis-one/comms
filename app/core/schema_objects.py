@@ -402,6 +402,33 @@ MIGRATION_OWNED_INDEXES: dict[str, IndexShape] = {
             "WHERE ((operator_kind)::text = 'user'::text)"
         ),
     ),
+    # The windows of the limits of a code's attempt (A-2, migration
+    # 0043, app/login/codes.py start_code): equality on the key, a range
+    # on created_at. The two of a key that may be NULL are partial -- a
+    # row without one is never looked up by it.
+    "ix_login_codes_address_window": IndexShape(
+        unique=False,
+        definition=(
+            "CREATE INDEX ix_login_codes_address_window "
+            "ON public.login_codes USING btree (address_key, created_at)"
+        ),
+    ),
+    "ix_login_codes_link_window": IndexShape(
+        unique=False,
+        definition=(
+            "CREATE INDEX ix_login_codes_link_window "
+            "ON public.login_codes USING btree (link_key_hash, created_at) "
+            "WHERE (link_key_hash IS NOT NULL)"
+        ),
+    ),
+    "ix_login_codes_ip_window": IndexShape(
+        unique=False,
+        definition=(
+            "CREATE INDEX ix_login_codes_ip_window "
+            "ON public.login_codes USING btree (ip_key, created_at) "
+            "WHERE (ip_key IS NOT NULL)"
+        ),
+    ),
 }
 
 # Migration-owned CHECK constraints. NOT in the filter list above, and
@@ -500,6 +527,24 @@ MIGRATION_OWNED_CHECKS = frozenset({
     "ck_login_attempts_provider",
     "ck_login_attempts_state_hash",
     "ck_login_attempts_verifier_until_taken",
+    # A code's attempt (A-2, migration 0043): one of the four purposes;
+    # fingerprints and HMACs, never the attempt, the code, the IP or a
+    # link's key; a link's key exactly for a link and its label exactly
+    # while a link is open; the code's HMAC and the address exactly
+    # while the attempt is neither taken nor dead; dead exactly at five
+    # wrong codes; never taken and dead.
+    "ck_login_codes_purpose",
+    "ck_login_codes_attempt_hash",
+    "ck_login_codes_address_key",
+    "ck_login_codes_link_key_hash",
+    "ck_login_codes_ip_key",
+    "ck_login_codes_code_hash",
+    "ck_login_codes_link",
+    "ck_login_codes_label",
+    "ck_login_codes_open",
+    "ck_login_codes_address",
+    "ck_login_codes_failures",
+    "ck_login_codes_one_end",
 })
 
 
