@@ -769,7 +769,10 @@ class TestTheDeployForms:
         at the setting's own name -- since W4-1 by the machine (primer.yaml
         `accepts.profile`), no longer by compose: was "compose sets
         TEMPLATES_DIR=/profile and binds /srv/comms/profile", a host path
-        the machine refuses."""
+        the machine refuses. Until D the pair was ONE kind of data alone,
+        the profile; D added the set of texts (`accepts.texts`,
+        TEMPLATES_TEXTS_DIR), the machine's too and no overlay: the kinds
+        are two, and the overlay is none of them -- asserted directly."""
         compose = yaml.safe_load((_DEPLOY / "docker-compose.yml").read_text())
         primer = yaml.safe_load((_REPO / "primer.yaml").read_text())
         name = "templates_overlay_dir".upper()
@@ -780,9 +783,12 @@ class TestTheDeployForms:
             assert name not in spec["environment"], service
             assert "volumes" not in spec, service
             assert "TEMPLATES_DIR" not in spec["environment"], service
+            assert "TEMPLATES_TEXTS_DIR" not in spec["environment"], service
         assert primer["accepts"]["profile"]["env"] == "TEMPLATES_DIR"
         assert "templates_dir" in Settings.model_fields
-        assert [a["env"] for a in primer["accepts"].values()] == ["TEMPLATES_DIR"]
+        accepted = [a["env"] for a in primer["accepts"].values()]
+        assert sorted(accepted) == ["TEMPLATES_DIR", "TEMPLATES_TEXTS_DIR"]
+        assert name not in accepted
 
     def test_the_env_name_reaches_the_setting(
         self, monkeypatch: pytest.MonkeyPatch,
