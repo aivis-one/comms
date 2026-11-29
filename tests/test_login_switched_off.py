@@ -150,6 +150,7 @@ _PASSPORTS = {
     "none": frozenset(),
     "telegram": frozenset({"telegram"}),
     "email": frozenset({"email"}),
+    "both": frozenset({"telegram", "email"}),
 }
 
 
@@ -229,15 +230,30 @@ class TestTheRoutesWithLoginOn:
         ])
 
 
+# The routes of the sign-in by e-mail (A-4), named apart: each twin
+# below is v4.0.1's routes plus these, nothing else.
+_LOGIN_EMAIL_ROUTES = [
+    ["POST", "/api/v1/login/email/complete"],
+    ["POST", "/api/v1/login/email/start"],
+]
+_LOGIN_ROUTES = [
+    ["POST", "/api/v1/login/complete"],
+    ["POST", "/api/v1/login/start"],
+]
+
+
 class TestTheRoutesWithLoginEmailOn:
-    def test_the_twin_with_login_email_on_has_v401s_routes(self) -> None:
-        """The twin of the guard for `login_email` (A-1): the same
-        instance with the option on -- the channel it needs on, its
-        pepper set -- starts, and its routes are v4.0.1's, nothing else:
-        the option has no route yet. The pair: the option is on in that
-        process, so the guard's off is the flag's work."""
+    def test_the_twin_with_login_email_on_has_its_two_routes(self) -> None:
+        """The twin of the guard for `login_email`: the same instance with
+        the option on -- the channel it needs on, its pepper set -- has
+        v4.0.1's routes and the sign-in's two (A-4), nothing else. Was
+        test_the_twin_with_login_email_on_has_v401s_routes: right while
+        the option had no route (A-1 to A-3). The pair: the option is on
+        in that process, so the guard's off is the flag's work."""
         switched_on = _probe("email", _LITERAL, login_email="true", pepper=_PEPPER)
-        assert switched_on["routes"] == _ROUTES_V401
+        assert switched_on["routes"] == sorted([
+            *_ROUTES_V401, *_LOGIN_EMAIL_ROUTES,
+        ])
         assert switched_on["details"]["channels"]["email"] == "live"
         done = _run(
             "from app.core.config import settings; "
@@ -250,6 +266,16 @@ class TestTheRoutesWithLoginEmailOn:
             },
         )
         assert (done.returncode, done.stdout.strip()) == (0, "true"), done.stderr
+
+    def test_both_sign_ins_on_have_their_four(self) -> None:
+        """REPEAT: both options on -- each flag brings its own two, and
+        neither takes the other's."""
+        both = _probe(
+            "both", _MARK, "true", login_email="true", pepper=_PEPPER,
+        )
+        assert both["routes"] == sorted([
+            *_ROUTES_V401, *_LOGIN_ROUTES, *_LOGIN_EMAIL_ROUTES,
+        ])
 
 
 class TestTheStart:
@@ -264,7 +290,9 @@ class TestTheStart:
         assert _probe(passport, _LITERAL, pepper=_PEPPER) == switched_off
         assert _probe(passport, _MARK, pepper="") == switched_off
         for channel in ("telegram", "email"):
-            expected = "live" if passport == channel else "not_configured"
+            expected = (
+                "live" if channel in _PASSPORTS[passport] else "not_configured"
+            )
             assert switched_off["details"]["channels"][channel] == expected
         assert _MARK not in json.dumps(switched_off)
         assert _PEPPER not in json.dumps(switched_off)

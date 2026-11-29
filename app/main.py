@@ -50,6 +50,7 @@ from app.api.inbox import router as inbox_router
 from app.api.jobs import router as jobs_router
 from app.api.lanes import router as lanes_router
 from app.api.login import router as login_router
+from app.api.login_email import router as login_email_router
 from app.api.messaging import participants_router, sections_router
 from app.api.messaging import router as messaging_router
 from app.api.prefs import router as prefs_router
@@ -167,6 +168,10 @@ app.include_router(lanes_router)
 # (tests/test_login_switched_off.py).
 if settings.login_enabled == "true":
     app.include_router(login_router)
+# The sign-in by a code sent by e-mail (the option `login_email`, A-4):
+# alike, behind its own flag.
+if settings.login_email_enabled == "true":
+    app.include_router(login_email_router)
 
 
 _redis: Redis | None = None

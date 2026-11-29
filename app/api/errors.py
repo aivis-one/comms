@@ -119,6 +119,14 @@ class ErrorClass(StrEnum):
     PROVIDER_REFUSED = "provider_refused"
     PROVIDER_UNAVAILABLE = "provider_unavailable"
     ID_TOKEN_INVALID = "id_token_invalid"
+    # The sign-in by a code sent by e-mail (the option `login_email`,
+    # app/api/login_email.py): a wrong code -- the error carries
+    # `attempts_left` --, the fifth wrong one, a start over a limit
+    # (with Retry-After) (A-4). login_unknown, login_expired and
+    # login_replayed above are its too.
+    CODE_WRONG = "code_wrong"
+    CODE_EXHAUSTED = "code_exhausted"
+    RATE_LIMITED = "rate_limited"
 
 
 # What the caller is told on a TRANSIENT database failure (TX-1). Fixed
@@ -157,11 +165,17 @@ def error_response(
     *,
     fields: list[dict[str, Any]] | None = None,
     headers: dict[str, str] | None = None,
+    attempts_left: int | None = None,
 ) -> JSONResponse:
-    """THE error body. Every handler below returns through here."""
+    """THE error body. Every handler below returns through here.
+    `fields` -- validation's inputs; `attempts_left` -- code_wrong's
+    count of wrong codes the attempt still takes (A-4), beside the class
+    and never in `fields`."""
     error: dict[str, Any] = {"class": error_class, "message": message}
     if fields is not None:
         error["fields"] = fields
+    if attempts_left is not None:
+        error["attempts_left"] = attempts_left
     return JSONResponse(
         status_code=status_code, content={"error": error}, headers=headers,
     )
