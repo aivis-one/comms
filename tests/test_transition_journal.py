@@ -922,10 +922,18 @@ class TestAppendOnly:
         assert offenders == []
         assert literals > 100  # the pair: the scan read strings
 
-    def test_orm_deletes_are_the_three_known_ones(self) -> None:
+    def test_orm_deletes_are_the_four_known_ones(self) -> None:
         """session.delete(obj) cannot name its table to an AST; the set of
-        functions that call it is pinned, each deleting a mute, a group
-        membership or a section membership -- never a journal row."""
+        functions that call it is pinned, each with what it deletes:
+        set_category_muted -- a category mute (category_mutes);
+        set_channel_switched -- a channel switch-off (channel_opt_outs);
+        _group_changed_once -- a group membership (group_memberships);
+        set_membership -- a section membership (section_members).
+        None of them a journal row.
+
+        Was test_orm_deletes_are_the_three_known_ones: G1 added the
+        fourth, the switch-off of an outside channel, the twin of the
+        mute beside it."""
         sites = set()
         for path in sorted(_APP.rglob("*.py")):
             for fn, call in _enclosing_calls(ast.parse(path.read_text())):
@@ -939,6 +947,7 @@ class TestAppendOnly:
                     sites.add((path.relative_to(_APP.parent).as_posix(), fn))
         assert sites == {
             ("app/audience/prefs.py", "set_category_muted"),
+            ("app/audience/prefs.py", "set_channel_switched"),
             ("app/audience/sync.py", "_group_changed_once"),
             ("app/messaging/membership.py", "set_membership"),
         }
