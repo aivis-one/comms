@@ -2,9 +2,10 @@
 # COMMS Service -- Preferences API (the settings-screen facade)
 # =============================================================================
 #
-# Preferences live in TWO homes (arch §2.5): category mutes in the
-# category_mutes table, the delivery schedule in the allowed_windows
-# column on the recipient. This facade hides both behind ONE object
+# Preferences live in THREE homes (arch §2.5, G1): category mutes in the
+# category_mutes table, outside channels switched off in the
+# channel_opt_outs table, the delivery schedule in the allowed_windows
+# column on the recipient. This facade hides them behind ONE object
 # shaped for a product's settings screen, so the product proxy passes it
 # through without re-assembly or re-conversion.
 #
@@ -36,8 +37,10 @@ from app.audience.prefs import (
     RecipientPreferences,
     get_preferences,
     set_category_muted,
+    set_channel_switched,
     set_schedule,
 )
+from app.core.channels import OUTSIDE_CHANNELS
 from app.core.database import get_db_reader
 from app.core.exceptions import ValidationError
 from app.profile.registry import registry
@@ -164,7 +167,7 @@ class PeriodIn(BaseModel):
 
 
 class PreferencesPatch(BaseModel):
-    """PATCH body: both parts optional, unknown keys rejected.
+    """PATCH body: every part optional, unknown keys rejected.
 
     extra="forbid" is what makes timezone (and any typo) a 422 -- the
     read-only field is not silently dropped.
@@ -175,6 +178,10 @@ class PreferencesPatch(BaseModel):
     # StrictBool (REV-3): lax mode read "off" or 0 as false -- a mute
     # the product never sent.
     categories: dict[str, StrictBool] | None = None
+    # G1: the outside channels, true = on. Partial, as `categories`; a
+    # channel that is not an outside one -- in_app included -- is refused
+    # by the service layer (422), the whole PATCH rolled back.
+    channels: dict[str, StrictBool] | None = None
     # None is meaningful (clear the schedule) -- presence is checked
     # via model_fields_set, not via the value. A LIST, not an object:
     # a recipient has as many allowed periods as their week needs, and
@@ -193,6 +200,12 @@ def _facade_form(prefs: RecipientPreferences) -> dict[str, Any]:
     categories = {
         category: category not in prefs.muted_categories
         for category in sorted(registry.registered_categories())
+    }
+    # Every outside channel of comms, alphabetical -- whether this
+    # deploy has it on or not: the toggle is the person's (G1).
+    channels = {
+        channel: channel not in prefs.switched_off_channels
+        for channel in OUTSIDE_CHANNELS
     }
 
     schedule: list[dict[str, str]] | None = None
@@ -213,6 +226,7 @@ def _facade_form(prefs: RecipientPreferences) -> dict[str, Any]:
 
     return {
         "categories": categories,
+        "channels": channels,
         "schedule": schedule,
         "timezone": prefs.timezone,
     }
@@ -228,7 +242,8 @@ async def get_preferences_form(
     recipient_id: UUID,
     session: AsyncSession = Depends(get_db_reader),
 ) -> dict[str, Any]:
-    """The E8 form: category toggles + schedule + read-only timezone."""
+    """The E8 form: category and channel toggles + schedule + read-only
+    timezone."""
     prefs = await get_preferences(session, recipient_id)
     return _facade_form(prefs)
 
@@ -239,7 +254,8 @@ async def patch_preferences_form(
     recipient_id: UUID,
     patch: PreferencesPatch = Body(...),
 ) -> dict[str, Any]:
-    """Partial write: listed toggles change, schedule replaces whole.
+    """Partial write: listed toggles (categories, channels) change,
+    schedule replaces whole.
 
     Returns the full updated form: writing then reading is a fixed
     point (INTEGRATION.md, "6. Preferences").
@@ -254,6 +270,12 @@ async def patch_preferences_form(
             await set_category_muted(
                 session, recipient_id, category, muted=not enabled
             )
+
+    if patch.channels is not None:
+        # The same toggle semantics, true = on (G1); one transaction with
+        # the rest of the PATCH, as the categories.
+        for channel, on in patch.channels.items():
+            await set_channel_switched(session, recipient_id, channel, on=on)
 
     if "schedule" in patch.model_fields_set:
         await set_schedule(

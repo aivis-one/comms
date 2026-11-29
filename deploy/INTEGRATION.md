@@ -319,8 +319,10 @@ What has an address: Telegram -- a Telegram id; e-mail -- an address
 comms can send to, which is not one with a line break, a space, a comma
 or a semicolon, or without an `@` between two parts (the address book,
 section 7, takes these; such an address counts as none). A channel
-switched off on the instance (section 3a) is passed over like one
-without an address.
+switched off on the instance (section 3a), or by the person in their
+preferences (section 6), is passed over like one without an address --
+and a person who switched off every channel of the list besides
+`in_app` gets no `no_address` delivery.
 
 When none of the channels that are on has the recipient's address, the
 recipient still gets ONE delivery, in the first of them, and it is
@@ -774,7 +776,8 @@ one frozen part of the protocol; it is written down here, and
 ## 6. Preferences
 
 One object per recipient for a settings screen: the category toggles,
-the delivery schedule and the recipient's time zone. Two routes,
+the channel toggles, the delivery schedule and the recipient's time
+zone. Two routes,
 `GET` and `PATCH` on `/api/v1/recipients/{recipient_id}/preferences`;
 errors and trust are the protocol's (section 5). This section is the
 whole contract -- `app/api/prefs.py` points here.
@@ -793,6 +796,7 @@ would store the opposite of what the person chose.
 ```json
 {
   "categories": {"billing": true, "reminders": false},
+  "channels": {"email": true, "telegram": false},
   "schedule": [
     {"day": "mon", "from": "09:00", "to": "21:00"},
     {"day": "sat", "from": "10:00", "to": "24:00"}
@@ -803,23 +807,42 @@ would store the opposite of what the person chose.
 
 - `categories` -- one key per category the loaded profile declares,
   alphabetical; `true` = enabled (not muted).
+- `channels` -- one key per outside channel of comms, `email` and
+  `telegram`, alphabetical, whether this deploy has the channel on or
+  not; `true` = on, the default. `false` = the person switched it off:
+  comms sends them nothing through it. A type with `delivery: every`
+  (section 3) leaves that channel out for them; a type with
+  `delivery: first_with_address` passes it over as if they had no
+  address there. A person with every outside channel of a type switched
+  off gets the inbox alone, when the type lists `in_app`, or nothing --
+  and no `no_address`: their choice is no gap in your address book. The
+  inbox, `in_app`, is no outside channel and cannot be switched off. A
+  switch-off reaches a delivery that is still waiting too: it is not
+  sent (`suppressed`, section 8), and it does not move to another
+  channel. The letter of a sign-in by a code sent by e-mail goes to the
+  address it was asked for, whatever the person with that address
+  switched off.
 - `schedule` -- the periods, or `null`: no schedule, deliver at any hour.
 - `timezone` -- read-only, the product's own snapshot field; periods are
   read in this zone (the deploy default when `null`).
 - `404` for a recipient comms has never been sent.
 
-`PATCH` takes any of the two writable parts and answers with the full
+`PATCH` takes any of the three writable parts and answers with the full
 `GET` form -- writing then reading is a fixed point:
 
 ```json
 {
   "categories": {"reminders": true},
+  "channels": {"telegram": true},
   "schedule": [{"day": "tue", "from": "08:30", "to": "12:00"}]
 }
 ```
 
 - `categories` -- PARTIAL: only the listed toggles change. An unknown
   category is a 422, and the whole PATCH is one transaction.
+- `channels` -- PARTIAL, the same way. `in_app`, or a name that is no
+  outside channel of comms, is a 422 `validation`, and nothing of the
+  PATCH is written.
 - `schedule` -- FULL REPLACE when present; `null` clears it; omitted,
   it is left untouched.
 - An unknown key -- `timezone` included -- is a 422, never ignored.
@@ -1300,7 +1323,7 @@ One row per transition, in order.
 | `wait_reason` | a wait: the delivery's, or `pipeline_retry` for the job; else `null` |
 | `wait_until` | until when, or `null` |
 | `failure_class` | as on a delivery, or `null` |
-| `category` | the category a mute gate decided by, or `null` |
+| `category` | the category a mute gate decided by, or `null` -- on a `gate` row too, when the person's channel switch-offs (section 6) left them none of the job's channels |
 | `error` | an exception of comms' own: class and place, never its text; or `null` |
 | `provider_text` | the provider's answer, sanitized; `null` when it said nothing or its recipient was forgotten |
 | `template_unresolved` | on a `channel` row with `accepted`: the template's paths that did not resolve in the letter the channel took, as the template writes them (`["paid_amount", "user[name]"]`), their placeholders in the letter; `null` when every field resolved, and on every other row |

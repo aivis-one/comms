@@ -77,7 +77,7 @@ from sqlalchemy.orm import aliased
 from sqlalchemy.types import Uuid
 
 from app.audience.models import Recipient
-from app.audience.prefs import muted_recipient_ids
+from app.audience.prefs import muted_recipient_ids, switched_off_channels
 from app.audience.schedule import recipient_deferred_until
 from app.core.channels import (
     LLM_BODY_DOWNLOAD_TIMEOUT,
@@ -1040,9 +1040,15 @@ async def resolve_notification(
     dead rows, honest delivery metrics, and "everyone muted" is
     decided in one place. Types without a category bypass gating.
 
+    CHANNEL SWITCH-OFFS (G1): an outside channel a recipient switched
+    off gets no delivery of theirs -- `every` leaves it out,
+    first_with_address passes it over; a recipient left with none of the
+    job's channels is a gate row without a category.
+
     Transitions notification status: pending -> processing.
-    Nobody resolved -> NO_RECIPIENTS (fix the sync); everyone muted ->
-    SUPPRESSED (the recipients' decision). Neither is a failure (F1.3:
+    Nobody resolved -> NO_RECIPIENTS (fix the sync); everyone muted, or
+    left with no channel by their switch-offs -> SUPPRESSED (the
+    recipients' decision). Neither is a failure (F1.3:
     the two were one SKIPPED, which made a product look for a defect
     where there was a choice, and miss one where there was a defect).
 
@@ -1189,15 +1195,50 @@ async def resolve_notification(
 
     # The channels the profile routed the type to at intake, and the rule
     # among them, at intake too (B): a row of first_with_address_jobs,
-    # none for `every`.
+    # none for `every`. The outside channels each recipient switched off
+    # (G1) come in ONE read, and only for a job that has one: `every`
+    # leaves them out, first_with_address passes them over.
     channels = notification.channels
+    switched_off: dict[UUID, frozenset[str]] = {}
+    if any(channel != DeliveryChannel.IN_APP for channel in channels):
+        switched_off = await switched_off_channels(session, recipient_ids)
     routes: dict[UUID, list[str]]
     if await session.get(FirstWithAddressJob, notification.id) is None:
-        routes = {recipient_id: channels for recipient_id in recipient_ids}
+        routes = {
+            recipient_id: [
+                channel for channel in channels
+                if channel not in switched_off.get(recipient_id, frozenset())
+            ]
+            for recipient_id in recipient_ids
+        }
     else:
         routes = await _first_with_address_routes(
-            session, channels, recipient_ids,
+            session, channels, recipient_ids, switched_off,
         )
+
+    # -- The switches' gate (G1): a recipient whose switch-offs left them
+    # none of the job's channels -- a type without in_app -- is a gate row
+    # without a category (journal.record_gate): no delivery will exist to
+    # say why they got nothing. Every recipient so: their decision, as
+    # when every one muted it. --
+    left_out = [r for r in recipient_ids if not routes[r]]
+    for recipient_id in left_out:
+        journal.record_gate(session, notification, recipient_id, None)
+    if left_out:
+        logger.info(
+            "recipients_switched_off_every_channel",
+            notification_id=str(notification.id),
+            switched_off=len(left_out),
+            remaining=len(recipient_ids) - len(left_out),
+        )
+    if len(left_out) == len(recipient_ids):
+        notification.status = NotificationStatus.SUPPRESSED
+        journal.record_job(session, notification, JournalStep.RESOLVE)
+        logger.info(
+            "notification_all_switched_off",
+            notification_id=str(notification.id),
+        )
+        return []
 
     # Create delivery records.
     deliveries: list[NotificationDelivery] = []
@@ -1234,11 +1275,18 @@ async def _first_with_address_routes(
     session: AsyncSession,
     channels: list[str],
     recipient_ids: list[UUID],
+    switched_off: dict[UUID, frozenset[str]],
 ) -> dict[UUID, list[str]]:
     """The channels of each recipient under `delivery: first_with_address`
     (B): in_app when the type lists it, plus ONE external channel -- the
     first of the list that is on for this instance and has the
     recipient's address (has_address, the channel's own gate).
+
+    A channel the recipient switched off (G1, `switched_off`) is passed
+    over like one without the address: the rule picks among the rest.
+    Every external channel of the list switched off is no external
+    delivery at all -- in_app alone, or nothing (the caller's gate row):
+    the person's choice, not a gap in the address book, so no no_address.
 
     No such channel -- the recipient has no address in any channel that
     is on -- is still one delivery, into the first external channel that
@@ -1256,12 +1304,15 @@ async def _first_with_address_routes(
 
     KNOWN CEILING (acknowledged by design, do not "fix" ad hoc):
       1. Mechanics: the channel is chosen HERE, at resolve, by the
-         addresses and the channel flags as they are now. A delivery can
-         wait long after it (the schedule gate holds it for hours, a
-         transient retry backs off): an address that goes away meanwhile
-         ends it failed no_address, a flag switched off by a restart ends
-         it in "channel unavailable", and an address that appears in
-         another channel is not used.
+         addresses, the instance's channel flags and the recipient's
+         switch-offs as they are now. A delivery can wait long after it
+         (the schedule gate holds it for hours, a transient retry backs
+         off): an address that goes away meanwhile ends it failed
+         no_address, a flag switched off by a restart ends it in
+         "channel unavailable", a switch-off set later silences it at
+         the send (SUPPRESSED, deliver_notification) without changing
+         its channel, and an address that appears in another channel is
+         not used.
       2. Status: acknowledged by design.
       3. Task: none -- the form of v4.4 (section 2) decides the channel
          per recipient once; no change of channel after resolve was
@@ -1282,7 +1333,6 @@ async def _first_with_address_routes(
         if state == ChannelState.LIVE
     }
     external = [c for c in channels if c != DeliveryChannel.IN_APP]
-    switched_on = [c for c in external if c in live]
     rows = await session.execute(
         select(Recipient.id, Recipient.telegram_id, Recipient.email).where(
             Recipient.id == any_(
@@ -1296,12 +1346,20 @@ async def _first_with_address_routes(
         # Every resolved recipient has its row: a recipient is never
         # deleted, only tombstoned (app/audience/sync.py).
         telegram_id, email = addresses[recipient_id]
+        off = switched_off.get(recipient_id, frozenset())
+        candidates = [c for c in external if c not in off]
+        if not candidates:
+            routes[recipient_id] = [
+                c for c in channels if c == DeliveryChannel.IN_APP
+            ]
+            continue
+        switched_on = [c for c in candidates if c in live]
         chosen = next(
             (
                 channel for channel in switched_on
                 if has_address(channel, telegram_id=telegram_id, email=email)
             ),
-            switched_on[0] if switched_on else external[0],
+            switched_on[0] if switched_on else candidates[0],
         )
         routes[recipient_id] = [
             c for c in channels if c == DeliveryChannel.IN_APP or c == chosen
@@ -1334,6 +1392,10 @@ async def deliver_notification(
       checked BEFORE the schedule gate (no point deferring a muted
       delivery). Attempts and error_message stay untouched (a skip is
       not an attempt; prior transient history is kept).
+    - LATE SWITCH-OFF RE-CHECK (G1): the same for an outside channel
+      the recipient switched off since resolve -- SUPPRESSED, one
+      batched read per pass, before the schedule gate; the delivery
+      keeps its channel.
     - DELIVERY SCHEDULE (Phase 2; polarity flipped in R-5): a
       delivery whose recipient is OUTSIDE their allowed periods is
       DEFERRED, not sent -- unless the job's type declared
@@ -1461,6 +1523,17 @@ async def deliver_notification(
     if category is not None and people:
         muted = await muted_recipient_ids(session, category, list(people))
 
+    # -- Late switch-off re-check (G1): the same, for an outside channel
+    # the recipient switched off since resolve -- one read per pass, the
+    # ids as one array. The delivery keeps its channel (B's KNOWN
+    # CEILING, _first_with_address_routes): it is silenced, not moved. --
+    switched_now: dict[UUID, frozenset[str]] = {}
+    if people and any(
+        d.recipient_id is not None and d.channel != DeliveryChannel.IN_APP
+        for d in deliveries
+    ):
+        switched_now = await switched_off_channels(session, list(people))
+
     # -- Concurrent delivery via gather + the lane's slots (P4-1, P5-L) --
     semaphore = slots or asyncio.Semaphore(
         LANE_CONCURRENCY[Lane(notification.lane)],
@@ -1556,6 +1629,24 @@ async def deliver_notification(
                 delivery_id=str(delivery.id),
                 recipient_id=str(delivery.recipient_id),
                 category=category,
+            )
+            continue
+
+        # -- Late switch-off gate (G1): switched off while gated -> close
+        # out, no send, as a late mute; the journal row names the channel
+        # (the delivery's). --
+        if delivery.channel in switched_now.get(
+            delivery.recipient_id, frozenset(),
+        ):
+            delivery.status = DeliveryStatus.SUPPRESSED
+            journal.record_delivery(
+                session, notification, delivery, JournalStep.DELIVER,
+            )
+            logger.info(
+                "delivery_channel_switched_off",
+                delivery_id=str(delivery.id),
+                recipient_id=str(delivery.recipient_id),
+                channel=delivery.channel,
             )
             continue
 

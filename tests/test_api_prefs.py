@@ -43,8 +43,9 @@ def _prefs(recipient_id: UUID) -> str:
 
 class TestGetForm:
     async def test_default_form(self, client: AsyncClient) -> None:
-        """Fresh recipient: every declared category enabled, no
-        schedule, timezone unset (nothing synced one)."""
+        """Fresh recipient: every declared category enabled, every
+        outside channel on (G1), no schedule, timezone unset (nothing
+        synced one)."""
         recipient_id = await _seed_recipient()
         response = await client.get(_prefs(recipient_id))
         assert response.status_code == 200
@@ -53,6 +54,7 @@ class TestGetForm:
                 "unit_reminder": True, "unit_updates": True,
                 "msg_participants": True, "msg_support": True,
             },
+            "channels": {"email": True, "telegram": True},
             "schedule": None,
             "timezone": None,
         }

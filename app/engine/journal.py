@@ -258,10 +258,14 @@ def record_gate(
     session: AsyncSession,
     notification: Notification,
     recipient_id: UUID,
-    category: str,
+    category: str | None,
 ) -> None:
-    """A recipient the mute gate dropped at resolve, before a delivery
-    existed for them: "suppressed by preferences, by this category"."""
+    """A recipient a gate dropped at resolve, before a delivery existed
+    for them: "suppressed by preferences" -- by this category (the mute
+    gate), or, with `category` None, by the channels they switched off,
+    which left them none of the job's (G1). Which channels: not here --
+    a gate row names none (ck_transitions_subject_shape); the person's
+    preferences do."""
     session.add(NotificationTransition(
         notification_id=notification.id,
         recipient_id=recipient_id,

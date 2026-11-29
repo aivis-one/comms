@@ -621,6 +621,17 @@ CHANNEL_SPECS: tuple[ChannelSpec, ...] = (
     ),
 )
 
+# The channels that reach a person at an OUTSIDE address -- every
+# channel of comms but the inbox (no address: the person's own place in
+# the product) and the model (no person at all). Alphabetical. Those a
+# recipient may switch off (G1, app/audience/prefs.py, the table
+# channel_opt_outs and its CHECK, migration 0046), and those whose
+# address gates app/engine/formatters.py keeps (_ADDRESS_GATES): a test
+# holds the two to each other both ways.
+OUTSIDE_CHANNELS: tuple[str, ...] = tuple(sorted(
+    spec.name for spec in CHANNEL_SPECS if spec.name not in ("in_app", "llm")
+))
+
 # KNOWN CEILING (acknowledged by design -- P4-3, client totals): a
 # client's total is not a wall-clock bound in every case.
 #   1. Mechanics: startup holds each lane's deliver timeout above the

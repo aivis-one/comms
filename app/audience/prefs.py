@@ -4,7 +4,10 @@
 #
 # Read/write API for per-recipient notification preferences:
 #   - category mutes (CategoryMute rows; presence = muted),
-#   - the delivery schedule (allowed periods on the Recipient row).
+#   - the delivery schedule (allowed periods on the Recipient row),
+#   - outside channels switched off (ChannelOptOut rows; presence =
+#     switched off, G1) -- app/core/channels.py OUTSIDE_CHANNELS; the
+#     inbox is not one and cannot be switched off.
 #
 # TIMEZONE IS NOT A PREFERENCE (Phase 2.1): it is product-owned
 # identity synced via user_upserted (a re-sync would silently clobber
@@ -21,9 +24,12 @@
 #
 # GATING CONSUMERS:
 #   - service.resolve_notification calls muted_recipient_ids() to drop
-#     muted recipients before deliveries are created;
-#   - service.deliver_notification calls schedule.recipient_deferred_until
-#     to defer a send that falls outside the allowed periods.
+#     muted recipients before deliveries are created, and
+#     switched_off_channels() to leave out the channels each switched off;
+#   - service.deliver_notification calls both again right before a send
+#     (a mute or a switch-off set since resolve closes the delivery
+#     SUPPRESSED), and schedule.recipient_deferred_until to defer a send
+#     that falls outside the allowed periods.
 #
 # A FORGOTTEN RECIPIENT HAS NO PREFERENCES (API-2). Every write here --
 # a mute, an unmute, a schedule set or cleared -- TAKES the recipient's
@@ -34,15 +40,17 @@
 # and a mute was STORED -- data about a person the product told comms to
 # forget.
 #
-# THE ORDER OF ROW LOCKS (recipients, category_mutes). A write takes the
-# recipient's row FOR NO KEY UPDATE, then writes its category_mutes rows
-# or its schedule column -- the order forgetting keeps (app/forgetting.py:
-# the tombstone takes the row FOR UPDATE, then the mutes are deleted).
-# So the two queue on the recipient row: forgetting first -> the write
-# waits and finds the tombstone; the write first -> forgetting waits and
-# then deletes the mutes and clears the schedule. ONE strength for every
-# write, though a mute alone would need only KEY SHARE: one PATCH writes
-# mutes AND the schedule in one transaction, and a KEY SHARE raised to
+# THE ORDER OF ROW LOCKS (recipients, category_mutes, channel_opt_outs).
+# A write takes the recipient's row FOR NO KEY UPDATE, then writes its
+# category_mutes or channel_opt_outs rows or its schedule column -- the
+# order forgetting keeps (app/forgetting.py: the tombstone takes the row
+# FOR UPDATE, then the mutes and the switch-offs are deleted). So the
+# two queue on the recipient row: forgetting first -> the write waits
+# and finds the tombstone; the write first -> forgetting waits and then
+# deletes the mutes and the switch-offs and clears the schedule. ONE
+# strength for every write, though a mute alone would need only KEY
+# SHARE: one PATCH writes mutes, switch-offs AND the schedule in one
+# transaction, and a KEY SHARE raised to
 # NO KEY UPDATE behind a queued FOR UPDATE (the tombstone) is the
 # upgrade that deadlocks. The price: two PATCHes of one recipient
 # run one after the other. A read (get_preferences) takes nothing.
@@ -52,11 +60,14 @@ from dataclasses import dataclass
 from uuid import UUID
 
 import structlog
-from sqlalchemy import select
+from sqlalchemy import any_, bindparam, select
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.types import Uuid
 
-from app.audience.models import CategoryMute, Recipient
+from app.audience.models import CategoryMute, ChannelOptOut, Recipient
 from app.audience.schedule import MINUTES_PER_DAY
+from app.core.channels import OUTSIDE_CHANNELS
 from app.core.exceptions import (
     NotFoundError,
     RecipientDeletedError,
@@ -80,6 +91,8 @@ class RecipientPreferences:
     muted_categories: frozenset[str]
     timezone: str | None
     allowed_windows: tuple[dict[str, int], ...] | None
+    # The outside channels this recipient switched off (G1).
+    switched_off_channels: frozenset[str]
 
 
 async def _get_recipient(
@@ -183,6 +196,59 @@ async def set_category_muted(
         "category_unmuted",
         recipient_id=str(recipient_id),
         category=category,
+    )
+
+
+def _validate_channel(channel: str) -> None:
+    """Refuse what is not an outside channel -- the inbox included."""
+    if channel not in OUTSIDE_CHANNELS:
+        raise ValidationError(
+            f"Unknown channel to switch: {channel!r}. "
+            f"Valid: {', '.join(OUTSIDE_CHANNELS)} (the inbox, in_app, "
+            f"cannot be switched off)"
+        )
+
+
+async def set_channel_switched(
+    session: AsyncSession,
+    recipient_id: UUID,
+    channel: str,
+    *,
+    on: bool,
+) -> None:
+    """Switch one outside channel on or off for one recipient (G1).
+    Idempotent.
+
+    As set_category_muted: the recipient's row is taken first
+    (_take_live_recipient, FOR NO KEY UPDATE), so two writes of one
+    recipient run one after the other and the second reads the row the
+    first committed -- no insert of the same key meets this one; this is
+    the only writer that inserts channel_opt_outs.
+    """
+    _validate_channel(channel)
+    await _take_live_recipient(session, recipient_id)
+    existing: ChannelOptOut | None = await session.get(
+        ChannelOptOut, (recipient_id, channel),
+    )
+    if not on:
+        if existing is not None:
+            return
+        session.add(ChannelOptOut(recipient_id=recipient_id, channel=channel))
+        await session.flush()
+        logger.info(
+            "channel_switched_off",
+            recipient_id=str(recipient_id),
+            channel=channel,
+        )
+        return
+    if existing is None:
+        return
+    await session.delete(existing)
+    await session.flush()
+    logger.info(
+        "channel_switched_on",
+        recipient_id=str(recipient_id),
+        channel=channel,
     )
 
 
@@ -305,9 +371,15 @@ async def get_preferences(
             CategoryMute.recipient_id == recipient_id
         )
     )
+    switched_off = await session.scalars(
+        select(ChannelOptOut.channel).where(
+            ChannelOptOut.recipient_id == recipient_id
+        )
+    )
     return RecipientPreferences(
         recipient_id=recipient_id,
         muted_categories=frozenset(muted),
+        switched_off_channels=frozenset(switched_off),
         timezone=recipient.timezone,
         allowed_windows=(
             tuple(recipient.allowed_windows)
@@ -353,3 +425,31 @@ async def muted_recipient_ids(
         )
     )
     return set(rows)
+
+
+async def switched_off_channels(
+    session: AsyncSession,
+    recipient_ids: list[UUID],
+) -> dict[UUID, frozenset[str]]:
+    """The outside channels each of the given recipients switched off
+    (G1); a recipient with none is absent from the answer.
+
+    The resolver's and the late gate's probe: ONE statement for the
+    whole list, the ids as ONE array parameter -- no query per
+    recipient, and none of muted_recipient_ids' KNOWN CEILING (a bind
+    parameter per recipient). A plain read, no row lock: a switch-off
+    committed after it is the late gate's (app/engine/service.py).
+    """
+    if not recipient_ids:
+        return {}
+    rows = await session.execute(
+        select(ChannelOptOut.recipient_id, ChannelOptOut.channel).where(
+            ChannelOptOut.recipient_id == any_(
+                bindparam("recipient_ids", recipient_ids, ARRAY(Uuid)),
+            ),
+        )
+    )
+    found: dict[UUID, set[str]] = {}
+    for recipient_id, channel in rows:
+        found.setdefault(recipient_id, set()).add(channel)
+    return {recipient_id: frozenset(off) for recipient_id, off in found.items()}

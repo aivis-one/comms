@@ -35,8 +35,9 @@
 #            | cancelled | recipient_inactive
 #   pending -> pending with a WaitReason (schedule, 429, backoff)
 #
-#   SUPPRESSED -- the recipient muted the category while the delivery
-#   waited: not a fault, not a send. RECIPIENT_INACTIVE -- the product
+#   SUPPRESSED -- the recipient muted the category, or switched the
+#   delivery's channel off (G1), while the delivery waited: not a fault,
+#   not a send. RECIPIENT_INACTIVE -- the product
 #   deactivated or deleted the recipient while it waited (F1.4).
 #   EXPIRED / CANCELLED -- the parent was closed while this delivery
 #   waited.
@@ -72,8 +73,9 @@ class NotificationStatus(enum.StrEnum):
     EXPIRED = "expired"
     # The product (or its reminder_cancel) cancelled the job (F1.3).
     CANCELLED = "cancelled"
-    # Every recipient muted the category: the recipients' decision, NOT
-    # a failure -- nothing to fix (F1.3; was half of SKIPPED).
+    # Every recipient muted the category, or switched off every channel
+    # the job had for them (G1): the recipients' decision, NOT a
+    # failure -- nothing to fix (F1.3; was half of SKIPPED).
     SUPPRESSED = "suppressed"
     # The audience was empty: fix the product's sync (F1.3; was the
     # other half of SKIPPED).
@@ -102,8 +104,9 @@ class DeliveryStatus(enum.StrEnum):
     SENT = "sent"
     # Always with a FailureClass (CHECK ck_deliveries_failure_class).
     FAILED = "failed"
-    # The recipient muted the category (late mute, re-checked at
-    # deliver time): the recipient's decision, not a failure.
+    # The recipient muted the category, or switched the delivery's
+    # channel off (G1), after resolve (both re-checked at deliver time):
+    # the recipient's decision, not a failure.
     SUPPRESSED = "suppressed"
     # The parent expired / was cancelled while this delivery waited.
     EXPIRED = "expired"

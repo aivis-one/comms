@@ -363,8 +363,12 @@ class TestThePreferencesContract:
     have stored the opposite of the person's choice."""
 
     def test_the_get_example_has_the_keys_get_returns(self) -> None:
+        """`channels` since G1, the outside channels a person may switch
+        off."""
         get_example, _ = _json_examples()
-        assert set(get_example) == {"categories", "schedule", "timezone"}
+        assert set(get_example) == {
+            "categories", "channels", "schedule", "timezone",
+        }
 
     async def test_the_get_example_matches_a_real_answer(
         self, client: Any, db_session: Any,

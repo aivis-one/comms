@@ -238,3 +238,39 @@ class CategoryMute(Base):
             f"<CategoryMute recipient={self.recipient_id} "
             f"category={self.category}>"
         )
+
+
+class ChannelOptOut(Base):
+    """A recipient's switch-off of one outside channel (G1).
+
+    Row present = switched off, as a category mute: the default is every
+    channel on, so only the switch-offs are stored. `channel` is one of
+    app/core/channels.py OUTSIDE_CHANNELS -- held by the CHECK
+    ck_channel_opt_outs_channel of migration 0046; the inbox cannot be
+    switched off.
+
+    The writers: app/audience/prefs.py set_channel_switched (under the
+    recipient's row lock), forgetting (app/forgetting.py). The readers:
+    resolve and the late gate of app/engine/service.py, the preferences
+    facade. PK order (recipient_id, channel) is the readers' probe:
+    "which channels did THESE recipients switch off".
+    """
+
+    __tablename__ = "channel_opt_outs"
+
+    recipient_id: Mapped[UUID] = mapped_column(
+        ForeignKey("recipients.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    channel: Mapped[str] = mapped_column(String(20), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )
+
+    def __repr__(self) -> str:
+        return (
+            f"<ChannelOptOut recipient={self.recipient_id} "
+            f"channel={self.channel}>"
+        )

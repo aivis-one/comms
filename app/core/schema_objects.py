@@ -555,6 +555,10 @@ MIGRATION_OWNED_CHECKS = frozenset({
     "ck_login_letters_cleared",
     "ck_login_letters_code",
     "ck_login_letters_label",
+    # A recipient's switch-off of an outside channel (G1, migration
+    # 0046): one of app/core/channels.py OUTSIDE_CHANNELS -- the inbox
+    # cannot be switched off.
+    "ck_channel_opt_outs_channel",
 })
 
 
