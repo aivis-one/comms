@@ -29,7 +29,7 @@
 schema: 1
 name: comms
 kind: service
-options: [telegram, email, llm, login, login_email]
+options: [telegram, email, llm, login, login_email, email_open]
 
 stacks:
   comms:
@@ -63,6 +63,9 @@ env:
   # The sign-in by a code sent by e-mail, a module alike; it needs the
   # option `email`, and neither sign-in needs the other.
   LOGIN_EMAIL_ENABLED: { source: passport, key: options.login_email }
+  # The link "Open" of a letter (H), a module alike: it needs the option
+  # `email`; off -- no link, its address not read.
+  EMAIL_OPEN_ENABLED: { source: passport, key: options.email_open }
   # The instance's languages and its default (protocol 5.2.2): comms has
   # none of its own -- its product's, from the passport (W4-1). A text
   # falls back to DEFAULT_LANGUAGE (app/engine/template_engine.py).
@@ -87,6 +90,10 @@ env:
   # `when: login_email`: with the option off the machine mints nothing,
   # writes its literal into it, and comms does not read it.
   LOGIN_CODE_PEPPER: { source: minted, when: login_email }
+  # The address of the product's app the link opens under: https, a
+  # host, no query or fragment (app/core/modules.py
+  # email_open_url_problem). Off, the machine writes its literal in it.
+  EMAIL_OPEN_URL: { source: param, when: email_open }
   # The point of the product's object store (W4-2): `<alias>:<port>`, the
   # one place a letter's audio link may point -- `http://<it>/...` (protocol
   # 4.7). Under `when: llm` (S-1): only the llm channel reads it. With the

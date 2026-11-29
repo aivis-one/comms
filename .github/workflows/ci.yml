@@ -75,6 +75,7 @@ jobs:
       LLM_ENABLED: "false"
       LOGIN_ENABLED: "false"
       LOGIN_EMAIL_ENABLED: "false"
+      EMAIL_OPEN_ENABLED: "false"
       # The instance's languages (W4-1), required at every start, as the
       # passport gives them on a box: a start without them is refused.
       LANGUAGES: en,ru
@@ -307,6 +308,7 @@ jobs:
       LLM_ENABLED: "false"
       LOGIN_ENABLED: "false"
       LOGIN_EMAIL_ENABLED: "false"
+      EMAIL_OPEN_ENABLED: "false"
       # The instance's languages, as in `checks` (W4-1).
       LANGUAGES: en,ru
       DEFAULT_LANGUAGE: en
@@ -544,6 +546,7 @@ jobs:
             -e COMMS_SERVICE_TOKEN=ci-not-a-secret-service-token \
             -e TELEGRAM_ENABLED=false -e EMAIL_ENABLED=false -e LLM_ENABLED=false \
             -e LOGIN_ENABLED=false -e LOGIN_EMAIL_ENABLED=false \
+            -e EMAIL_OPEN_ENABLED=false \
             -e LANGUAGES=en,ru -e DEFAULT_LANGUAGE=en \
             comms:ci $migrate
           redis=$(python -c "import yaml; print(yaml.safe_load(open('deploy/docker-compose.yml'))['services']['comms-redis']['image'])")
@@ -559,6 +562,7 @@ jobs:
             -e EMAIL_ENABLED=true \
             -e LLM_ENABLED=false \
             -e LOGIN_ENABLED=false -e LOGIN_EMAIL_ENABLED=false \
+            -e EMAIL_OPEN_ENABLED=false \
             -e LANGUAGES=en,ru -e DEFAULT_LANGUAGE=en \
             -e TELEGRAM_BOT_TOKEN="$token" \
             -e TELEGRAM_BOT_URL=https://t.me/comms_ci_bot \
@@ -634,5 +638,6 @@ jobs:
             -e COMMS_SERVICE_TOKEN=ci-not-a-secret-service-token \
             -e TELEGRAM_ENABLED=false -e EMAIL_ENABLED=false -e LLM_ENABLED=false \
             -e LOGIN_ENABLED=false -e LOGIN_EMAIL_ENABLED=false \
+            -e EMAIL_OPEN_ENABLED=false \
             -e LANGUAGES=en,ru -e DEFAULT_LANGUAGE=en \
             comms:test sh -c "alembic upgrade head && alembic check && python -m pytest -q --durations=50 $PART_ARGS"

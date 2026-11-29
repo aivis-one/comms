@@ -553,6 +553,84 @@ _STARTAPP_ALLOWED_RE = re.compile(r"[A-Za-z0-9_-]+")
 _STARTAPP_MAX_LEN = 64
 
 
+def link_value(action_data: dict[str, Any] | None) -> str | None:
+    """The value of a job's link from its action_data -- {action} or
+    {action}__{param} -- by ONE rule for every channel that links: the
+    Telegram deep link (TelegramFormatter.format_deep_link) and the link
+    "Open" of a letter (EmailFormatter, H). None when there is nothing to
+    link (no action_data / no action).
+
+    ENCODING RULE (Phase 3a item 3, arch doc §2.6): at most ONE
+    parameter. The velo heritage of joining several values with "_"
+    cannot be unpacked -- the separator is legal inside the values -- so
+    multi-parameter targets are forbidden outright. Composite targets
+    belong behind an OPAQUE TOKEN minted by the product, never packed
+    field-by-field into the string.
+
+    The ASSEMBLED value is validated here: charset [A-Za-z0-9_-] and the
+    64-char limit apply to the whole thing. A violation is a CONFIG
+    error -- action_data is immutable, so the failure is deterministic
+    and a retry cannot fix it (same logic as button_url_invalid, review
+    1.2) -- and raises MessageRejectedError whose message starts with the
+    STABLE "deep link:" prefix: encoding failures are greppable in
+    NotificationDelivery.error_message. The words are Telegram's
+    ("startapp", "the Telegram limit") for both channels: one check, one
+    text (H).
+
+    Args:
+        action_data: {"action": "open_thread",
+                      "params": {"thread_id": "<uuid>"}}; a param
+            whose value is null is treated as absent.
+
+    Raises:
+        MessageRejectedError: More than one parameter, or the assembled
+            value violates charset/length.
+    """
+    if not action_data:
+        return None
+
+    action = action_data.get("action")
+    if not action:
+        return None
+
+    # A parameter whose value is null is no parameter (TPL-1): it is
+    # dropped BEFORE the count, so {"x": null} links like an action
+    # without params, never as `{action}__None`.
+    params = {
+        key: value
+        for key, value in (action_data.get("params") or {}).items()
+        if value is not None
+    }
+    if len(params) > 1:
+        # The refusal names counts and limits, never a value of the
+        # letter: its text is kept as the answer of this call in the
+        # delivery and the journal (H8, tests/test_delivery_error_text.py).
+        raise MessageRejectedError(
+            f"deep link: the action carries {len(params)} parameters; "
+            f"the startapp encoding fits at most ONE. Put composite "
+            f"targets behind an opaque token on the product side."
+        )
+
+    if params:
+        (value,) = params.values()
+        startapp = f"{action}__{value}"
+    else:
+        startapp = str(action)
+
+    if len(startapp) > _STARTAPP_MAX_LEN:
+        raise MessageRejectedError(
+            f"deep link: startapp value is {len(startapp)} chars, "
+            f"the Telegram limit is {_STARTAPP_MAX_LEN}"
+        )
+    if not _STARTAPP_ALLOWED_RE.fullmatch(startapp):
+        raise MessageRejectedError(
+            "deep link: startapp value contains characters outside "
+            "[A-Za-z0-9_-]"
+        )
+
+    return startapp
+
+
 class TelegramFormatter:
     """Deliver notifications via Telegram Bot API (aiogram 3.x).
 
@@ -574,84 +652,21 @@ class TelegramFormatter:
     def format_deep_link(
         self, action_data: dict[str, Any] | None,
     ) -> str | None:
-        """Convert action_data to a Telegram WebApp deep link.
-
-        ENCODING RULE (Phase 3a item 3, arch doc §2.6): at most ONE
-        parameter. The velo heritage of joining several values with
-        "_" cannot be unpacked -- the separator is legal inside the
-        values -- so multi-parameter targets are forbidden outright.
-        Composite targets belong behind an OPAQUE TOKEN minted by the
-        product, never packed field-by-field into the string.
-
-        The ASSEMBLED value ({action} or {action}__{param}) is
-        validated here, at link build: charset [A-Za-z0-9_-] and the
-        64-char limit apply to the whole thing. A violation is a
-        CONFIG error -- action_data is immutable, so the failure is
-        deterministic and a retry cannot fix it (same logic as
-        button_url_invalid, review 1.2) -- and raises
-        PermanentDeliveryError whose message starts with the STABLE
-        "deep link:" prefix: encoding failures are greppable in
-        NotificationDelivery.error_message.
-
-        The domain comes from env (settings.telegram_bot_url via the
-        constructor) -- no domain literals in code (item 4,
-        decision 13).
-
-        Args:
-            action_data: {"action": "open_thread",
-                          "params": {"thread_id": "<uuid>"}}; a param
-                whose value is null is treated as absent.
+        """Convert action_data to a Telegram WebApp deep link: the value
+        of link_value (its rule and its refusals, shared with the link of
+        a letter, H) on this deploy's bot URL. The domain comes from env
+        (settings.telegram_bot_url via the constructor) -- no domain
+        literals in code (item 4, decision 13).
 
         Returns:
-            Deep link URL, or None when there is nothing to link
-            (no action_data / no action).
+            Deep link URL, or None when there is nothing to link.
 
         Raises:
-            PermanentDeliveryError: More than one parameter, or the
-                assembled startapp value violates charset/length.
+            MessageRejectedError: as link_value.
         """
-        if not action_data:
+        startapp = link_value(action_data)
+        if startapp is None:
             return None
-
-        action = action_data.get("action")
-        if not action:
-            return None
-
-        # A parameter whose value is null is no parameter (TPL-1): it is
-        # dropped BEFORE the count, so {"x": null} links like an action
-        # without params, never as `{action}__None`.
-        params = {
-            key: value
-            for key, value in (action_data.get("params") or {}).items()
-            if value is not None
-        }
-        if len(params) > 1:
-            # The refusal names counts and limits, never a value of the
-            # letter: its text is kept as the answer of this call in the
-            # delivery and the journal (H8, tests/test_delivery_error_text.py).
-            raise MessageRejectedError(
-                f"deep link: the action carries {len(params)} parameters; "
-                f"the startapp encoding fits at most ONE. Put composite "
-                f"targets behind an opaque token on the product side."
-            )
-
-        if params:
-            (value,) = params.values()
-            startapp = f"{action}__{value}"
-        else:
-            startapp = str(action)
-
-        if len(startapp) > _STARTAPP_MAX_LEN:
-            raise MessageRejectedError(
-                f"deep link: startapp value is {len(startapp)} chars, "
-                f"the Telegram limit is {_STARTAPP_MAX_LEN}"
-            )
-        if not _STARTAPP_ALLOWED_RE.fullmatch(startapp):
-            raise MessageRejectedError(
-                "deep link: startapp value contains characters outside "
-                "[A-Za-z0-9_-]"
-            )
-
         return f"{self._bot_url}?startapp={startapp}"
 
     async def deliver(
@@ -948,6 +963,8 @@ class EmailFormatter:
         profile like every other channel -- {type: {channel: {field}}},
         email reads its OWN `subject` and `body` fields -- with the
         fallbacks of _compose, and TEXT ONLY: comms composes no HTML.
+        Both may use `open_link` and `button_text`, the link "Open" of
+        the letter and the sheet's label for it (H, _compose).
     """
 
     def __init__(
@@ -958,12 +975,19 @@ class EmailFormatter:
         api_key: str,
         domain: str,
         from_address: str,
+        open_url: str = "",
     ) -> None:
-        """Hold the HTTP client and this deploy's provider settings."""
+        """Hold the HTTP client and this deploy's provider settings.
+        `open_url`: the address of the product's app the link "Open" of
+        a letter opens under (H, EMAIL_OPEN_URL with the option
+        `email_open` on); "" -- the option off, no link."""
         self._client = client
         self._url = f"{api_base_url.rstrip('/')}/v3/{domain}/messages"
         self._api_key = api_key
         self._from_address = from_address
+        # The trailing "/" is dropped, as the bot's URL's is: the link is
+        # <open_url>/open/<value> either way.
+        self._open_url = open_url.rstrip("/")
         # LOUDNESS IS PER STATE, NOT PER MESSAGE (see _fail_configured):
         # a dead channel during a thousand registrations is a thousand
         # identical lines, which is noise, not a signal. This flag ONLY
@@ -1108,6 +1132,29 @@ class EmailFormatter:
         an address letter's code and label (A-3), never stored with the
         job; the job's own title and body still win."""
         variables = {**extra, **build_variables(notification)}
+        # THE LINK "OPEN" (H): two variables of every letter composed from
+        # the profile -- open_link, the full address or "", and
+        # button_text, the sheet's field rendered (the chain of the texts,
+        # the plain variables -- the text is plain anyway) when there is a
+        # link, "" when there is none or the sheet has no such field:
+        # comms writes no label of its own. Built before the subject and
+        # the body, which may use both; comms' own two win over a key of
+        # action_data of the same name. A value link_value refuses is a
+        # MessageRejectedError here -- the letter does not go.
+        open_link = self._open_link(notification)
+        variables["open_link"] = open_link
+        rendered_button: RenderedField | None = None
+        if open_link:
+            rendered_button = render_field(
+                notification_type=notification.type,
+                channel=DeliveryChannel.EMAIL,
+                field="button_text",
+                locale=locale,
+                variables=variables,
+            )
+        variables["button_text"] = (
+            rendered_button.text if rendered_button is not None else ""
+        )
 
         rendered_subject = render_field(
             notification_type=notification.type,
@@ -1147,7 +1194,19 @@ class EmailFormatter:
         # channel's template: the telegram body carries HTML markup,
         # which would arrive as raw characters in a text email.
         body = rendered_body.text if rendered_body is not None else stored_body
-        return subject, body, [rendered_subject, rendered_body]
+        return subject, body, [rendered_subject, rendered_body, rendered_button]
+
+    def _open_link(self, notification: Notification) -> str:
+        """The link "Open" of this letter: <open_url>/open/<value>, the
+        value by link_value -- the rule of the Telegram deep link, its
+        refusals with it. "" when the option is off (the value is then
+        neither built nor checked) or the job has nothing to link."""
+        if not self._open_url:
+            return ""
+        value = link_value(notification.action_data)
+        if value is None:
+            return ""
+        return f"{self._open_url}/open/{value}"
 
     # -- response handling --------------------------------------------
 
@@ -2217,6 +2276,12 @@ def _build_email(source: Settings, factories: "_Factories") -> _Built:
             api_key=source.email_mailgun_api_key,
             domain=source.email_mailgun_domain,
             from_address=source.email_from_address,
+            # The option `email_open` (H): its address only when it is on
+            # -- off, the key holds the machine's literal, never read.
+            open_url=(
+                source.email_open_url
+                if source.email_open_enabled == "true" else ""
+            ),
         ),
         closers=[("email_http_client", _close_client)],
     )

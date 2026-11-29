@@ -5,8 +5,9 @@
 # An option of the instance (primer.yaml `options`) is a channel
 # (app/core/channels.py) or a MODULE: a capability of comms that is not
 # a way to send -- the sign-in through Telegram (`login`), the sign-in by
-# a code sent by e-mail (`login_email`). Each module is an option of its
-# own: one does not need, imply or exclude another. A module is switched
+# a code sent by e-mail (`login_email`), the link "Open" of a letter
+# (`email_open`). Each module is an option of its own: one does not need,
+# imply or exclude another. A module is switched
 # like a channel and by nothing else:
 #
 #     flag `false`     -> the module is off on this deploy; its keys are
@@ -46,6 +47,7 @@
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 from app.core.channels import FLAG_VALUES, channel_spec, telegram_bot_id_problem
 
@@ -63,11 +65,39 @@ class ModuleSpec:
     keys: tuple[str, ...]
     # The channels a switched-on module needs switched on.
     channels: tuple[str, ...]
-    # Keys of those channels the module reads, each with the module's own
-    # rule over them (the problem, or None). Judged only when every
-    # channel of the module is on and the key set: an off channel, or a
-    # missing key, is the channel's to name.
+    # Keys the module reads -- of its channels, or its own -- each with
+    # the module's rule over it (the problem, or None). Judged only when
+    # every channel of the module is on and the key set: an off channel,
+    # or a missing key, is the channel's or the keys' rule to name.
     channel_key_checks: tuple[tuple[str, Callable[[str], str | None]], ...] = ()
+
+
+def email_open_url_problem(value: str) -> str | None:
+    """The rule of EMAIL_OPEN_URL (H): the address of the product's app a
+    letter's link opens under -- the scheme https, a host, no query, no
+    fragment, no user or password (they would go out in every letter); a
+    path is lawful. The problem names the rule, never the value. A value
+    of whitespace alone is the keys' rule to name."""
+    if not value.strip():
+        return None
+    if any(character.isspace() for character in value):
+        return "must have no space or line break"
+    try:
+        parts = urlsplit(value)
+        host = parts.hostname
+    except ValueError:
+        return "is not an address"
+    if parts.scheme != "https":
+        return "must use the scheme https"
+    if not host:
+        return "must name a host"
+    if parts.username is not None or parts.password is not None:
+        return "must carry no user or password"
+    if "?" in value:
+        return "must carry no query"
+    if "#" in value:
+        return "must carry no fragment"
+    return None
 
 
 MODULE_SPECS: tuple[ModuleSpec, ...] = (
@@ -91,6 +121,19 @@ MODULE_SPECS: tuple[ModuleSpec, ...] = (
         flag="LOGIN_EMAIL_ENABLED",
         keys=("LOGIN_CODE_PEPPER",),
         channels=("email",),
+    ),
+    # The link "Open" of a letter (H): <EMAIL_OPEN_URL>/open/<value>, the
+    # value of the job's action_data by the rule of Telegram's deep link.
+    # Off -- no link, the address not read; on -- the address is needed
+    # and held to its form (email_open_url_problem). An option of its
+    # own, not an empty value: the machine refuses an empty value of a
+    # key of an option that is on (the contract's form 4.4, part H).
+    ModuleSpec(
+        name="email_open",
+        flag="EMAIL_OPEN_ENABLED",
+        keys=("EMAIL_OPEN_URL",),
+        channels=("email",),
+        channel_key_checks=(("EMAIL_OPEN_URL", email_open_url_problem),),
     ),
 )
 

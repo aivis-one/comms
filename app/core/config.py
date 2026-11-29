@@ -20,9 +20,10 @@
 #   startup is refused naming the flag (load_settings below).
 #
 # MODULES:
-#   An option that is not a channel -- `login`, `login_email` -- is
-#   switched the same way, by its flag (LOGIN_ENABLED,
-#   LOGIN_EMAIL_ENABLED) and by nothing else; see app/core/modules.py
+#   An option that is not a channel -- `login`, `login_email`,
+#   `email_open` -- is switched the same way, by its flag
+#   (LOGIN_ENABLED, LOGIN_EMAIL_ENABLED, EMAIL_OPEN_ENABLED) and by
+#   nothing else; see app/core/modules.py
 #   for the rule. false: its keys are not read.
 #   true: the channels it needs are on and its keys set, or startup is
 #   refused naming the option and the keys, never their values.
@@ -301,6 +302,11 @@ class Settings(BaseSettings):
     # required. repr=False: the settings object's repr never carries it.
     login_email_enabled: str | None = None
     login_code_pepper: str = Field(default="", repr=False)
+    # The link "Open" of a letter (H), alike: with EMAIL_OPEN_ENABLED
+    # false the address is not read -- no link; with true it is required
+    # and held to its form (app/core/modules.py email_open_url_problem).
+    email_open_enabled: str | None = None
+    email_open_url: str = ""
 
     # -- Telegram (shared bot with the product, see arch doc §7) --
     # The channel's keys (app/core/channels.py): with TELEGRAM_ENABLED

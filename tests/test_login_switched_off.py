@@ -77,7 +77,16 @@ _LOGIN_EMAIL_ENV = {
     "LOGIN_EMAIL_ENABLED": {"source": "passport", "key": "options.login_email"},
     "LOGIN_CODE_PEPPER": {"source": "minted", "when": "login_email"},
 }
-_NEW_SETTINGS = {key.lower() for key in (*_LOGIN_ENV, *_LOGIN_EMAIL_ENV)}
+# The option `email_open` and what it adds (H, the contract's form 4.4
+# part H): the link "Open" of a letter -- one name, two keys, the flag
+# and the address of the product's app.
+_EMAIL_OPEN_ENV = {
+    "EMAIL_OPEN_ENABLED": {"source": "passport", "key": "options.email_open"},
+    "EMAIL_OPEN_URL": {"source": "param", "when": "email_open"},
+}
+_NEW_SETTINGS = {
+    key.lower() for key in (*_LOGIN_ENV, *_LOGIN_EMAIL_ENV, *_EMAIL_OPEN_ENV)
+}
 
 # The one change to a key of v4.0.1's `env` (v4.3.0, S-1, the machine's
 # DM-122): the seam of the product's storage is under the option that
@@ -197,6 +206,8 @@ def _probe(
     login: str = "false",
     login_email: str = "false",
     pepper: str = _LITERAL,
+    email_open: str = "false",
+    open_url: str = _LITERAL,
 ) -> dict[str, Any]:
     """What a process of comms starts with: the v4.0.1 instance of
     `passport` plus the flag of each sign-in -- `login` and `login_email`,
@@ -207,6 +218,8 @@ def _probe(
         "TELEGRAM_LOGIN_CLIENT_SECRET": secret,
         "LOGIN_EMAIL_ENABLED": login_email,
         "LOGIN_CODE_PEPPER": pepper,
+        "EMAIL_OPEN_ENABLED": email_open,
+        "EMAIL_OPEN_URL": open_url,
     }
     done = _run(_PROBE.replace("EXCLUDE", repr(_NEW_SETTINGS)), env)
     assert done.returncode == 0, done.stderr
@@ -272,6 +285,8 @@ class TestTheRoutesWithLoginEmailOn:
                 "LOGIN_ENABLED": "false",
                 "LOGIN_EMAIL_ENABLED": "true",
                 "LOGIN_CODE_PEPPER": _PEPPER,
+                "EMAIL_OPEN_ENABLED": "false",
+                "EMAIL_OPEN_URL": _LITERAL,
             },
         )
         assert (done.returncode, done.stdout.strip()) == (0, "true"), done.stderr
@@ -314,18 +329,22 @@ class TestTheStart:
         assert done.returncode == 1
         assert "LOGIN_ENABLED is not set" in done.stderr
         assert "LOGIN_EMAIL_ENABLED is not set" in done.stderr
+        assert "EMAIL_OPEN_ENABLED is not set" in done.stderr
         assert "Traceback" not in done.stderr
 
 
 class TestThePrimerYaml:
-    def test_it_is_v401s_the_two_options_the_seam_and_the_texts(self) -> None:
-        """Data against data, four changes and nothing else: the option
+    def test_it_is_v401s_three_options_the_seam_and_the_texts(self) -> None:
+        """Data against data, five changes and nothing else: the option
         `login` and its two keys (v4.2), the seam of the product's
         storage under `when: llm` (v4.3, S-1, the machine's DM-122), the
-        option `login_email` and its two keys (A-1), and the kind of data
-        `texts` beside `profile` (D) -- no other key, no other option, no
-        other change to the seam, `provides`, `requires`, the profile's
-        kind, the stack and the report as they were. Was
+        option `login_email` and its two keys (A-1), the kind of data
+        `texts` beside `profile` (D), and the option `email_open` and its
+        two keys (H) -- no other key, no other option, no other change to
+        the seam, `provides`, `requires`, the profile's kind, the stack
+        and the report as they were. Was
+        test_it_is_v401s_the_two_options_the_seam_and_the_texts, with four
+        changes, until H added the fifth; before it
         test_it_is_v401s_the_two_options_and_the_seam_under_llm, with
         three changes, until D added the fourth; before it
         test_it_is_v401s_the_option_and_the_seam_under_llm, with the first
@@ -339,14 +358,21 @@ class TestThePrimerYaml:
         assert "login_email" not in _PRIMER_V401["options"]
         assert set(_LOGIN_ENV).isdisjoint(_PRIMER_V401["env"])
         assert set(_LOGIN_EMAIL_ENV).isdisjoint(_PRIMER_V401["env"])
+        assert "email_open" not in _PRIMER_V401["options"]
+        assert set(_EMAIL_OPEN_ENV).isdisjoint(_PRIMER_V401["env"])
         assert set(_STORAGE_UNDER_LLM) <= set(_PRIMER_V401["env"])
         assert all(
             "when" not in _PRIMER_V401["env"][key] for key in _STORAGE_UNDER_LLM
         )
         assert "llm" in _PRIMER_V401["options"]
         expected = copy.deepcopy(_PRIMER_V401)
-        expected["options"] = [*expected["options"], "login", "login_email"]
-        expected["env"] = {**expected["env"], **_LOGIN_ENV, **_LOGIN_EMAIL_ENV}
+        expected["options"] = [
+            *expected["options"], "login", "login_email", "email_open",
+        ]
+        expected["env"] = {
+            **expected["env"], **_LOGIN_ENV, **_LOGIN_EMAIL_ENV,
+            **_EMAIL_OPEN_ENV,
+        }
         for key, change in _STORAGE_UNDER_LLM.items():
             expected["env"][key] = {**expected["env"][key], **change}
         assert set(_TEXTS_ACCEPTED).isdisjoint(_PRIMER_V401["accepts"])

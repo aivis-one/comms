@@ -232,7 +232,7 @@ field alone is fine: a title from the overlay over the profile's body.
 
 **What it can change: the texts comms renders from a template, and
 nothing else.** Today that is the telegram `title`, `body` and
-`button_text`, the email `subject` and `body`, and the inbox's
+`button_text`, the email `subject`, `body` and `button_text`, and the inbox's
 (`in_app`) `title` and `body` -- whichever of them the profile itself
 has for that type, channel and locale. The channels show the
 `title`/`body` the product sent whenever the profile has no template for
@@ -469,6 +469,26 @@ the channel list comes from the type's record in the profile
 (`channels`), taken when the request is accepted, and from nowhere
 else.
 
+**The link "Open" of a letter: `email_open`.** An option of the
+instance, no channel, off until the passport switches it on; it needs
+the option `email` -- an instance with `email_open` and without `email`
+does not start, the refusal naming both. With it on, the machine asks
+for one parameter more, `EMAIL_OPEN_URL`: the address of your app --
+the scheme `https`, a host, a path if you want one, no query, no
+fragment, no user or password; another refuses the start, naming the
+key. Then every email composed from the profile has two variables more:
+`{open_link}` -- `<EMAIL_OPEN_URL>/open/<value>`, the value built from
+the job's `action_data` by the very rule of the telegram link (`action`,
+or `action__param` with one parameter; at most 64 characters of
+`[A-Za-z0-9_-]`; section 7) -- and `{button_text}`, the sheet's own
+`button_text` field of `email` rendered like the subject and the body.
+A job with nothing to link, or a sheet without the field, gives `""`;
+comms writes no label and no HTML of its own -- how the link shows is
+your template's. A value the rule refuses fails the email:
+`failed`, `message_rejected`, the same words as the telegram link's.
+Off, both variables are `""` and the value is neither built nor
+checked. Your own email (below) takes neither.
+
 **Your own email.** A request may carry the email ready-made -- the
 `email` block of `notification_request` (section 7): `subject`, `text`
 and, if you want one, `html`. Then the provider gets exactly these:
@@ -525,6 +545,10 @@ nor reads it. The option is off until the passport switches it on. Off,
 the sign-in's routes do not exist -- `POST /api/v1/login/start` and
 `POST /api/v1/login/complete` answer `404` `not_found`, as any unknown
 route -- and nothing else of comms differs from an instance without it.
+
+The link "Open" of a letter is an option of the same kind:
+`email_open`, needing `email` -- see "The link "Open" of a letter" in
+§3a.
 
 ## 5. The resource protocol (F1.4)
 
@@ -976,7 +1000,7 @@ never interprets.
 | `correlation` | optional | envelope | string, 1..200 -- the product's own reference, stored untouched (see below) |
 | `title` | by type | letter | 1..500 -- the stored fallback; templates override it at delivery. Required for a type delivered to people unless its templates give it in every channel of the type and the request has no `email` block (section 3), refused for an llm type |
 | `body` | by type | letter | 1..5000; as `title` |
-| `action_data` | optional | letter | a JSON object: `action` (the deep-link intent), `params` (scalar deep-link parameters; one whose value is `null` is no parameter -- the telegram link is built as if it were absent), every other key a scalar template variable; at most 65536 bytes as compact UTF-8 JSON, the whole object; refused for an llm type |
+| `action_data` | optional | letter | a JSON object: `action` (the deep-link intent), `params` (scalar deep-link parameters; one whose value is `null` is no parameter -- the telegram link is built as if it were absent), every other key a scalar template variable; the one value of a link for every channel that links -- the telegram deep link and, with `email_open` on, the email's `{open_link}` (§3a);  at most 65536 bytes as compact UTF-8 JSON, the whole object; refused for an llm type |
 | `llm` | by type | letter | the model's letter (section 11) -- required for an llm type, refused for any other |
 | `email` | optional | letter | your own email, sent as it is (section 3a, "Your own email"): an object of `subject` (1..500, one line: no `\r` or `\n`), `text` (1..64000) and an optional `html` (1..256000, or absent, or `null`); none of them blank (only whitespace); no other key; `null` is no block. Only for a type with `email` among its channels -- refused for any other, an llm type included. One block per job: every recipient of the job gets the same email |
 | `llm_audio` | optional | envelope | the signed link to the letter's audio body, and its format (section 11) -- an llm type only |

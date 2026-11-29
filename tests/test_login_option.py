@@ -164,8 +164,11 @@ class TestTheRegistry:
         """Was test_login_is_the_one_module: right while `login` was the
         one module; A-1 added `login_email` (tests/test_login_email_option.py),
         so the registry is held whole here and `login` is found by its
-        place -- its spec as L-1 made it, nothing of it changed."""
-        assert [spec.name for spec in MODULE_SPECS] == ["login", "login_email"]
+        place -- its spec as L-1 made it, nothing of it changed. H added
+        `email_open` (tests/test_email_open_link.py) after them."""
+        assert [spec.name for spec in MODULE_SPECS] == [
+            "login", "login_email", "email_open",
+        ]
         login = MODULE_SPECS[0]
         assert login.flag == "LOGIN_ENABLED"
         assert login.keys == ("TELEGRAM_LOGIN_CLIENT_SECRET",)
