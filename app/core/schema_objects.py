@@ -559,6 +559,9 @@ MIGRATION_OWNED_CHECKS = frozenset({
     # 0046): one of app/core/channels.py OUTSIDE_CHANNELS -- the inbox
     # cannot be switched off.
     "ck_channel_opt_outs_channel",
+    # The inbox text of an in_app delivery (E, migration 0047): a row
+    # holds at least one field of the sheet -- none would be no row.
+    "ck_in_app_texts_some",
 })
 
 

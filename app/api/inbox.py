@@ -5,7 +5,9 @@
 # Phase 3b item 2. The recipient's inbox IS their in_app delivery rows
 # (the cbshome read_at pattern): each item is a NotificationDelivery
 # with channel=in_app and status=sent, enriched with title / body /
-# navigational action_data from the parent Notification. Reading YOUR
+# navigational action_data from the parent Notification -- the title and
+# body of a type with an in_app sheet being the ones rendered for the
+# recipient at the send (E, in_app_texts). Reading YOUR
 # OWN delivery rows -- never the notification's audience -- keeps the
 # BL-1 door open (set-based resolve stays a local change). A delivery
 # whose job's expiry_at has passed is no longer in the inbox: not on the

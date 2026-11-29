@@ -25,11 +25,27 @@ templates are a per-product artifact (arch #15) that lives in the
 PRODUCT repo -- for velo, `comms-profile/` in the repo root
 (`types.yaml` + `templates/{locale}.yaml`).
 
-A template sheet names a channel that renders it: `telegram` or
-`email`. A sheet for `in_app` refuses the start, named: an in_app
-delivery is the inbox entry, which shows the `title`/`body` the product
-sent -- a template there would never be shown. Nor is there a sheet for
-`llm`: its letter is the product's own.
+A template sheet names a channel that renders it: `telegram`, `email`
+or `in_app`. There is no sheet for `llm`: its letter is the product's
+own.
+
+**The inbox has a sheet too: `in_app`, with `title` and `body`.** The
+same file, the same languages, the same variables as the other channels
+(`action_data`, `{title}`, `{body}`). Each recipient's inbox entry is
+rendered in their language when the delivery is made, and kept with it:
+two recipients of one job read it each in their own. A field the sheet
+does not have is the `title` or `body` of the request; a type without an
+`in_app` sheet shows the request's text, as before. A field the sheet
+has wins over the request's.
+
+**When a request may leave `title` and `body` out.** A field the
+templates of the instance's default language give in EVERY channel of
+the type -- the inbox's and Telegram's `title` and `body`, the email's
+`subject` and `body` -- need not come with the request: every recipient
+gets it by the language chain (section 3, "Languages"). A field one of
+the channels has no template for is required, as before; a request
+without it is rejected at intake, naming the field. A field left out is
+kept empty in the job.
 
 **A variable the job does not carry is printed as its placeholder.** A
 template field that names a variable absent from the job, a path into
@@ -37,7 +53,8 @@ one that does not resolve (`{user[name]}` with no `user` or no `name` in
 it), or a variable that is `null` prints its path in braces --
 `{paid_amount}`, `{user[name]}` -- where its value would stand; the rest
 of the letter renders as usual, in every field: the telegram title,
-body and button, the email subject and body. The job is accepted and
+body and button, the email subject and body, the inbox's title and
+body. The job is accepted and
 the letter goes: the channel's `accepted` row in the job's path names
 the paths (`template_unresolved`, section 8). A type with no template
 for a field still takes the stored title or body you sent -- your own
@@ -213,10 +230,10 @@ field alone is fine: a title from the overlay over the profile's body.
 
 **What it can change: the texts comms renders from a template, and
 nothing else.** Today that is the telegram `title`, `body` and
-`button_text`, and the email `subject` and `body` -- whichever of them
-the profile itself has for that type, channel and locale. **in_app has
-no template text**: the inbox shows the `title`/`body` the product
-sent, and so do the channels whenever the profile has no template for
+`button_text`, the email `subject` and `body`, and the inbox's
+(`in_app`) `title` and `body` -- whichever of them the profile itself
+has for that type, channel and locale. The channels show the
+`title`/`body` the product sent whenever the profile has no template for
 a field. Those stored texts are the product's; the overlay never
 touches them.
 
@@ -955,7 +972,7 @@ never interprets.
 | `scheduled_at` | optional | envelope | ISO 8601 with a zone -- "not before"; at most 3650 days ahead of the intake, refused under the key past that |
 | `expiry_at` | optional | envelope | ISO 8601 with a zone; in the future and after `scheduled_at`; wins over the profile's `expires_after` |
 | `correlation` | optional | envelope | string, 1..200 -- the product's own reference, stored untouched (see below) |
-| `title` | by type | letter | 1..500 -- the stored fallback; templates override it at delivery. Required for a type delivered to people, refused for an llm type |
+| `title` | by type | letter | 1..500 -- the stored fallback; templates override it at delivery. Required for a type delivered to people unless its templates give it in every channel of the type (section 3), refused for an llm type |
 | `body` | by type | letter | 1..5000; as `title` |
 | `action_data` | optional | letter | a JSON object: `action` (the deep-link intent), `params` (scalar deep-link parameters; one whose value is `null` is no parameter -- the telegram link is built as if it were absent), every other key a scalar template variable; at most 65536 bytes as compact UTF-8 JSON, the whole object; refused for an llm type |
 | `llm` | by type | letter | the model's letter (section 11) -- required for an llm type, refused for any other |
@@ -971,7 +988,8 @@ fields.
 
 **`title` and `body` stay required with an `email` block.** They are the
 letter of the type's other channels (the inbox, `in_app`); the email
-does not use them.
+does not use them. The one exception is section 3's: a field the
+templates give in every channel of the type.
 
 **A string the database cannot store -- a NUL character (`\u0000`) or
 a lone surrogate (`\ud800` and its kin, which have no UTF-8) -- in any

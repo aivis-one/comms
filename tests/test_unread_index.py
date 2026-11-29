@@ -107,7 +107,10 @@ async def _code_plans(recipient: UUID) -> dict[str, dict[str, Any]]:
     """The EXPLAIN plan of each inbox statement the code sends for
     `recipient` -- the badge, read-all's update, a page -- captured on
     the connection and explained with its own parameters, in a
-    transaction rolled back."""
+    transaction rolled back. The FIRST statement of each call: since E
+    a page of in_app deliveries sends a second one, their inbox texts by
+    primary key (in_app_texts), whose plan tests/test_in_app_sheet.py
+    holds; until E each call sent one, and the last was the first."""
     captured: list[tuple[str, str, Any]] = []
     calls = {
         "badge": lambda s: get_unread_count(
@@ -141,6 +144,8 @@ async def _code_plans(recipient: UUID) -> dict[str, dict[str, Any]]:
         plans: dict[str, dict[str, Any]] = {}
         raw = await session.connection()
         for name, statement, parameters in captured:
+            if name in plans:
+                continue
             plan = (await raw.exec_driver_sql(
                 "EXPLAIN (FORMAT JSON) " + statement, parameters,
             )).scalar_one()

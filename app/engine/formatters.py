@@ -10,7 +10,9 @@
 #                        for non-retryable failures; transient failures
 #                        raise ordinary exceptions (service retries).
 #   InAppFormatter    -- in_app delivery: the delivery row IS the
-#                        inbox entry, nothing leaves the process.
+#                        inbox entry, nothing leaves the process; a
+#                        type's in_app sheet is rendered here for the
+#                        recipient (E, kept in in_app_texts).
 #   EmailFormatter    -- plain-text email through the provider's HTTP
 #                        API (one path, no SMTP fallback).
 #   UnavailableChannelFormatter
@@ -258,13 +260,75 @@ class AddressChannel(Protocol):
         ...
 
 
+@dataclass(frozen=True)
+class InAppLetter(Sent):
+    """The inbox text of one in_app delivery (E): what the type's in_app
+    sheet gave, rendered for the recipient -- None for a field the sheet
+    does not have (the inbox takes the job's). Truthy, like Sent; the
+    caller keeps it in the transaction that makes the delivery SENT
+    (app/engine/service.py, in_app_texts)."""
+
+    title: str | None
+    body: str | None
+
+
+def render_in_app(
+    notification: Notification, recipient: Recipient,
+) -> InAppLetter | None:
+    """The in_app sheet's title and body for this recipient: their
+    language, then the default, field by field (render_field, the chain
+    of every channel); the variables of every channel (build_variables,
+    action_data). None when the type has no in_app field at all -- the
+    inbox then shows the job's own text, as before E. Plain text: the
+    inbox carries no markup of comms'.
+
+    One copy for the send (InAppFormatter) and for the delivery closed
+    from the journal (TX-3), which renders again: no channel call, the
+    same inputs."""
+    locale = (
+        recipient.locale
+        if recipient.locale is not None
+        else settings.default_language
+    )
+    variables = build_variables(notification)
+    rendered_title = render_field(
+        notification_type=notification.type,
+        channel=DeliveryChannel.IN_APP,
+        field="title",
+        locale=locale,
+        variables=variables,
+    )
+    rendered_body = render_field(
+        notification_type=notification.type,
+        channel=DeliveryChannel.IN_APP,
+        field="body",
+        locale=locale,
+        variables=variables,
+    )
+    if rendered_title is None and rendered_body is None:
+        return None
+    unresolved: list[str] = []
+    for field_ in (rendered_title, rendered_body):
+        for path in () if field_ is None else field_.unresolved:
+            if path not in unresolved:
+                unresolved.append(path)
+    return InAppLetter(
+        unresolved=tuple(unresolved),
+        title=None if rendered_title is None else rendered_title.text,
+        body=None if rendered_body is None else rendered_body.text,
+    )
+
+
 class InAppFormatter:
     """in_app delivery -- the delivery row IS the inbox entry.
 
     The inbox reads in_app deliveries with status sent (app/api/
     inbox.py), so succeeding here is the whole delivery: nothing leaves
     the process and there is nothing to configure (in_app declares no
-    keys, app/core/channels.py).
+    keys, app/core/channels.py). A type with an in_app sheet (E) gets
+    its text rendered here for the recipient and handed back for the
+    inbox (InAppLetter); a type without one, True -- the inbox shows the
+    job's own text.
     """
 
     async def deliver(
@@ -272,8 +336,9 @@ class InAppFormatter:
         notification: Notification,
         delivery: NotificationDelivery,
         recipient: Recipient,
-    ) -> bool:
-        """Log the delivery and return True -- the row is the inbox."""
+    ) -> bool | Sent:
+        """Log the delivery; return the rendered inbox text, or True --
+        the row is the inbox."""
         # NEVER the letter in the line (spec §6.4, §0 of the line): the
         # title is the letter -- it was here until P5-1.
         logger.info(
@@ -283,7 +348,8 @@ class InAppFormatter:
             channel=delivery.channel,
             recipient_id=str(delivery.recipient_id),
         )
-        return True
+        letter = render_in_app(notification, recipient)
+        return True if letter is None else letter
 
 
 class UnavailableChannelFormatter:

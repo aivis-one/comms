@@ -201,9 +201,8 @@
 #     with the path;
 #   - every file is a non-empty mapping {type: {channel: {field: str}}},
 #     every level non-empty, no key declared twice;
-#   - the coordinate exists in the base: locale, type, channel, field;
-#     the in_app channel is refused by name -- in_app renders no
-#     template, the inbox shows the stored title/body;
+#   - the coordinate exists in the base: locale, type, channel, field
+#     (an in_app sheet of the base too, since E);
 #   - the base leaf is a TEXT (a presentation flag is not one);
 #   - the text passes the same leaf check and domain fence as the base,
 #     is not blank, and uses only variables the type already has:
@@ -313,36 +312,19 @@ CHANNEL_NAMES: tuple[str, ...] = tuple(
     sorted(spec.name for spec in CHANNEL_SPECS)
 )
 
-# The channel a sheet may not name although it carries text: an in_app
-# delivery IS the inbox entry, which shows the stored title/body the
-# product sent (app/engine/formatters.py InAppFormatter, app/api/
-# inbox.py). A sheet for it -- in the base profile or in the text
-# overlay -- would be text no one is ever shown, so both refuse it by
-# name, with the one explanation below (G1 item 4).
-_UNRENDERED_CHANNEL = "in_app"
-
 # The inbox channel, the one channel of a type for people that is not
 # EXTERNAL: `delivery: first_with_address` (B) keeps it and picks among
-# the rest. Its own name, not _UNRENDERED_CHANNEL's: that one answers
-# "renders no template", this one "is no outside address".
+# the rest.
 _IN_APP = "in_app"
 
 
-def _unrendered_complaint(path: str) -> str:
-    """Why a sheet for in_app is refused -- base and overlay alike."""
-    return (
-        f"{path}: {_UNRENDERED_CHANNEL} renders no template -- the inbox "
-        f"shows the stored title/body the product sent, so a text there "
-        f"would never be shown"
-    )
-
-
 # The channels a template sheet may name: every channel but llm, whose
-# letter is the product's own and never rendered (P5-1), and in_app,
-# which shows the stored title/body -- a sheet for either would be a
-# template no delivery ever reads.
+# letter is the product's own and never rendered (P5-1). in_app joined
+# them in E: its title and body render for each recipient at the send
+# (app/engine/formatters.py InAppFormatter), kept per delivery for the
+# inbox (in_app_texts); until E a sheet for it was refused by name.
 TEMPLATE_CHANNELS: tuple[str, ...] = tuple(
-    name for name in CHANNEL_NAMES if name not in ("llm", _UNRENDERED_CHANNEL)
+    name for name in CHANNEL_NAMES if name != "llm"
 )
 
 # Lanes (spec §8.3): a closed set comms offers, the product picks one per
@@ -1705,12 +1687,6 @@ def _parse_template_tree(
             continue
         tree_channels: dict[str, dict[str, str | bool]] = {}
         for channel, fields in channels.items():
-            if channel == _UNRENDERED_CHANNEL:
-                violations.append(Violation(
-                    where, type_key, channel,
-                    _unrendered_complaint(f"{type_key}.{channel}"),
-                ))
-                continue
             if not isinstance(channel, str) or channel not in TEMPLATE_CHANNELS:
                 violations.append(Violation(
                     where, type_key, str(channel),
@@ -2109,11 +2085,6 @@ def _parse_overlay_file(
         tree_channels: dict[str, dict[str, str | bool]] = {}
         for channel, fields in channels.items():
             path = f"{type_key}.{channel}"
-            if channel == _UNRENDERED_CHANNEL:
-                violations.append(Violation(
-                    where, type_key, str(channel), _unrendered_complaint(path),
-                ))
-                continue
             base_fields = (
                 base_sheets.get(channel) if isinstance(channel, str) else None
             )

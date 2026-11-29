@@ -79,7 +79,8 @@ _ACTION_OPEN_THREAD = "open_thread"
 
 # Minimal English FALLBACK title/body (NOT domain literals -- generic
 # notification chrome). The profile template overrides presentation per
-# rendering channel; the in_app inbox shows these stored values.
+# rendering channel; the in_app inbox shows these stored values unless
+# the profile gives the type an in_app sheet (E).
 _NEW_MESSAGE_TITLE = "New message"
 _NEW_MESSAGE_BODY = ""
 _THREAD_CLOSED_TITLE = "Conversation closed"

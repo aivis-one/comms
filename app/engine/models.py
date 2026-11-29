@@ -732,6 +732,32 @@ class LLMCall(Base):
     )
 
 
+class InAppText(Base):
+    """The inbox text of one in_app delivery, rendered for its recipient
+    at the send (E): the fields the type's in_app sheet gave, in the
+    recipient's language (app/engine/formatters.py InAppFormatter).
+
+    A field the sheet does not have is NULL here, and the inbox takes it
+    from the job (title / body, the product's text); a type without an
+    in_app sheet has no row at all. At least one field is there
+    (ck_in_app_texts_some, migration 0047).
+
+    The writers: deliver_notification of app/engine/service.py, in the
+    transaction that makes the delivery SENT (and its closing from the
+    journal, TX-3); the cascade of the delivery's deletion. The reader:
+    the inbox page (list_recipient_deliveries), by primary key.
+    """
+
+    __tablename__ = "in_app_texts"
+
+    delivery_id: Mapped[UUID] = mapped_column(
+        ForeignKey("notification_deliveries.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    title: Mapped[str | None] = mapped_column(Text, nullable=True)
+    body: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
 class FirstWithAddressJob(Base):
     """A job whose type declared `delivery: first_with_address` (B).
 

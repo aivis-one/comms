@@ -5,7 +5,8 @@
 #
 #   2 the letter is read through letter_text(): an AST watchman over app/
 #   3 notification_deliveries.channel_options is gone (migration 0032)
-#   4 a base profile's in_app sheet refuses the start
+#   4 a base profile's in_app sheet refused the start -- until E, which
+#     gave the inbox its sheet: now it loads, checked as any other
 #   5 get_db_reader's transaction is READ ONLY
 #   6 the email and llm HTTP clients take nothing from the environment
 #   7 template_render_error logs the class, never the text
@@ -18,8 +19,8 @@
 #                                                form
 #   M6  the formatter reads channel_options    -> test_nothing_in_app_names_
 #       again (through getattr)                   the_column
-#   M7  in_app back in TEMPLATE_CHANNELS, its  -> TestInAppSheetInTheBase
-#       refusal removed
+#   M7  (G1) in_app back in TEMPLATE_CHANNELS -> TestInAppSheetInTheBase;
+#       E made that the rule: the class holds the load and its checks
 #   M8  SET TRANSACTION READ ONLY removed      -> test_a_write_is_refused
 #   M9  trust_env removed from either client   -> TestNoProxyFromThe
 #                                                Environment
@@ -55,7 +56,6 @@ from app.messaging.sections import get_or_create_section
 from app.profile.loader import (
     TEMPLATE_CHANNELS,
     FileProfileSource,
-    _unrendered_complaint,
     load_profile,
 )
 from app.profile.registry import registry
@@ -309,7 +309,7 @@ class TestTheDeadColumnIsGone:
 
 
 # ---------------------------------------------------------------------------
-# Item 4 -- an in_app sheet in the base refuses the start
+# Item 4 -- an in_app sheet in the base: refused until E, loaded since
 # ---------------------------------------------------------------------------
 
 
@@ -322,36 +322,37 @@ def _base(tmp_path: Path, en: str) -> Path:
 
 
 class TestInAppSheetInTheBase:
-    @pytest.mark.parametrize(
-        "sheet", ['{title: "{title}"}', "{}"], ids=["texts", "empty"],
-    )
-    def test_refused_by_name(self, tmp_path: Path, sheet: str) -> None:
-        root = _base(tmp_path, f"unit_event:\n  in_app: {sheet}\n")
-        with pytest.raises(ProfileError) as caught:
-            load_profile(FileProfileSource(root))
-        assert _unrendered_complaint("unit_event.in_app") in str(caught.value)
+    """G1 item 4 refused an in_app sheet by name: the inbox showed the
+    stored title/body. E gave the inbox its sheet (title and body,
+    rendered per recipient), so the refusal is gone and the sheet loads
+    -- under the very checks every channel's sheet passes."""
 
-    def test_every_problem_at_once(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize(
+        "sheet", ['{title: "{title}", body: "{body}"}', "{}"],
+        ids=["texts", "empty"],
+    )
+    def test_loads(self, tmp_path: Path, sheet: str) -> None:
+        root = _base(tmp_path, f"unit_event:\n  in_app: {sheet}\n")
+        templates = load_profile(FileProfileSource(root)).templates["en"]
+        assert "in_app" in templates["unit_event"]
+
+    def test_checked_as_every_channel(self, tmp_path: Path) -> None:
+        """A blank in_app field and a misspelt channel: both named, in
+        one refusal -- the blank is the rule of every channel's field."""
         root = _base(tmp_path, (
-            "unit_event:\n  in_app: {title: x}\n"
-            "unit_presented:\n  in_app: {body: y}\n  telegramm: {body: z}\n"
+            'unit_event:\n  in_app: {title: "  "}\n'
+            "unit_presented:\n  telegramm: {body: z}\n"
         ))
         with pytest.raises(ProfileError) as caught:
             load_profile(FileProfileSource(root))
         message = str(caught.value)
-        assert "(3 problems)" in message
-        assert _unrendered_complaint("unit_presented.in_app") in message
+        assert "(2 problems)" in message
+        assert "unit_event.in_app.title is blank" in message
         assert "channel key 'telegramm'" in message
 
-    def test_the_channels_that_render_still_load(self, tmp_path: Path) -> None:
-        """The pair: telegram and email sheets load, and in_app is out of
-        the set a sheet may name."""
-        root = _base(tmp_path, (
-            "unit_event:\n  telegram: {title: x}\n  email: {subject: y}\n"
-        ))
-        assert load_profile(FileProfileSource(root)).templates["en"]
-        assert "in_app" not in TEMPLATE_CHANNELS
-        assert set(TEMPLATE_CHANNELS) == {"telegram", "email"}
+    def test_the_channels_that_render(self) -> None:
+        """Every channel but llm renders a sheet -- in_app since E."""
+        assert set(TEMPLATE_CHANNELS) == {"email", "in_app", "telegram"}
 
 
 # ---------------------------------------------------------------------------

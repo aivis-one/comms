@@ -109,6 +109,7 @@ from app.engine.formatters import (
     AddressLetter,
     ChannelFormatter,
     ConfigurationError,
+    InAppLetter,
     LLMReply,
     MessageRejectedError,
     ModelChannel,
@@ -119,9 +120,11 @@ from app.engine.formatters import (
     get_formatter,
     get_model_channel,
     has_address,
+    render_in_app,
 )
 from app.engine.models import (
     FirstWithAddressJob,
+    InAppText,
     IntakeOutcome,
     LLMAnswer,
     LLMCall,
@@ -679,7 +682,9 @@ def _letter_by_kind(
     """Refuse a request whose fields do not match its TYPE's kind (P5-1).
 
     A type for people takes an address and a letter for people -- target
-    and title and body -- and no model's letter. A type of the llm kind
+    and title and body, of which a field its templates give in every
+    channel may be left out (E, _closed_by_templates) -- and no model's
+    letter. A type of the llm kind
     (channels exactly [llm], app/profile/loader.py) takes the model's
     letter and nothing a person would need: it has no audience. Each
     refusal names the fields, never a value.
@@ -711,6 +716,7 @@ def _letter_by_kind(
             f"type {type} is not an llm type: the request may not carry "
             f"{'llm' if llm is not None else 'llm_audio'!r}"
         )
+    closed = _closed_by_templates(type, record.value("channels"))
     missing = [
         name for name, value in (
             ("target_type", target_type),
@@ -718,13 +724,48 @@ def _letter_by_kind(
             ("title", title),
             ("body", body),
         )
-        if value is None
+        if value is None and name not in closed
     ]
     if missing:
         raise ValidationError(
             f"type {type} is delivered to people: the request needs "
             f"{', '.join(missing)}"
         )
+
+
+# THE TEXT A TEMPLATE CLOSES (E). The request's title and body are the
+# text of every channel whose template lacks the field; where every
+# channel of the type has it, the request need not carry it. Which field
+# of each channel stands for which: the inbox's and Telegram's title and
+# body, the e-mail's subject and body.
+_TEMPLATE_FIELD_OF: dict[str, dict[str, str]] = {
+    DeliveryChannel.IN_APP: {"title": "title", "body": "body"},
+    DeliveryChannel.TELEGRAM: {"title": "title", "body": "body"},
+    DeliveryChannel.EMAIL: {"title": "subject", "body": "body"},
+}
+
+
+def _closed_by_templates(type: str, channels: Any) -> set[str]:
+    """Of the request's `title` and `body`, the ones the type's templates
+    give in EVERY channel of the type, in the instance's default language
+    (E). The default is enough: a field is looked up in the recipient's
+    language, then in the default, field by field (app/engine/
+    template_engine.py _locale_chain), so the default's field reaches
+    every recipient. A channel of no template field -- none of a person's
+    -- closes nothing."""
+    default = settings.default_language
+    closed: set[str] = set()
+    for request_field in ("title", "body"):
+        if all(
+            channel in _TEMPLATE_FIELD_OF
+            and registry.get_template(
+                default, type, channel,
+                _TEMPLATE_FIELD_OF[channel][request_field],
+            ) is not None
+            for channel in channels
+        ):
+            closed.add(request_field)
+    return closed
 
 
 def _check_body_link(url: str) -> None:
@@ -949,8 +990,13 @@ async def create_notification(
 
     notification = Notification(
         type=type,
-        title=title,
-        body=body,
+        # A field the templates close (E) and the request left out is
+        # kept empty, as the sign-in's letter (A-3): every channel of the
+        # type renders it from its template; the column is NOT NULL for a
+        # job for people (ck_notifications_letter_by_kind). An llm job
+        # keeps both NULL.
+        title=title if title is not None or llm is not None else "",
+        body=body if body is not None or llm is not None else "",
         target_type=target_type,
         target_value=target_value,
         action_data=action_data,
@@ -1559,6 +1605,17 @@ async def deliver_notification(
         )
         if accepted_at is not None:
             _close_accepted(delivery, accepted_at)
+            if (
+                delivery.channel == DeliveryChannel.IN_APP
+                and delivery.recipient_id is not None
+            ):
+                # Its inbox text went with the attempt that tore (E):
+                # rendered again -- no channel call, the same inputs.
+                inbox_text = render_in_app(
+                    notification, recipients_by_id[delivery.recipient_id],
+                )
+                if inbox_text is not None:
+                    _keep_in_app_text(session, delivery, inbox_text)
             journal.record_delivery(
                 session, notification, delivery, JournalStep.DELIVER,
             )
@@ -1811,6 +1868,8 @@ async def deliver_notification(
                 delivery.attempts += 1
                 delivery.status = DeliveryStatus.SENT
                 delivery.sent_at = datetime.now(UTC)
+                if outcome.in_app is not None:
+                    _keep_in_app_text(session, delivery, outcome.in_app)
             else:
                 _apply_transient_failure(notification, delivery, outcome.error)
             journal.record_delivery(
@@ -1819,6 +1878,18 @@ async def deliver_notification(
 
     await session.flush()
     return len(deliveries) == portion
+
+
+def _keep_in_app_text(
+    session: AsyncSession,
+    delivery: NotificationDelivery,
+    letter: InAppLetter,
+) -> None:
+    """Keep an in_app delivery's inbox text (E) in the transaction that
+    makes it SENT: the inbox shows the two together or neither."""
+    session.add(InAppText(
+        delivery_id=delivery.id, title=letter.title, body=letter.body,
+    ))
 
 
 def _close_accepted(delivery: NotificationDelivery, accepted_at: datetime) -> None:
@@ -1882,7 +1953,7 @@ def _failure_class_of(exc: PermanentDeliveryError) -> FailureClass:
 class _DeliveryOutcome:
     """Result of a single delivery attempt."""
 
-    __slots__ = ("error", "failure_class", "retry_after", "success")
+    __slots__ = ("error", "failure_class", "in_app", "retry_after", "success")
 
     def __init__(
         self,
@@ -1891,6 +1962,7 @@ class _DeliveryOutcome:
         failure_class: FailureClass | None = None,
         error: str | None = None,
         retry_after: float | None = None,
+        in_app: InAppLetter | None = None,
     ) -> None:
         self.success = success
         # Non-None marks a permanent failure: its class, decided once.
@@ -1900,6 +1972,9 @@ class _DeliveryOutcome:
         # wait in seconds. Handled by the apply loop against the
         # deferral budget.
         self.retry_after = retry_after
+        # The inbox text an in_app delivery rendered (E): kept with the
+        # SENT it comes with, in the attempt's session.
+        self.in_app = in_app
 
 
 async def _deliver_single(
@@ -2069,7 +2144,10 @@ async def _deliver_single(
                 error=journal.answer_text(answer, exc),
             )
         else:
-            outcome = _DeliveryOutcome(success=bool(success))
+            outcome = _DeliveryOutcome(
+                success=bool(success),
+                in_app=success if isinstance(success, InAppLetter) else None,
+            )
             # A letter rendered with fields that did not resolve (TPL-1):
             # their paths go with the channel's answer, into the journal.
             answer = (
@@ -2984,7 +3062,9 @@ async def list_recipient_deliveries(
     cursor is the last row SHOWN, so the next page goes on past the
     hidden ones. Results enriched with title,
     body, type and the NAVIGATIONAL action_data subset from the parent
-    Notification, newest-first.
+    Notification, newest-first -- the title and the body of an in_app
+    delivery whose type has an in_app sheet are the ones rendered for
+    its recipient at the send (E, in_app_texts), field by field.
 
     KEYSET (Phase 3b item 2, replaces the Phase 1 offset version --
     offset pagination re-scans every skipped row and shifts under
@@ -3053,8 +3133,28 @@ async def list_recipient_deliveries(
     has_more = len(rows) > limit
     rows = rows[:limit]
 
+    # The inbox texts rendered for these in_app deliveries (E), in ONE
+    # read by primary key -- the page's own statement stays as it was:
+    # no join the planner could turn into a scan (R-5's KNOWN CEILING
+    # on _job_not_expired names that hazard). A field the type's sheet
+    # did not have, and a delivery with no row, take the job's text.
+    in_app_ids = [
+        delivery.id for delivery, _ in rows
+        if delivery.channel == DeliveryChannel.IN_APP
+    ]
+    texts: dict[UUID, tuple[str | None, str | None]] = {}
+    if in_app_ids:
+        text_rows = await session.execute(
+            select(InAppText.delivery_id, InAppText.title, InAppText.body)
+            .where(InAppText.delivery_id == any_(
+                bindparam("delivery_ids", in_app_ids, ARRAY(Uuid)),
+            ))
+        )
+        texts = {row.delivery_id: (row.title, row.body) for row in text_rows}
+
     items: list[dict[str, Any]] = []
     for delivery, notification in rows:
+        title, body = texts.get(delivery.id, (None, None))
         items.append({
             "id": delivery.id,
             "channel": delivery.channel,
@@ -3063,8 +3163,8 @@ async def list_recipient_deliveries(
             "sent_at": delivery.sent_at,
             "created_at": delivery.created_at,
             "type": notification.type,
-            "title": notification.title,
-            "body": notification.body,
+            "title": notification.title if title is None else title,
+            "body": notification.body if body is None else body,
             "action_data": _navigation_intent(notification.action_data),
         })
 

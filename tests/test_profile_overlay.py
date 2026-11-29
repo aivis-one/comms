@@ -498,19 +498,17 @@ unit_event:
         assert "overlay uk.yaml" in refusal
         assert "locale 'uk' has no templates in the base profile" in refusal
 
-    def test_in_app_is_refused_by_name(
+    def test_an_in_app_sheet_the_base_does_not_have(
         self, base_dir: Path, overlay_dir: Path,
     ) -> None:
-        """An overlay sheet for in_app is refused by its own name, with
-        the reason -- not as "the base has no in_app sheet". (Until G1
-        this base carried an in_app sheet, to show the refusal held even
-        then; a base can no longer have one -- the same refusal stops it,
-        tests/test_g1_hygiene.py -- so the state is unreachable and the
-        test keeps its reachable half.)"""
+        """An overlay sheet for in_app over a base without one is refused
+        as any channel the base lacks for the type. Until E it was
+        refused by its own name (in_app rendered no template); E gave the
+        inbox its sheet, so the overlay replaces one the base has
+        (tests/test_in_app_sheet.py) and refuses one it does not."""
         _write(overlay_dir, "en.yaml", 'unit_event: {in_app: {title: "x"}}')
         refusal = _refusal(base_dir, overlay_dir)
-        assert "unit_event.in_app: in_app renders no template" in refusal
-        assert "base has no 'in_app' sheet" not in refusal
+        assert "unit_event.in_app: the base has no 'in_app' sheet" in refusal
 
     def test_a_flag_is_not_a_text(
         self, base_dir: Path, overlay_dir: Path,
