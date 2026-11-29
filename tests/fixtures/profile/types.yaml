@@ -97,11 +97,15 @@ types:
   # are in_app only ON PURPOSE: the suite runs with every external
   # channel's keys blanked (tests/conftest.py), and the startup path
   # refuses a route into a channel this deploy did not configure.
+  # `delivery: every` because of that: with in_app alone the loader
+  # refuses first_with_address (nothing to choose from), so `every`,
+  # declared, is the one form this record can spell out.
   unit_routed:
     channels: [in_app]
     lane: interactive
     push_on: outcome
     recipient_schedule: bypass
+    delivery: every
     expires_after: 15m
     retry_max_attempts: 2
     retry_backoff_seconds: 0

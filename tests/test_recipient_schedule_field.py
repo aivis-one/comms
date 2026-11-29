@@ -387,9 +387,22 @@ class TestTheColumn:
 
 class TestTheContract:
     def _section(self) -> str:
+        """The subsection, to the nearest heading after it -- `## ` or
+        `### `, as the readers of `lane` cut theirs.
+
+        Until B it ran to the next `## `: right while this was the
+        last `###` of section 3. B put the subsection of `delivery`
+        after it, with a value table of its own, and the cut took that
+        table too. The nearer of the two, not `### ` alone: should this
+        subsection be the last of section 3 again, the next `### ` is
+        in another section."""
         start = _DOC.index("### `recipient_schedule`")
-        end = _DOC.index("\n## ", start)
-        return _DOC[start:end]
+        ends = [
+            at for at in (
+                _DOC.find("\n## ", start), _DOC.find("\n### ", start + 1),
+            ) if at != -1
+        ]
+        return _DOC[start:min(ends)]
 
     def _table(self) -> dict[str, str]:
         rows = {}
