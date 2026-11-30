@@ -200,11 +200,15 @@ class TestTheStart:
         assert len(found) > 1
 
     async def test_an_ip_in_any_spelling_is_one_key(self) -> None:
+        """Was keyed by the whole IPv6 address ("2001:db8::1"): right as a
+        spelling rule, and since R-1 the key of an IPv6 address is its
+        /64 (review 4.2) -- one key for both spellings still, and for the
+        neighbour in the same /64 too."""
         one = await _started("a@example.org", client_ip="2001:DB8::1")
-        other = await _started("b@example.org", client_ip="2001:db8:0:0::1")
+        other = await _started("b@example.org", client_ip="2001:db8:0:0::2")
         first, second = await _row(one.attempt), await _row(other.attempt)
         assert first is not None and second is not None
-        assert first.ip_key == second.ip_key == _hmac("ip", "2001:db8::1")
+        assert first.ip_key == second.ip_key == _hmac("ip", "2001:db8::/64")
 
 
 # =============================================================================

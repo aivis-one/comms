@@ -949,6 +949,13 @@ async def create_notification(
             )
 
     product_address: str | None = None
+    if type == LOGIN_LETTER_TYPE and not address_target:
+        # The letter of the sign-in is comms' own (R-1; review 2.5): a
+        # product's request of its type is refused, whatever its target.
+        raise ValidationError(
+            f"type {LOGIN_LETTER_TYPE} is written by the sign-in alone: a "
+            f"product's request of it is refused"
+        )
     if address_target:
         # The sign-in's letter: the target is comms' own (A-3).
         assert target_type == ADDRESS_TARGET

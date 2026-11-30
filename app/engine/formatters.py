@@ -94,7 +94,7 @@ from app.core.channels import (
     switched_off_reason,
 )
 from app.core.config import Settings, settings
-from app.core.constants import MAX_LLM_ANSWER_BYTES
+from app.core.constants import MAX_EMAIL_LEN, MAX_LLM_ANSWER_BYTES
 from app.core.sanitize import exception_text, sanitize_text, sanitized_traceback
 from app.engine.constants import DeliveryChannel
 from app.engine.models import Notification, NotificationDelivery
@@ -1966,6 +1966,38 @@ def has_address(
     """Whether a recipient with these address-book fields can be sent to
     through the external `channel` -- the channel's own gate."""
     return _ADDRESS_GATES[channel](telegram_id, email)
+
+
+# THE STRICT RULE OF AN ADDRESS (R-1; review 4.3): the address a code of
+# the sign-in goes to, and the address a product's letter goes to (the
+# target "address", G2) -- one address and nothing that could read as
+# another: exactly one @, a local part and a domain neither empty, no
+# space or other whitespace, no character that does not print (control,
+# format, separators), none of < > ( ) " \ : , ; [ ]. It refuses forms
+# RFC 5321 allows -- a quoted local part, a domain as an IP literal --
+# by decision: what the letter goes to and what is proved must be read
+# the same way by every reader. The address book's rule (has_address)
+# is another and stays as it is (G14).
+_STRICT_FORBIDDEN = frozenset('<>()"\\:,;[]')
+
+
+def strict_email_address_problem(value: object) -> str | None:
+    """Why `value` is not one address by the strict rule (above) -- the
+    rule, never the value -- or None when it is."""
+    if not isinstance(value, str):
+        return "must be a string"
+    if len(value) > MAX_EMAIL_LEN:
+        return f"must be at most {MAX_EMAIL_LEN} characters"
+    if any(char.isspace() or not char.isprintable() for char in value):
+        return "must have no space, line break or other unprintable character"
+    if any(char in _STRICT_FORBIDDEN for char in value):
+        return 'must have none of < > ( ) " \\ : , ; [ ]'
+    local, at, domain = value.partition("@")
+    if not at or "@" in domain:
+        return "must have exactly one @"
+    if not local or not domain:
+        return "must have a name before the @ and a domain after it"
+    return None
 
 
 def _address_defect(value: str | None) -> str:

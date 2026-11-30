@@ -90,8 +90,8 @@ from app.core.constants import (
 from app.core.exceptions import ValidationError
 from app.core.sanitize import exception_text
 from app.core.storable import UNSTORABLE, storable
-from app.engine.constants import ADDRESS_TARGET, DeliveryChannel, TargetType
-from app.engine.formatters import has_address
+from app.engine.constants import ADDRESS_TARGET, TargetType
+from app.engine.formatters import strict_email_address_problem
 from app.engine.service import stream_fingerprint
 from app.messaging.constants import MAX_SECTION_KEY_LEN, MAX_SECTION_LABEL_LEN
 
@@ -802,10 +802,12 @@ def _validate_target(
 
     THE TARGET "address" (G2) only where `address` -- a request
     (notification_request), never a cancel: a job to an address keeps
-    no address to match. Its value is one e-mail address by the rule of
-    the e-mail channel (has_address), no space at either end, at most
-    MAX_EMAIL_LEN; a refusal names the field and the rule, never the
-    value -- the address is a person's.
+    no address to match. Its value is one e-mail address by the strict
+    rule (R-1, app/engine/formatters.py strict_email_address_problem):
+    exactly one @, no whitespace, nothing unprintable, none of the
+    brackets, quote, backslash, colon, comma, semicolon, at most
+    MAX_EMAIL_LEN; a refusal names the field and
+    the rule, never the value -- the address is a person's.
 
     THE LENGTH FIRST, for every target type (R-2): a uuid form passes
     UUID() at any length (it drops every '-', 'urn:' and 'uuid:'), and
@@ -814,19 +816,11 @@ def _validate_target(
     refusal here names the field and the width, never the value.
     """
     if address and target_type == ADDRESS_TARGET:
-        if (
-            not isinstance(target_value, str)
-            or len(target_value) > MAX_EMAIL_LEN
-            or target_value != target_value.strip()
-            or not has_address(
-                DeliveryChannel.EMAIL, telegram_id=None, email=target_value,
-            )
-        ):
+        problem = strict_email_address_problem(target_value)
+        if problem is not None:
             raise ValidationError(
                 f"{event}: field 'target_value' must be one e-mail address "
-                f"when target_type is {ADDRESS_TARGET} -- an @ inside it, "
-                f"no space, no line break, no comma or semicolon, at most "
-                f"{MAX_EMAIL_LEN} characters"
+                f"when target_type is {ADDRESS_TARGET}: it {problem}"
             )
         return ADDRESS_TARGET, target_value
     if target_type not in (

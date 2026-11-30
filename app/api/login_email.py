@@ -17,10 +17,11 @@
 # START. The body, refused as a 422 `validation` naming the field when it
 # is not this -- nothing is kept of a refused start, nothing is corrected:
 #   purpose     sign_in, verify, reset or link;
-#   address     the email channel's rule of an address
-#               (app/engine/formatters.py has_address), its own edges
-#               untrimmed -- the letter goes to it as entered --, at most
-#               ADDRESS_MAX;
+#   address     one address by the strict rule (R-1,
+#               app/engine/formatters.py strict_email_address_problem):
+#               exactly one @, no whitespace, nothing unprintable, none of
+#               < > ( ) " \ : , ; [ ] -- the letter goes to it as
+#               entered --, at most ADDRESS_MAX;
 #   link_label  a link's, and only a link's: at most LINK_LABEL_MAX;
 #   link_key    likewise, at most LINK_KEY_MAX;
 #   client_ip   optional, an IP address (any spelling: the limit reads one);
@@ -66,8 +67,7 @@ from pydantic import (
 from app.api.errors import ErrorClass, error_response
 from app.api.login import STATE_PATTERN
 from app.core.config import settings
-from app.engine.constants import DeliveryChannel
-from app.engine.formatters import has_address
+from app.engine.formatters import strict_email_address_problem
 from app.engine.login_letter import start_code_with_letter
 from app.login.codes import (
     ADDRESS_MAX,
@@ -114,15 +114,12 @@ class EmailStartIn(BaseModel):
     @field_validator("address")
     @classmethod
     def _an_address_of_the_channel(cls, value: str) -> str:
-        if value != value.strip():
-            raise ValueError("must have no space at either end")
-        if not has_address(
-            DeliveryChannel.EMAIL, telegram_id=None, email=value,
-        ):
-            raise ValueError(
-                "must be one email address: an @ inside it, no space, no "
-                "line break, no comma or semicolon"
-            )
+        # The strict rule (R-1, app/engine/formatters.py
+        # strict_email_address_problem): the code goes to this address
+        # and it is what is proved -- one address, read alike by all.
+        problem = strict_email_address_problem(value)
+        if problem is not None:
+            raise ValueError(f"must be one email address: {problem}")
         return value
 
     @field_validator("link_label", "link_key")

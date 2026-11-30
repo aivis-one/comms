@@ -2406,7 +2406,8 @@ def login_letter_problems(
     """What keeps the profile from carrying the letter of a sign-in by a
     code (A-3, the contract's form 4.4, part A 1.5), asked only with
     LOGIN_EMAIL_ENABLED true: the type LOGIN_LETTER_TYPE declared, its
-    channels exactly [email], its lane interactive, and an email subject
+    channels exactly [email], no address_target (R-1: the type is comms'
+    own), its lane interactive, and an email subject
     and body in every one of `languages` -- the instance's LANGUAGES: the
     start may name any of them. Each problem names the type and what is
     missing; empty when the profile is good."""
@@ -2424,6 +2425,12 @@ def login_letter_problems(
         problems.append(
             f"type {LOGIN_LETTER_TYPE}: channels {channels} -- the letter "
             f"of a sign-in goes by email alone: channels [email]"
+        )
+    if record.value("address_target"):
+        problems.append(
+            f"type {LOGIN_LETTER_TYPE}: address_target -- the letter of the "
+            f"sign-in is comms' own; a product's request of this type is "
+            f"refused, so the type takes no target of a product's"
         )
     if record.value("lane") != Lane.INTERACTIVE:
         problems.append(

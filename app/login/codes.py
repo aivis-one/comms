@@ -35,12 +35,14 @@
 #
 # THE LIMITS (the contract's form 4.4, part A 1.3) are counted over the
 # rows of this table, in windows of created_at -- every purpose in one
-# count by the address, by the IP, and the lock; a link's distinct
-# addresses by its key. A start the limits refuse writes nothing and is
-# not counted. The LOCK of an address is silent: its start is answered
-# as any other, its row is written -- with the HMAC of a code nobody is
-# given, so that a check of it is a wrong code like any other -- and the
-# caller is told only that no letter may go (CodeStarted.code None).
+# count by the address, by the IP (an IPv6 address by its /64, _ip_key),
+# and the lock; a link's distinct addresses by its key. A start the
+# limits refuse writes nothing and is not counted. The LOCK of an
+# address is silent: its start is answered as any other, its row is
+# written -- with the HMAC of a secret nobody is given and no code of
+# six digits can be, so that every check of it is a wrong code, to its
+# death, and never a success (R-1) -- and the caller is told only that
+# no letter may go (CodeStarted.code None).
 #
 # THE LOCK ORDER (the start; nothing else here takes an advisory lock):
 #   1. pg_advisory_xact_lock of the address's key,
@@ -199,9 +201,19 @@ def _code_hash(attempt_hash: str, code: str) -> str:
 
 
 def _ip_key(client_ip: str) -> str:
-    """The IP in its one written form, keyed: `2001:DB8::1` and
-    `2001:db8:0::1` are one IP. Its form is the caller's to check."""
-    return _keyed("ip", ipaddress.ip_address(client_ip).compressed)
+    """The key of the IP limit, keyed: an IPv4 address itself; an IPv6
+    address its /64 -- one client holds a whole /64, and by its full
+    address it had 2**64 keys, so the limit never held (R-1; review
+    4.2) --; an IPv4-mapped IPv6 address as the IPv4 it maps. One
+    written form each: `2001:DB8::1` and `2001:db8:0::2` are one key.
+    Its form is the caller's to check."""
+    address = ipaddress.ip_address(client_ip)
+    if isinstance(address, ipaddress.IPv6Address):
+        if address.ipv4_mapped is not None:
+            return _keyed("ip", address.ipv4_mapped.compressed)
+        network = ipaddress.ip_network(f"{address}/64", strict=False)
+        return _keyed("ip", network.compressed)
+    return _keyed("ip", address.compressed)
 
 
 def _lock_id(key: str) -> int:
@@ -367,8 +379,15 @@ async def start_code(
         ))
         attempt = secrets.token_urlsafe(ATTEMPT_BYTES)
         attempt_hash = state_fingerprint(attempt)
-        # A locked address gets the HMAC of a code nobody is given.
-        code = _new_code()
+        # A locked address gets the HMAC of a SECRET nobody is given --
+        # never six digits: a code of six digits guessed would match it,
+        # and five starts an hour times five codes went on past the lock
+        # (R-1; review 4.1). The check needs nothing of it: no code of
+        # six digits is this secret, so a locked attempt is wrong codes
+        # to its death.
+        code = _new_code() if not locked else secrets.token_urlsafe(
+            ATTEMPT_BYTES,
+        )
         expires_at = await session.scalar(_INSERT, {
             "attempt_hash": attempt_hash,
             "purpose": purpose.value,
