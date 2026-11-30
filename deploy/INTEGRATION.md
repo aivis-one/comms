@@ -29,6 +29,14 @@ A template sheet names a channel that renders it: `telegram`, `email`
 or `in_app`. There is no sheet for `llm`: its letter is the product's
 own.
 
+**One file, at most 100 000 nodes unfolded.** A file of the profile --
+`types.yaml`, a sheet of `templates/`, a file of the set of texts or of
+the overlay -- may share a sheet between types by a YAML anchor. Unfolded
+-- every alias counted as the node it names --, a file holds at most
+100 000 nodes (a real profile holds hundreds), and an alias inside the
+node it names is refused: either would hang every reader of the
+profile. comms refuses to start, and `comms validate` names the file.
+
 **The inbox has a sheet too: `in_app`, with `title` and `body`.** The
 same file, the same languages, the same variables as the other channels
 (`action_data`, `{title}`, `{body}`). Each recipient's inbox entry is

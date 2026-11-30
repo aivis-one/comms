@@ -527,6 +527,83 @@ class ProfileSource(Protocol):
         ...
 
 
+# THE SIZE OF A FILE, ITS ALIASES UNFOLDED (R-3; review 2.2). A YAML
+# alias is no copy: PyYAML hands the same node, and the same object,
+# wherever it is named, so a file of a few hundred bytes -- ten anchors,
+# each a list of ten aliases of the one before -- loads in a moment and
+# holds 10**10 nodes to every reader that walks it: comms' own walks of
+# the profile (the domain fence, the checks of the sheets and fields)
+# went into the one node again and again, and the start, and the
+# machine's `comms validate` before a deploy, hung without a line. So
+# every file read here -- types.yaml, templates/, a set of texts, an
+# overlay (one place: FileProfileSource._read_yaml) -- is measured on
+# its graph of nodes between the parse and the building of objects, by
+# one pass that visits each node once and remembers what it unfolds to.
+# More than MAX_EXPANDED_NODES is refused naming the file; so is an
+# alias inside the node it names (`&a [*a]`), which unfolds forever.
+# An anchor that shares a sheet between types -- the lawful use, the
+# fixture's -- costs what it unfolds to and stays well below.
+#
+# The bound: a real profile holds hundreds of nodes per file (measured
+# 30.11: velo 503 in templates/en.yaml, aivis 211 in types.yaml); 300
+# types of 3 channels of 3 fields hold about 6 000. 100 000 is orders
+# above any of them and still walked in a fraction of a second.
+MAX_EXPANDED_NODES = 100_000
+
+
+def _unfolded_problem(root: yaml.Node) -> str | None:
+    """Why the graph of nodes under `root` is refused, or None: more than
+    MAX_EXPANDED_NODES nodes once every alias is unfolded, or an alias
+    inside the node it names. One pass, each node once (the memory of
+    `unfolded`), no recursion of Python (a deep file is no RecursionError
+    here). What bounds the work is the refusal at MAX_EXPANDED_NODES,
+    checked as each node is done: even unfolded node by node the pass
+    stops within that many visits; the memory makes it the number of
+    distinct nodes."""
+    unfolded: dict[int, int] = {}
+    on_path: set[int] = set()
+    stack: list[tuple[yaml.Node, bool]] = [(root, False)]
+    while stack:
+        node, children_done = stack.pop()
+        key = id(node)
+        if children_done:
+            on_path.discard(key)
+            size = 1 + sum(unfolded[id(child)] for child in _children(node))
+            if size > MAX_EXPANDED_NODES:
+                return (
+                    f"the YAML, its aliases unfolded, holds more than "
+                    f"{MAX_EXPANDED_NODES} nodes -- a profile holds hundreds; "
+                    f"share a sheet by an anchor, never nest aliases of "
+                    f"aliases"
+                )
+            unfolded[key] = size
+            continue
+        if key in unfolded:
+            continue
+        on_path.add(key)
+        stack.append((node, True))
+        for child in _children(node):
+            child_key = id(child)
+            if child_key in on_path:
+                return (
+                    "an alias names the node it is inside, which unfolds "
+                    "forever -- an anchor names a finished node"
+                )
+            if child_key not in unfolded:
+                stack.append((child, False))
+    return None
+
+
+def _children(node: yaml.Node) -> list[yaml.Node]:
+    """The nodes right under `node`: a mapping's keys and values, a
+    sequence's items, a scalar's none."""
+    if isinstance(node, yaml.MappingNode):
+        return [part for pair in node.value for part in pair]
+    if isinstance(node, yaml.SequenceNode):
+        return list(node.value)
+    return []
+
+
 class _DuplicateKeyLoader(yaml.SafeLoader):
     """safe_load that records keys declared twice in one mapping.
 
@@ -693,7 +770,19 @@ class FileProfileSource:
             with path.open(encoding="utf-8") as fh:
                 loader = _DuplicateKeyLoader(fh)
                 try:
-                    doc = loader.get_single_data()
+                    # get_single_data, in two steps: the graph of nodes
+                    # first, measured unfolded (_unfolded_problem), and
+                    # only then built into Python objects.
+                    node = loader.get_single_node()
+                    problem = (
+                        None if node is None else _unfolded_problem(node)
+                    )
+                    if problem is not None:
+                        raise ProfileError(f"{path}: {problem}")
+                    doc = (
+                        None if node is None
+                        else loader.construct_document(node)
+                    )
                 finally:
                     loader.dispose()
         except yaml.YAMLError as exc:
