@@ -171,9 +171,11 @@ def _line(
     *, created: float, level: str, release: str, event: str, msg: str,
     ctx: Mapping[str, Any] | None,
 ) -> str:
-    """THE line of protocol 9.4, for both paths. Never raises on a value
+    """THE line of protocol 9.4, for both paths. Never raises on a VALUE
     of ctx: what JSON cannot take is its sanitized repr, a float that is
-    not finite its text."""
+    not finite its text. A KEY JSON cannot take -- in ctx or in a mapping
+    inside it: anything but a string, a number, a boolean or None -- is a
+    TypeError of json.dumps; comms' events key their fields by name."""
     line: dict[str, Any] = {
         "ts": _ts(created),
         "level": level,

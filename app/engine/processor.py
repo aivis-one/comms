@@ -107,9 +107,12 @@
 # attempt erases the SENT mark but not the record that the channel
 # accepted the letter. The next attempt closes such a delivery SENT
 # without calling the channel; expiry, cancellation, forgetting and the
-# ceiling close it SENT too. What remains is the window between the
-# channel's answer and that record's commit -- the KNOWN CEILING on
-# journal.record_channel_answer.
+# ceiling close it SENT too -- a delivery that exists. A letter the
+# channel accepted in an attempt whose resolve went with its rollback
+# has no delivery to close: the ceiling closes the job without it (the
+# KNOWN CEILING on _close_at_ceiling). What remains besides is the window
+# between the channel's answer and that record's commit -- the KNOWN
+# CEILING on journal.record_channel_answer.
 # =============================================================================
 
 import asyncio

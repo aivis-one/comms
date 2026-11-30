@@ -1937,7 +1937,10 @@ def _keep_in_app_text(
     letter: InAppLetter,
 ) -> None:
     """Keep an in_app delivery's inbox text (E) in the transaction that
-    makes it SENT: the inbox shows the two together or neither."""
+    makes it SENT: the delivery is SENT with its text or not at all. The
+    text holds the fields the sheet rendered -- one of the two may be
+    NULL, the inbox then taking the job's own (R-2); at least one is
+    there (ck_in_app_texts_some)."""
     session.add(InAppText(
         delivery_id=delivery.id, title=letter.title, body=letter.body,
     ))

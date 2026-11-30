@@ -31,7 +31,10 @@
 #     SUPPRESSED), and schedule.recipient_deferred_until to defer a send
 #     that falls outside the allowed periods.
 #
-# A FORGOTTEN RECIPIENT HAS NO PREFERENCES (API-2). Every write here --
+# A FORGOTTEN RECIPIENT TAKES NO PREFERENCES (API-2). A read of one
+# (get_preferences) answers the defaults -- forgetting deleted its mutes
+# and switch-offs and cleared its schedule, so there is nothing else to
+# show. Every write here --
 # a mute, an unmute, a schedule set or cleared -- TAKES the recipient's
 # row first and refuses a tombstone (deleted_at set) with
 # RecipientDeletedError: 409 `recipient_deleted`, the answer every other

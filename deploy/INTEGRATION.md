@@ -18,6 +18,45 @@ product repo and is not part of this file.
 
 ---
 
+## What changed in 4.4
+
+What 4.4 brings, part by part (the contract's form 4.4, parts A to H),
+and what you do to take each. Raise your lock to `>=4.4,<5`; a part you
+do not take changes nothing for you -- 4.4 with your 4.3 passport and
+profile is 4.3.
+
+- **A. The sign-in by a code sent by e-mail** -- add `login_email` to
+  your options (it needs `email`) and declare the type
+  `login.email_code` with its templates; then `start` and `complete`.
+  Section 16a.
+- **B. The first channel with an address** -- a type may declare
+  `delivery: first_with_address`: the bell, plus the first outside
+  channel of its list where the person has an address. Section 3,
+  `delivery`.
+- **C. A missing address is no failure of a channel** -- `no_address`
+  stays the delivery's outcome but no longer counts against the
+  channel's health. Nothing to do.
+- **D. The templates of a package of texts** -- mount the `comms/`
+  directory of your package of texts with your `texts` slot (`{
+  dependency: comms, from: comms }`) and take `templates/` out of the
+  profile; every language of the instance then needs every type and
+  channel of the set. Section 3, `TEMPLATES_TEXTS_DIR`.
+- **E. The inbox's own sheet** -- give a type an `in_app` sheet
+  (`title`, `body`): each person's bell in their own language. With
+  every channel of a type covered by its sheets, a request may leave out
+  `title` and `body`. Section 3.
+- **F. The stream keeps no event comms is done with** -- comms deletes
+  what it processed from `comms:events`; do not trim the stream
+  yourself. Nothing else to do. Section 7, "How long comms keeps
+  things".
+- **G. A person switches an outside channel off; a letter to an
+  address** -- `channels` in the preferences (section 6); a type with
+  `address_target: true` takes the target `address`, an e-mail address
+  outside the address book (section 3, `address_target`).
+- **H. The link "Open" in a letter** -- add `email_open` to your
+  options (it needs `email`) and give `EMAIL_OPEN_URL`; the templates of
+  the email channel get `{open_link}` and `{button_text}`. Section 3a.
+
 ## 3. The product profile
 
 comms carries no product vocabulary: the notification types and their
@@ -55,7 +94,12 @@ the channels has no template for is required, as before; a request
 without it is rejected at intake, naming the field. A request with its
 own `email` block (section 7) needs both: that letter renders no
 template, so the email closes neither. A field left out is kept empty
-in the job.
+in the job -- and it is what a channel shows when its template cannot
+render the field: a value of another kind than the template formats
+(`{amount:,.2f}` given text) makes the field fall back to the job's
+own, which you left empty. A request that leaves `title` or `body` out
+relies on the templates for them: send values of the kinds your
+templates format.
 
 **A variable the job does not carry is printed as its placeholder.** A
 template field that names a variable absent from the job, a path into
@@ -534,7 +578,9 @@ or `action__param` with one parameter; at most 64 characters of
 A job with nothing to link, or a sheet without the field, gives `""`;
 comms writes no label and no HTML of its own -- how the link shows is
 your template's. A value the rule refuses fails the email:
-`failed`, `message_rejected`, the same words as the telegram link's.
+`failed`, `message_rejected`, the same words as the telegram link's --
+"startapp", "the Telegram limit" -- in the email's journal too: one
+check for both channels, its words the telegram link's.
 Off, both variables are `""` and the value is neither built nor
 checked. Your own email (below) takes neither.
 
@@ -635,7 +681,9 @@ body, with a class a program can branch on:
 | 503 | `unavailable` | a transient failure of comms' database -- a deadlock, a lost or refused connection, a restart, an overload; with `Retry-After: 1`. The outcome is unknown: repeat the same request |
 | 503 | `provider_unavailable` | Telegram did not answer, answered other than 200, or not a JSON object -- on the code exchange or on its keys. Begin again later |
 
-The message is for a human; the class is the contract.
+The message is for a human; the class is the contract. `fields` comes
+with `validation` alone; `attempts_left` -- the wrong codes the attempt
+still takes -- with `code_wrong` alone (section 16a).
 
 **The request id.** Pass the `X-Request-ID` of your own request into
 every call of comms, `/health` and `/ready` included (protocol 9.6).
@@ -1001,6 +1049,12 @@ period.
 Everything a product sends into the comms stream. This section is the
 contract; the schema comments in `app/transport/events.py` follow it.
 
+The stream `comms:events` is comms' to empty: your outbox writes into
+it and never trims it. comms deletes each event once it is done with it
+("How long comms keeps things"); a trim of yours -- `XTRIM`, a `MAXLEN`
+on your `XADD` -- could take an event comms has not read yet, and that
+event is lost.
+
 ### The frame
 
 One stream entry is `{event, data}` and, optionally, `request_id`:
@@ -1364,7 +1418,7 @@ without changing any field that was there.
 | `type` | the request type |
 | `category` | the category it was gated by, or `null` |
 | `target_type` | `user`, `group`, `all`, `address`; `null` for an llm job (it has no audience) |
-| `target_value` | the address as sent; empty for `address` (the job keeps no address, section 3); `null` for an llm job |
+| `target_value` | the address as sent; for `address`, never an address: empty for your letter to an address (the job keeps none, section 3), a keyed fingerprint of the address for the letter of a sign-in by code (section 16a) -- both comms' own values, nothing to compare; `null` for an llm job |
 | `correlation` | as sent, untouched, or `null` |
 | `status` | `pending`, `processing`; or the outcome: `sent`, `partial_sent`, `failed`, `no_recipients`, `suppressed`, `expired`, `cancelled` |
 | `created_at` | when it was accepted |
@@ -1442,7 +1496,7 @@ One row per transition, in order.
 | field | value |
 |---|---|
 | `at` | when |
-| `subject` | `job`, `delivery`, `channel` (what the channel answered), `gate` (a recipient a mute dropped before a delivery existed) |
+| `subject` | `job`, `delivery`, `channel` (what the channel answered -- or comms' own check before calling it: a recipient with no address there is a channel row without a call), `gate` (a recipient a mute dropped before a delivery existed) |
 | `step` | `intake`, `lock`, `resolve`, `deliver`, `rollup`, `commit`, `expire`, `cancel`, `withdraw`, `ceiling` |
 | `outcome` | the status after it; for `channel`: `accepted`, `refused`, `rate_limited`, `transient`, `timeout`, `error`; for `gate`: `suppressed` |
 | `recipient_id` | for `delivery`, `channel`, `gate`; else `null` |
@@ -2497,6 +2551,185 @@ to comms' own by comms' tests -- their keys, their types, their fixed
 values exactly, the rest by form: an answer of comms that changes
 without its sample here is a red CI of comms.
 
+## 16a. Signing a person in by a code sent by e-mail
+
+With the option `login_email` comms proves for the product that a
+person holds a mailbox: it sends a code of six digits to the address,
+checks the code the person types back, and answers with the address.
+Whom to let in, which account the address opens, what a link binds --
+that is the product's decision: comms proves the mailbox, never whether
+the person may enter. Two routes, behind the service token like every
+`/api/v1` route; with the option off neither exists -- `404`
+`not_found`, as any unknown route.
+
+**The option.** `login_email` in your passport's options, needing the
+option `email` (an instance with `login_email` and without `email`
+does not start, naming both). The machine mints its one secret,
+`LOGIN_CODE_PEPPER`, under `when: login_email`; you give nothing. The
+code goes by a letter of the type `login.email_code`, which YOUR
+profile declares and whose texts are yours: channels exactly `[email]`,
+the lane `interactive`, an email `subject` and `body` in every language
+of the instance, and no `address_target` -- the start refuses a profile
+without them, naming the type and what is missing. Its variables are
+`code`, `expires_minutes`, `purpose` and `link_label` (empty but for a
+link: one template serves every purpose). The type is the sign-in's
+own: a request of yours of the type `login.email_code` is refused.
+
+### The steps of a sign-in
+
+| # | who | what |
+|---|---|---|
+| 1 | browser -> product | the person gives an address |
+| 2 | product -> comms | `POST /api/v1/login/email/start` with the address, the purpose and the browser's IP |
+| 3 | comms | records the attempt for 10 minutes and sends the code to the address -- unless a limit or the lock says otherwise |
+| 4 | comms -> product | `attempt` and `expires_at`, the same answer for every address |
+| 5 | product | binds the `attempt` to the browser's session (a cookie of its own, `HttpOnly`, `Secure`, for the life of the attempt) and asks the person for the code |
+| 6 | product -> comms | `POST /api/v1/login/email/complete` with the session's `attempt` and the code |
+| 7 | comms -> product | the proven address, or a refusal |
+| 8 | product | checks the `purpose` of the answer, then decides by `subject` |
+
+### `start`
+
+    POST /api/v1/login/email/start
+
+| field | | what |
+|---|---|---|
+| `purpose` | required | `sign_in`, `verify`, `reset` or `link` -- one mechanism; your template tells them apart |
+| `address` | required | one address by the strict rule: exactly one `@` with a name before it and a domain after it, no whitespace, nothing unprintable, none of `<` `>` `(` `)` `"` `\` `:` `,` `;` `[` `]`, at most 320 characters -- the forms RFC 5321 allows besides (a quoted name, a domain as an IP literal) are refused by decision. The letter goes to it as you sent it; the `subject` is it in lower case |
+| `link_label` | a link's | for `link`, required, 1..200: what the link binds, for the letter -- the mailbox's holder can refuse it; refused for another purpose |
+| `link_key` | a link's | for `link`, required, 1..128: your opaque, stable key of what is bound; the limit of a link counts by it; refused for another purpose |
+| `client_ip` | optional | the browser's IP, as you see it -- comms sees no browser. Without it there is no limit by IP |
+| `language` | optional | the letter's language, one of the instance's `LANGUAGES`; without it, the default |
+
+Any other field is refused. Every refusal of the body is `422`
+`validation` naming the field, never its value.
+
+**`POST /api/v1/login/email/start` -- 202**
+
+```json
+{"attempt": "Yp3Gd4sQk0mWZx1vR7nTb9cLh2fJe5aU8iPo6yKw-Zs", "expires_at": "2026-12-05T10:13:12.000123+00:00"}
+```
+
+The answer is THE SAME for every address -- one that exists for you or
+not, one comms has locked (below): a locked address gets no letter, and
+nothing in the answer says so.
+
+**`POST /api/v1/login/email/start` -- 429 `rate_limited`**
+
+```json
+{"error": {"class": "rate_limited", "message": "too many sign-ins started; begin again after Retry-After"}}
+```
+
+With `Retry-After`: the whole seconds until a start of the same would
+be taken. Nothing was started.
+
+### `complete`
+
+    POST /api/v1/login/email/complete
+
+| field | | what |
+|---|---|---|
+| `attempt` | required | as `start` gave it: 43 characters of `[A-Za-z0-9_-]` |
+| `code` | required | six digits; another form is `422` `validation` and is not counted as a wrong code |
+
+**`POST /api/v1/login/email/complete` -- 200**
+
+```json
+{"provider": "email", "subject": "anna@example.com", "verified_at": "2026-12-05T10:05:01.000456+00:00", "email": {"address": "Anna@Example.com"}, "purpose": "link", "link_label": "Telegram @anna"}
+```
+
+`subject` is the address in lower case -- compare it as a string;
+`email.address` is the address as you sent it; `link_label` comes for a
+link alone.
+
+**`POST /api/v1/login/email/complete` -- 422 `code_wrong`**
+
+```json
+{"error": {"class": "code_wrong", "message": "the code is wrong; try again", "attempts_left": 3}}
+```
+
+**`POST /api/v1/login/email/complete` -- 410 `code_exhausted`**
+
+```json
+{"error": {"class": "code_exhausted", "message": "too many wrong codes: the sign-in is closed; begin it again"}}
+```
+
+**`POST /api/v1/login/email/complete` -- 404 `login_unknown`**
+
+```json
+{"error": {"class": "login_unknown", "message": "the sign-in is not known; begin it again"}}
+```
+
+**`POST /api/v1/login/email/complete` -- 410 `login_expired`**
+
+```json
+{"error": {"class": "login_expired", "message": "the sign-in has expired; begin it again"}}
+```
+
+**`POST /api/v1/login/email/complete` -- 409 `login_replayed`**
+
+```json
+{"error": {"class": "login_replayed", "message": "the sign-in was completed already; begin it again"}}
+```
+
+### The refusals
+
+| class | status | when |
+|---|---|---|
+| `validation` | 422 | a body of another form: the field named, never its value |
+| `rate_limited` | 429 | a start over a limit -- of the address, of the `client_ip`, of the `link_key`; `Retry-After` |
+| `login_unknown` | 404 | no such attempt, or one older than a day |
+| `login_expired` | 410 | ten minutes have passed since its `start` |
+| `login_replayed` | 409 | the attempt was taken already |
+| `code_wrong` | 422 | a wrong code; the attempt lives; `attempts_left` |
+| `code_exhausted` | 410 | the fifth wrong code; the attempt is closed |
+
+### The numbers
+
+| what | value | comms' name |
+|---|---|---|
+| digits of a code | 6 | `CODE_DIGITS` |
+| the life of an attempt | 10 minutes | `CODE_LIFETIME` |
+| wrong codes before the attempt closes | 5 | `MAX_WRONG_CODES` |
+| starts of one address, every purpose together | 5 | `ADDRESS_STARTS` |
+| ... in a window of | 1 hour | `ADDRESS_WINDOW` |
+| starts from one IP (an IPv6 address counts by its `/64`, an IPv4-mapped one as its IPv4) | 20 | `IP_STARTS` |
+| ... in a window of | 1 hour | `IP_WINDOW` |
+| distinct addresses of one `link_key` | 5 | `LINK_ADDRESSES` |
+| ... in a window of | 24 hours | `LINK_WINDOW` |
+| closed attempts that lock an address | 3 | `LOCK_DEATHS` |
+| ... within | 1 hour | `LOCK_SPAN` |
+| the lock lasts, from the last of them | 1 hour | `LOCK_TIME` |
+| an attempt is kept | 24 hours | `CODE_KEEP` |
+
+**The lock is silent.** An address whose attempts closed by wrong codes
+three times within an hour is locked for an hour from the third: its
+start is answered as any other, no letter goes, and no code of six
+digits opens its attempt -- each is a wrong one, to the attempt's close.
+The limits are not silent: `429` with `Retry-After`.
+
+### What the product must do
+
+- **Bind the `attempt` to the browser's session** -- a cookie of yours,
+  `HttpOnly` and `Secure`, for the life of the attempt -- and send
+  `complete` only with the session's own `attempt`. Without it, a code
+  typed into one browser completes another's sign-in.
+- **Check the `purpose` of the answer** of `complete` against the step
+  you are in: an attempt started as `verify` must not open a `reset`.
+- **Send the browser's IP as `client_ip`** on every `start`. Without it
+  there is no limit by IP: one client may start for every address it
+  wants, five an hour each.
+
+### What comms keeps
+
+An attempt: **24 hours** from its `start`, the worker removing it within
+an hour after. The code -- never; only its HMAC under the instance's
+pepper. The address, as you sent it, until the attempt is taken or
+closed -- or, left open, until it is removed; the limits keep a keyed
+fingerprint of it and of `link_key` and the IP, nothing in the clear.
+The letter keeps the address and the code (masked) until it is sent,
+fails or expires, then forgets them. Nothing of it reaches a log.
+
 ## How long comms keeps things
 
 The questions every product asks once, answered here so the answer is
@@ -2557,6 +2790,14 @@ answer is kept by its type.
   the name, the username, the photo -- passes through comms into the
   answer of `complete` and is kept nowhere. Telegram's keys are fetched
   for every sign-in and not kept either.
+
+- **A sign-in attempt by a code** (section 16a): **24 hours** from its
+  `start`, taken, closed or left open; the worker removes it within an
+  hour after. The address as you sent it until the attempt is taken or
+  closed -- left open, until it is removed --; the code never, only its
+  HMAC; the address, the `link_key` and the IP for the limits as keyed
+  fingerprints only. The letter of the code keeps the address and the
+  code, masked, until it is sent, fails or expires.
 
 A product that needs history kept longer than comms keeps it should
 retain its own copy: comms is the delivery service, not the archive.

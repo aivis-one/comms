@@ -21,10 +21,11 @@
 # lower case, of a link's key, of the browser's IP. The code is six
 # digits: a plain hash of it is reversed by trying a million; the
 # others are compared for equality only, which an HMAC keeps. In the
-# clear only what the letter and the answer need, and only while the
-# attempt is open: the address as it was entered (the letter goes
-# there) and a link's label; both, with the code's HMAC, are erased in
-# the statement that takes the attempt or kills it.
+# clear only what the letter and the answer need: the address as it was
+# entered (the letter goes there) and a link's label; both, with the
+# code's HMAC, are erased in the statement that takes the attempt or
+# kills it -- and an attempt left open keeps them until the purge
+# removes its row, CODE_KEEP from its start.
 #
 # WHAT IS NEVER WRITTEN to a log, an answer of an error or a repr: the
 # attempt, the code, the pepper, the IP, the address. This module logs

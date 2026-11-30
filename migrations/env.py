@@ -19,7 +19,9 @@
 #     schema, and running upgrade again goes through.
 #   downgrade(): NO autocommit_block -- one transaction with the stamp. A
 #     partial commit there leaves the stamp AHEAD of the schema, and nothing
-#     gets out of that; a rare manual downgrade may take its full pass.
+#     gets out of that. downgrade() is no way back on a box: a release of
+#     comms is rolled back by restoring the dump taken before it (decision
+#     of the owner, 30.11); downgrade() serves the tests of the chain.
 # =============================================================================
 
 import asyncio
