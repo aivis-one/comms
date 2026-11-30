@@ -45,6 +45,7 @@
 # message, fixed in one pass.
 # =============================================================================
 
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from urllib.parse import urlsplit
@@ -72,21 +73,40 @@ class ModuleSpec:
     channel_key_checks: tuple[tuple[str, Callable[[str], str | None]], ...] = ()
 
 
+# The characters an address of the link may carry (R-4): the visible
+# ASCII -- no control character, no space, nothing outside ASCII (a host
+# beyond it is written in punycode).
+_VISIBLE_ASCII = re.compile(r"[\x21-\x7e]+")
+# Of them, the ones a link breaks on: inside an attribute of a letter's
+# HTML (the quote, the angle brackets) or read as a path by one client and
+# as a host's end by another (the backslash).
+_BREAKS_A_LINK = frozenset('\\"<>')
+
+
 def email_open_url_problem(value: str) -> str | None:
     """The rule of EMAIL_OPEN_URL (H): the address of the product's app a
     letter's link opens under -- the scheme https, a host, no query, no
     fragment, no user or password (they would go out in every letter); a
-    path is lawful. The problem names the rule, never the value. A value
-    of whitespace alone is the keys' rule to name."""
+    path is lawful. Since R-4 also: visible ASCII alone, none of
+    \\ " < >, a port -- if any -- readable and of 1-65535. The problem
+    names the rule, never the value. A value of whitespace alone is the
+    keys' rule to name."""
     if not value.strip():
         return None
     if any(character.isspace() for character in value):
         return "must have no space or line break"
+    if not _VISIBLE_ASCII.fullmatch(value):
+        return "must be of visible ASCII characters alone"
+    if any(character in _BREAKS_A_LINK for character in value):
+        return 'must carry none of \\ " < >'
     try:
         parts = urlsplit(value)
         host = parts.hostname
+        port = parts.port
     except ValueError:
         return "is not an address"
+    if port == 0:
+        return "must name a port of 1-65535"
     if parts.scheme != "https":
         return "must use the scheme https"
     if not host:

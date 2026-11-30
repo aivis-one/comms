@@ -521,9 +521,11 @@ instance, no channel, off until the passport switches it on; it needs
 the option `email` -- an instance with `email_open` and without `email`
 does not start, the refusal naming both. With it on, the machine asks
 for one parameter more, `EMAIL_OPEN_URL`: the address of your app --
-the scheme `https`, a host, a path if you want one, no query, no
-fragment, no user or password; another refuses the start, naming the
-key. Then every email composed from the profile has two variables more:
+the scheme `https`, a host, a port of 1-65535 and a path if you want
+them, no query, no fragment, no user or password; visible ASCII
+characters alone (a host beyond ASCII in punycode), none of the
+backslash, the double quote or the angle brackets; another refuses the
+start, naming the key and never the value. Then every email composed from the profile has two variables more:
 `{open_link}` -- `<EMAIL_OPEN_URL>/open/<value>`, the value built from
 the job's `action_data` by the very rule of the telegram link (`action`,
 or `action__param` with one parameter; at most 64 characters of

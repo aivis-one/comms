@@ -136,14 +136,16 @@ class TestEveryOutcome:
     ) -> None:
         broken = [True]
         real = consumer_module.handle_event
+        person = uuid4()
 
         async def handle(*args: Any, **kwargs: Any) -> Any:
-            if broken[0]:
+            # The defect is the held entry's alone: another person's entry
+            # after it goes through (R-4, the pass proven below).
+            if broken[0] and getattr(args[1], "recipient_id", None) == person:
                 raise RuntimeError("a defect of comms")
             return await real(*args, **kwargs)
 
         monkeypatch.setattr(consumer_module, "handle_event", handle)
-        person = uuid4()
         held = await _xadd(redis, stream, "user_upserted", _user_upserted_data(person))
         task = asyncio.ensure_future(StreamConsumer(redis).run())
         try:
@@ -157,7 +159,21 @@ class TestEveryOutcome:
                 return len(rows) == 1
 
             await _until(is_held, task)
-            await asyncio.sleep(0.25)  # passes go by: it stays
+            # A pass goes by, proven, not slept for (R-4): an entry after
+            # the held one is handled and leaves the stream -- the held
+            # one stays. Until R-4 a sleep of 0.25 s stood here, right
+            # while a pass came within it; a pass that never came passed
+            # it as well.
+            other = uuid4()
+            later = await _xadd(
+                redis, stream, "user_upserted", _user_upserted_data(other),
+            )
+
+            async def later_gone() -> bool:
+                return later not in await _ids(redis, stream)
+
+            await _until(later_gone, task)
+            assert await _recipient(other)
             assert await _ids(redis, stream) == [held]
             broken[0] = False
             await _until(_empty_and_settled(redis, stream), task)

@@ -313,8 +313,13 @@ _REDIS_REFUSALS_BEFORE_EXIT = 8
 # again every interval, an ordering retry of it (BL-4) included (the
 # KNOWN CEILING in the header).
 _PENDING_REDRAIN_SECONDS = 60.0
-# The sweep at the start (F): ids it reads and deletes per call of redis.
-_SWEEP_BATCH = 1000
+# The sweep at the start (F): entries it reads and deletes per call of
+# redis -- of XRANGE, which hands every entry with its fields (no form of
+# redis 7 lists the ids of a stream alone), and of XPENDING. Small: the
+# memory of a sweep is one batch of entries, whatever the stream holds
+# (R-4: at 1000, entries of a megabyte made gigabytes); the cost is the
+# number of calls, once per start.
+_SWEEP_BATCH = 32
 
 
 class StreamConsumer:
