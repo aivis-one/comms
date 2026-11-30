@@ -1663,13 +1663,10 @@ async def deliver_notification(
                 delivery.channel == DeliveryChannel.IN_APP
                 and delivery.recipient_id is not None
             ):
-                # Its inbox text went with the attempt that tore (E):
-                # rendered again -- no channel call, the same inputs.
-                inbox_text = render_in_app(
-                    notification, recipients_by_id[delivery.recipient_id],
+                _keep_rendered_in_app(
+                    session, notification, delivery,
+                    recipients_by_id[delivery.recipient_id],
                 )
-                if inbox_text is not None:
-                    _keep_in_app_text(session, delivery, inbox_text)
             journal.record_delivery(
                 session, notification, delivery, JournalStep.DELIVER,
             )
@@ -1944,6 +1941,24 @@ def _keep_in_app_text(
     session.add(InAppText(
         delivery_id=delivery.id, title=letter.title, body=letter.body,
     ))
+
+
+def _keep_rendered_in_app(
+    session: AsyncSession,
+    notification: Notification,
+    delivery: NotificationDelivery,
+    recipient: Recipient,
+) -> None:
+    """The inbox text of an in_app delivery closed SENT from the journal
+    (TX-3): the attempt that rendered it tore, and its row went with the
+    rollback -- rendered again for the recipient (render_in_app: no
+    channel call, the same inputs) and kept in the transaction of the
+    SENT. Nothing when the type has no in_app sheet or none of its
+    fields rendered. One copy for the next attempt (deliver_notification)
+    and for every closing path (close_waiting_deliveries, R-2)."""
+    inbox_text = render_in_app(notification, recipient)
+    if inbox_text is not None:
+        _keep_in_app_text(session, delivery, inbox_text)
 
 
 def _close_accepted(delivery: NotificationDelivery, accepted_at: datetime) -> None:
@@ -2796,7 +2811,8 @@ async def close_waiting_deliveries(
     SENT instead: the letter went out, and no closing outcome may say
     otherwise. The rest are closed in ONE UPDATE; its RETURNING is the
     loop the journal rows are written from (a mass transition has no
-    loop over objects of its own).
+    loop over objects of its own). An accepted in_app delivery gets its
+    inbox text here, as it would in the next attempt (R-2).
 
     The caller holds the job's row lock and folds the job afterwards.
     Returns the number of deliveries closed.
@@ -2810,16 +2826,46 @@ async def close_waiting_deliveries(
     closed = 0
     accepted = await journal.accepted_answers(session, [notification_id])
     if accepted:
-        sent = (
-            await session.execute(select(NotificationDelivery).where(*waiting))
-        ).scalars().all()
+        sent = [
+            delivery for delivery in (
+                await session.execute(
+                    select(NotificationDelivery).where(*waiting),
+                )
+            ).scalars().all()
+            if (notification_id, delivery.recipient_id, delivery.channel)
+            in accepted
+        ]
+        # The recipients of the accepted in_app deliveries, ONE read for
+        # the job: their inbox text is rendered at the close (R-2), as
+        # the next attempt would. A tombstone (forgetting) has no locale:
+        # the default language.
+        inbox_ids = {
+            delivery.recipient_id for delivery in sent
+            if delivery.channel == DeliveryChannel.IN_APP
+            and delivery.recipient_id is not None
+        }
+        inbox_recipients: dict[UUID, Recipient] = {}
+        if inbox_ids:
+            inbox_recipients = {
+                recipient.id: recipient for recipient in (
+                    await session.execute(
+                        select(Recipient).where(Recipient.id.in_(inbox_ids)),
+                    )
+                ).scalars().all()
+            }
         for delivery in sent:
-            accepted_at = accepted.get(
-                (notification_id, delivery.recipient_id, delivery.channel),
+            _close_accepted(
+                delivery,
+                accepted[(notification_id, delivery.recipient_id, delivery.channel)],
             )
-            if accepted_at is None:
-                continue
-            _close_accepted(delivery, accepted_at)
+            if (
+                delivery.channel == DeliveryChannel.IN_APP
+                and delivery.recipient_id in inbox_recipients
+            ):
+                _keep_rendered_in_app(
+                    session, notification, delivery,
+                    inbox_recipients[delivery.recipient_id],
+                )
             journal.record_delivery(session, notification, delivery, step)
             closed += 1
         await session.flush()

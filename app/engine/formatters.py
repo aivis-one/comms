@@ -286,12 +286,14 @@ def render_in_app(
     of every channel); the variables of every channel (build_variables,
     action_data). Only the fields the sheet has are rendered
     (has_template): None when it has neither -- the inbox then shows the
-    job's own text, as before E, and nothing is logged. Plain text: the
-    inbox carries no markup of comms'.
+    job's own text, as before E, and nothing is logged -- and None when
+    none of them rendered (R-2). Plain text: the inbox carries no markup
+    of comms'.
 
-    One copy for the send (InAppFormatter) and for the delivery closed
-    from the journal (TX-3), which renders again: no channel call, the
-    same inputs."""
+    One copy for the send (InAppFormatter) and for a delivery closed
+    from the journal (TX-3) -- by the next attempt or by a closing path
+    (app/engine/service.py _keep_rendered_in_app) --, which renders
+    again: no channel call, the same inputs."""
     locale = (
         recipient.locale
         if recipient.locale is not None
@@ -319,6 +321,13 @@ def render_in_app(
     }
     rendered_title = rendered.get("title")
     rendered_body = rendered.get("body")
+    if rendered_title is None and rendered_body is None:
+        # Every field the sheet has failed to render (a value the spec
+        # does not take, R-2 -- template_render_error says which): no
+        # inbox text, the inbox shows the job's, as for a type without a
+        # sheet. A row of neither field is none (ck_in_app_texts_some);
+        # one failed field is NULL in it and taken from the job.
+        return None
     unresolved: list[str] = []
     for field_ in (rendered_title, rendered_body):
         for path in () if field_ is None else field_.unresolved:
