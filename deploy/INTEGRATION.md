@@ -38,9 +38,9 @@ profile is 4.3.
   channel's health. Nothing to do.
 - **D. The templates of a package of texts** -- mount the `comms/`
   directory of your package of texts with your `texts` slot (`{
-  dependency: comms, from: comms }`) and take `templates/` out of the
-  profile; every language of the instance then needs every type and
-  channel of the set. Section 3, `TEMPLATES_TEXTS_DIR`.
+  dependency: comms, from: comms, env: TEMPLATES_TEXTS_DIR }`) and take
+  `templates/` out of the profile; every language of the instance then
+  needs every type and channel of the set. Section 3, `TEMPLATES_TEXTS_DIR`.
 - **E. The inbox's own sheet** -- give a type an `in_app` sheet
   (`title`, `body`): each person's bell in their own language. With
   every channel of a type covered by its sheets, a request may leave out
@@ -240,10 +240,14 @@ The templates may come apart from the profile: a **set of texts** --
 `{locale}.yaml` files directly in one directory, each of the shape of
 `templates/{locale}.yaml`. On a box it is the `comms/` directory of your
 package of texts: your `primer.yaml` gives it with the second `mount`
-of the `texts` slot, `{ dependency: comms, from: comms }`; the machine
-copies it read-only and names its path under `TEMPLATES_TEXTS_DIR` in
-every process of comms. No package, no variable: the templates are the
-profile's `templates/`, as before.
+of the `texts` slot, `{ dependency: comms, from: comms, env:
+TEMPLATES_TEXTS_DIR }`; the machine copies it read-only and names its
+path under `TEMPLATES_TEXTS_DIR` in every process of comms. The `env`
+of the mount is the variable comms takes the set under -- comms'
+`accepts.texts.env`, `TEMPLATES_TEXTS_DIR`: the machine refuses a mount
+of a dependency without `env`, and one whose `env` is not the variable
+the dependency accepts the kind under. No package, no variable: the
+templates are the profile's `templates/`, as before.
 
 **The set replaces, never merges.** With `TEMPLATES_TEXTS_DIR` set the
 templates are the set's alone, and a profile that has `templates/` too

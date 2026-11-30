@@ -120,7 +120,9 @@ env:
 #
 # The set of texts (D, the contract's form 4.4, part D): the comms/
 # directory of the product's package of texts, given by the product's
-# `mount` of its `texts` slot (`{ dependency: comms, from: comms }`).
+# `mount` of its `texts` slot (`{ dependency: comms, from: comms, env:
+# TEMPLATES_TEXTS_DIR }` -- the env below: the machine refuses a mount of a
+# dependency without it, or with another).
 # comms takes its templates from it IN PLACE of the profile's
 # templates/ (TEMPLATES_TEXTS_DIR); `validate` checks the set by itself
 # -- no profile is in that container (app/profile/loader.py
