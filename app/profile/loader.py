@@ -258,6 +258,16 @@ from app.core.constants import (
 from app.core.exceptions import ProfileError
 from app.core.lanes import Lane
 from app.core.sanitize import exception_text
+from app.profile.email_html import (
+    FRAME_FILE,
+    FRAME_KEY,
+    FRAME_NAME,
+    HTML_FIELD,
+    email_html_problem,
+    frame_problems,
+    frame_string_problem,
+    frame_strings_named,
+)
 from app.profile.registry import (
     Decided,
     Delivery,
@@ -514,6 +524,9 @@ class RawProfile:
     types: Any
     templates_by_locale: dict[str, Any] = field(default_factory=dict)
     problems: tuple["Violation", ...] = ()
+    # The frame of a letter (M-1): email_frame.html beside the sheets, its
+    # text as read; None when there is none.
+    email_frame: str | None = None
     # Where the templates came from, as a finding names it: the
     # profile's templates/, or the set of TEMPLATES_TEXTS_DIR (D).
     templates_label: str = _TEMPLATES_SUBDIR
@@ -698,6 +711,7 @@ class FileProfileSource:
         templates_by_locale = self._read_templates(
             templates_dir, label, violations,
         )
+        email_frame = self._read_frame(templates_dir, label, violations)
         # A directory beside types.yaml and templates/ is no part of the
         # profile -- `template/` may be templates/ mistyped. Said, not
         # refused: in v3 a refused profile is a comms that does not start,
@@ -719,6 +733,7 @@ class FileProfileSource:
             templates_by_locale=templates_by_locale,
             problems=tuple(violations),
             templates_label=label,
+            email_frame=email_frame,
         )
 
     @classmethod
@@ -742,6 +757,8 @@ class FileProfileSource:
             if path.name.startswith("."):
                 continue
             where = f"{label}/{path.name}"
+            if path.name == FRAME_FILE and path.is_file():
+                continue  # the frame of a letter (M-1, _read_frame)
             if not (path.is_file() and path.suffix == ".yaml"):
                 violations.append(Violation(
                     where, "", "",
@@ -760,6 +777,26 @@ class FileProfileSource:
                 (problem,) = refused.findings
                 violations.append(Violation(where, "", "", problem))
         return templates_by_locale
+
+    @staticmethod
+    def _read_frame(
+        directory: Path, label: str, violations: list[Violation],
+    ) -> str | None:
+        """The frame of a letter (M-1): email_frame.html beside the sheets
+        of `directory` -- the only file there that is no <locale>.yaml --,
+        its text, or None when there is none. Its checks are
+        _parse_templates'."""
+        path = directory / FRAME_FILE
+        if not path.is_file():
+            return None
+        try:
+            return path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            violations.append(Violation(
+                f"{label}/{FRAME_FILE}", "", "",
+                f"cannot be read as UTF-8 text ({type(exc).__name__})",
+            ))
+            return None
 
     @staticmethod
     def _read_yaml(
@@ -1189,6 +1226,10 @@ class Profile:
     templates: dict[str, TemplateTree]
     # Where the templates came from (RawProfile.templates_label).
     templates_label: str = _TEMPLATES_SUBDIR
+    # The frame of a letter and its strings by locale (M-1,
+    # app/profile/email_html.py); rendered by the send (M-2).
+    email_frame: str | None = None
+    email_frame_strings: dict[str, dict[str, str]] = field(default_factory=dict)
 
 
 def parse_profile(
@@ -1216,28 +1257,58 @@ def parse_profile(
             _check_llm_set_routes(types, llm_set_names, violations)
 
     declared = types or {}
-    templates = _parse_templates(raw, declared, violations)
+    if FRAME_KEY in declared:
+        violations.append(Violation(
+            _TYPES_FILE, FRAME_KEY, "",
+            f"type {FRAME_KEY!r}: the name is the section of a sheet that "
+            f"holds the strings of the frame of a letter -- name the type "
+            f"otherwise",
+        ))
+    texts = _parse_templates(raw, declared, violations)
     _raise_if_any(violations)
     return Profile(
-        types=declared, templates=templates, templates_label=raw.templates_label,
+        types=declared, templates=texts.templates,
+        templates_label=raw.templates_label,
+        email_frame=raw.email_frame,
+        email_frame_strings=texts.frame_strings,
     )
+
+
+@dataclass(frozen=True)
+class _Texts:
+    """The templates of a profile or a set, checked: the sheets by locale,
+    and the strings of the frame of a letter by locale (M-1)."""
+
+    templates: dict[str, TemplateTree]
+    frame_strings: dict[str, dict[str, str]]
 
 
 def _parse_templates(
     raw: RawProfile,
     types: dict[str, TypeRecord] | None,
     violations: list[Violation],
-) -> dict[str, TemplateTree]:
+) -> _Texts:
     """Every locale's tree checked, then the Telegram text of each and
-    the languages among them. `types` None: a set of texts read alone
-    (`comms validate --texts`, D) -- whether a type is declared is not
-    asked."""
+    the languages among them; the frame of a letter, its strings, and
+    each `html` field (M-1, _frame_violations). `types` None: a set of
+    texts read alone (`comms validate --texts`, D) -- whether a type is
+    declared is not asked."""
     label = raw.templates_label
     templates: dict[str, TemplateTree] = {}
+    frame_strings: dict[str, dict[str, str]] = {}
     for locale, doc in raw.templates_by_locale.items():
+        if isinstance(doc, dict) and FRAME_KEY in doc:
+            # The strings of the frame: a section of the sheet, no type.
+            doc = dict(doc)
+            frame_strings[locale] = _parse_frame_strings(
+                locale, doc.pop(FRAME_KEY), violations, label,
+            )
         templates[locale] = _parse_template_tree(
             locale, doc, types, violations, label,
         )
+    violations.extend(
+        _frame_violations(raw.email_frame, frame_strings, templates, label),
+    )
     for locale, default, type_key, problem in _telegram_markup_problems(templates):
         violations.append(Violation(
             f"{label}/{locale}.yaml", type_key, _TELEGRAM_TEXT,
@@ -1245,7 +1316,100 @@ def _parse_templates(
             f"{_recipient(locale, default)}: {problem}",
         ))
     violations.extend(_language_problems(templates, label))
-    return templates
+    return _Texts(templates=templates, frame_strings=frame_strings)
+
+
+def _parse_frame_strings(
+    locale: str, section: Any, violations: list[Violation], label: str,
+) -> dict[str, str]:
+    """The section `email_frame:` of one sheet (M-1): name -> a string with
+    markup, each a template of a text (_leaf_complaint), HTML
+    (email_html_problem, its addresses among its rules), naming neither
+    {content} nor another string. The strings found good."""
+    where = f"{label}/{locale}.yaml"
+    if not isinstance(section, dict):
+        violations.append(Violation(
+            where, FRAME_KEY, "",
+            f"{FRAME_KEY} must map names to strings, got "
+            f"{type(section).__name__}",
+        ))
+        return {}
+    strings: dict[str, str] = {}
+    for name, value in section.items():
+        if not isinstance(name, str) or not FRAME_NAME.fullmatch(name):
+            violations.append(Violation(
+                where, FRAME_KEY, str(name),
+                f"{FRAME_KEY}: the name {name!r} is no [a-z0-9_]+",
+            ))
+            continue
+        complaint = _leaf_complaint(name, value)
+        if complaint is None and isinstance(value, str):
+            # No fence of domains on HTML: its rule of addresses instead
+            # (app/profile/email_html.py, the form 4.5, §4).
+            complaint = (
+                email_html_problem(value) or frame_string_problem(value)
+            )
+        if complaint is not None:
+            violations.append(Violation(
+                where, FRAME_KEY, name, f"{FRAME_KEY}.{name} {complaint}",
+            ))
+            continue
+        strings[name] = value
+    return strings
+
+
+def _frame_violations(
+    frame: str | None,
+    frame_strings: dict[str, dict[str, str]],
+    templates: dict[str, TemplateTree],
+    label: str,
+) -> list[Violation]:
+    """The frame of a letter and what leans on it (M-1): the frame's own
+    rules (app/profile/email_html.py frame_problems), its addresses among
+    them; each {frame_<name>} a string of the instance's default
+    language -- with no instance known (`comms validate`), of some
+    language of the set; strings and `html` fields only with a frame."""
+    out: list[Violation] = []
+    where = f"{label}/{FRAME_FILE}"
+    if frame is not None:
+        for problem in frame_problems(frame):
+            out.append(Violation(where, "", "", f"{FRAME_FILE} {problem}"))
+        default = _deploy().default_language
+        try:
+            needed = frame_strings_named(frame)
+        except ValueError:
+            needed = set()  # its braces are named above
+        for name in sorted(needed):
+            if default is not None:
+                if name not in frame_strings.get(default, {}):
+                    out.append(Violation(
+                        f"{label}/{default}.yaml", FRAME_KEY, name,
+                        f"{FRAME_FILE} names {{frame_{name}}}, and the "
+                        f"instance's default language {default} has no "
+                        f"{FRAME_KEY}.{name}",
+                    ))
+            elif not any(name in strings for strings in frame_strings.values()):
+                out.append(Violation(
+                    where, FRAME_KEY, name,
+                    f"{FRAME_FILE} names {{frame_{name}}}, and no language "
+                    f"has {FRAME_KEY}.{name}",
+                ))
+        return out
+    for locale in sorted(frame_strings):
+        out.append(Violation(
+            f"{label}/{locale}.yaml", FRAME_KEY, "",
+            f"{FRAME_KEY}: strings of a frame, and {label}/ has no "
+            f"{FRAME_FILE}",
+        ))
+    for locale in sorted(templates):
+        for type_key in sorted(templates[locale]):
+            if HTML_FIELD in templates[locale][type_key].get("email", {}):
+                out.append(Violation(
+                    f"{label}/{locale}.yaml", type_key, f"email.{HTML_FIELD}",
+                    f"{type_key}.email.{HTML_FIELD} needs the frame of a "
+                    f"letter, {FRAME_FILE}, in {label}/ -- there is none",
+                ))
+    return out
 
 
 # EVERY LANGUAGE OF THE PROFILE HAS EVERY TYPE (W4-1). A type with a
@@ -1839,7 +2003,18 @@ def _parse_template_tree(
                         "out for the product's own title and body (the "
                         "default label for a button)"
                     )
-                if complaint is None and isinstance(template, str):
+                if (
+                    complaint is None and isinstance(template, str)
+                    and channel == _EMAIL_CHANNEL and fname == HTML_FIELD
+                ):
+                    # The HTML of a letter (M-1, app/profile/email_html.py).
+                    complaint = email_html_problem(template)
+                if (
+                    complaint is None and isinstance(template, str)
+                    and not (channel == _EMAIL_CHANNEL and fname == HTML_FIELD)
+                ):
+                    # The fence of domains is the texts'; the HTML of a
+                    # letter has its rule of addresses (email_html_problem).
                     domain = _domain_literal(template)
                     if domain is not None:
                         complaint = f"{domain}"
@@ -2352,6 +2527,9 @@ def validate_texts(directory: Path) -> tuple[str, ...]:
                 directory, _TEXTS_LABEL, violations,
             ),
             templates_label=_TEXTS_LABEL,
+            email_frame=FileProfileSource._read_frame(
+                directory, _TEXTS_LABEL, violations,
+            ),
         )
         _parse_templates(raw, None, violations)
         try:
