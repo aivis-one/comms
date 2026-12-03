@@ -568,19 +568,11 @@ _STARTAPP_MAX_LEN = 64
 # channel's own -- Telegram's speak of its deep link's `startapp` value and
 # its limit, as they did before H, byte for byte; the e-mail's of the
 # link's value. The prefix "deep link:" is both channels', the stable one
-# a query of NotificationDelivery.error_message greps for.
-_LINK_WORDS: dict[str, dict[str, str]] = {
-    DeliveryChannel.TELEGRAM: {
-        "encoding": "the startapp encoding",
-        "value": "startapp value",
-        "limit": "the Telegram limit",
-    },
-    DeliveryChannel.EMAIL: {
-        "encoding": "the link's value",
-        "value": "the link's value",
-        "limit": "the limit",
-    },
-}
+# a query of NotificationDelivery.error_message greps for. Each text is a
+# literal at its raise, the channel's own: the guard of H8
+# (tests/test_delivery_error_text.py) lets a refusal's text carry counts
+# and limits alone, and a word looked up there would be one more name it
+# cannot tell from a value of the letter.
 
 
 def link_value(
@@ -609,9 +601,9 @@ def link_value(
     STABLE "deep link:" prefix: encoding failures are greppable in
     NotificationDelivery.error_message. One check, one rule and its
     numbers for both channels; the words are the channel's (`channel`,
-    _LINK_WORDS, M-4): Telegram's of its startapp value and its limit,
-    the e-mail's of the link's value -- until M-4 the e-mail's refusal
-    spoke Telegram's words (H).
+    M-4), each written at its raise: Telegram's of its startapp value and
+    its limit, the e-mail's of the link's value -- until M-4 the e-mail's
+    refusal spoke Telegram's words (H).
 
     Args:
         action_data: {"action": "open_thread",
@@ -622,7 +614,7 @@ def link_value(
         MessageRejectedError: More than one parameter, or the assembled
             value violates charset/length.
     """
-    words = _LINK_WORDS[channel]
+    email = channel == DeliveryChannel.EMAIL
     if not action_data:
         return None
 
@@ -642,9 +634,15 @@ def link_value(
         # The refusal names counts and limits, never a value of the
         # letter: its text is kept as the answer of this call in the
         # delivery and the journal (H8, tests/test_delivery_error_text.py).
+        if email:
+            raise MessageRejectedError(
+                f"deep link: the action carries {len(params)} parameters; "
+                f"the link's value fits at most ONE. Put composite "
+                f"targets behind an opaque token on the product side."
+            )
         raise MessageRejectedError(
             f"deep link: the action carries {len(params)} parameters; "
-            f"{words['encoding']} fits at most ONE. Put composite "
+            f"the startapp encoding fits at most ONE. Put composite "
             f"targets behind an opaque token on the product side."
         )
 
@@ -655,14 +653,24 @@ def link_value(
         startapp = str(action)
 
     if len(startapp) > _STARTAPP_MAX_LEN:
+        if email:
+            raise MessageRejectedError(
+                f"deep link: the link's value is {len(startapp)} chars, "
+                f"the limit is {_STARTAPP_MAX_LEN}"
+            )
         raise MessageRejectedError(
-            f"deep link: {words['value']} is {len(startapp)} chars, "
-            f"{words['limit']} is {_STARTAPP_MAX_LEN}"
+            f"deep link: startapp value is {len(startapp)} chars, "
+            f"the Telegram limit is {_STARTAPP_MAX_LEN}"
         )
     if not _STARTAPP_ALLOWED_RE.fullmatch(startapp):
+        if email:
+            raise MessageRejectedError(
+                "deep link: the link's value contains characters outside "
+                "[A-Za-z0-9_-]"
+            )
         raise MessageRejectedError(
-            f"deep link: {words['value']} contains characters outside "
-            f"[A-Za-z0-9_-]"
+            "deep link: startapp value contains characters outside "
+            "[A-Za-z0-9_-]"
         )
 
     return startapp
