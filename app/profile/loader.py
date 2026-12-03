@@ -2399,7 +2399,7 @@ def _parse_overlay_file(
             tree_fields: dict[str, str | bool] = {}
             for fname, text in fields.items():
                 complaint = _overlay_leaf_complaint(
-                    fname, text, base_fields,
+                    channel, fname, text, base_fields,
                     variables.get(type_key, frozenset(CORE_VARIABLES)),
                 )
                 if complaint is not None:
@@ -2422,12 +2422,21 @@ def _describe_overlay(value: Any) -> str:
 
 
 def _overlay_leaf_complaint(
+    channel: str,
     fname: Any,
     text: Any,
     base_fields: Mapping[str, str | bool],
     variables: frozenset[str],
 ) -> str | None:
-    """One overlay leaf against its base sheet; the complaint, or None."""
+    """One overlay leaf against its base sheet; the complaint, or None.
+
+    The HTML of a letter (`email.html`, M-6) is held to its own rule --
+    app/profile/email_html.py email_html_problem: the markup, the tags
+    refused, the rule of addresses, the size -- in place of the fence of
+    domains, as in the base (_parse_template_tree); every other check of
+    a leaf is the same. An overlay brings no `html` to a base without a
+    frame: it replaces only a field the base has, and the base has
+    `html` only beside a frame (_frame_violations)."""
     base_texts = sorted(
         name for name, leaf in base_fields.items() if isinstance(leaf, str)
     )
@@ -2446,9 +2455,14 @@ def _overlay_leaf_complaint(
         return complaint
     if not text.strip():
         return "is blank; an overlay text replaces the base text with words"
-    domain = _domain_literal(text)
-    if domain is not None:
-        return domain
+    if channel == _EMAIL_CHANNEL and fname == HTML_FIELD:
+        html = email_html_problem(text)
+        if html is not None:
+            return html
+    else:
+        domain = _domain_literal(text)
+        if domain is not None:
+            return domain
     unknown = sorted(_variable_roots(text) - variables)
     if unknown:
         return (
@@ -2515,7 +2529,10 @@ def validate_profile(
         except ProfileError as refused:
             return refused.findings
     if texts is not None and languages is not None:
-        return tuple(texts_coverage_problems(profile.templates, languages))
+        return tuple(texts_coverage_problems(
+            profile.templates, languages,
+            frame=profile.email_frame, frame_strings=profile.email_frame_strings,
+        ))
     return ()
 
 
@@ -2554,12 +2571,19 @@ def validate_texts(
         except ProfileError as refused:
             return refused.findings
     if languages is not None:
-        return tuple(texts_coverage_problems(parsed.templates, languages))
+        return tuple(texts_coverage_problems(
+            parsed.templates, languages,
+            frame=raw.email_frame, frame_strings=parsed.frame_strings,
+        ))
     return ()
 
 
 def texts_coverage_problems(
-    templates: Mapping[str, TemplateTree], languages: Sequence[str],
+    templates: Mapping[str, TemplateTree],
+    languages: Sequence[str],
+    *,
+    frame: str | None = None,
+    frame_strings: Mapping[str, Mapping[str, str]] | None = None,
 ) -> list[str]:
     """What a set of texts (D) misses for the instance: every channel of
     every type that has a sheet in any language of the set, in every
@@ -2568,20 +2592,36 @@ def texts_coverage_problems(
     of a set alone, at the start, where LANGUAGES is known (the
     contract's form 4.4, part D) -- and by `comms validate --texts
     --languages` (M-4), the product's CI. One problem per language, type
-    and channel."""
+    and channel. With the frame of a letter (M-6, the form 4.5, §5): also
+    every string the frame names ({frame_<name>}) in every language --
+    its key, not its value: a string whose variable a letter lacks drops
+    out at the send (M-2), it is there all the same. One problem per
+    language and string."""
     needed = sorted({
         (type_key, channel)
         for tree in templates.values()
         for type_key, channels in tree.items()
         for channel in channels
     })
-    return [
+    problems = [
         f"{_TEXTS_LABEL}/{language}.yaml: {type_key}.{channel} is missing "
         f"-- every language of LANGUAGES has every type and channel the "
         f"set has templates of"
         for language in languages
         for type_key, channel in needed
         if channel not in templates.get(language, {}).get(type_key, {})
+    ]
+    if frame is None:
+        return problems
+    strings = frame_strings or {}
+    named = sorted(frame_strings_named(frame))
+    return problems + [
+        f"{_TEXTS_LABEL}/{language}.yaml: {FRAME_KEY}.{name} is missing -- "
+        f"{FRAME_FILE} names {{frame_{name}}}, every language of LANGUAGES "
+        f"has it"
+        for language in languages
+        for name in named
+        if name not in strings.get(language, {})
     ]
 
 
@@ -2787,6 +2827,8 @@ def install_profile_from_settings() -> bool:
     if texts is not None:
         coverage = texts_coverage_problems(
             profile.templates, settings.languages.split(","),
+            frame=profile.email_frame,
+            frame_strings=profile.email_frame_strings,
         )
         if coverage:
             raise ProfileError(

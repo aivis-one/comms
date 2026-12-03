@@ -190,13 +190,20 @@ class TestTheStrings:
         self, tmp_path: Path, deploy: Any,
     ) -> None:
         """Without an instance, some language will do; at the start, the
-        default language must have it."""
+        default language must have it.
+
+        The pair was "in en, the start goes", right until M-6: since then
+        the start holds the set's coverage of LANGUAGES for the strings of
+        the frame too (texts_coverage_problems), so the start goes with
+        the string in en AND in ru."""
         texts = _set(tmp_path, strings={"ru": {"footer": _FOOTER}})
         assert validate_texts(texts) == ()
         with pytest.raises(ProfileError, match="default language en has no"):
             deploy(_root(tmp_path), texts)
-        # The pair: in en, the start goes.
-        good = _set(tmp_path / "g", strings={"en": {"footer": _FOOTER}})
+        # The pair: in every language of LANGUAGES, the start goes.
+        good = _set(tmp_path / "g", strings={
+            "en": {"footer": _FOOTER}, "ru": {"footer": _FOOTER},
+        })
         assert deploy(_root(tmp_path / "g"), good)
 
     def test_a_string_in_no_language(self, tmp_path: Path) -> None:
