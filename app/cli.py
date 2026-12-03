@@ -75,7 +75,12 @@
 # validate_texts). `--profile <p> --texts <dir>`, a product's own check:
 # the profile with the set as its templates, every check of the start
 # with no instance. One of the two at least; the instance's LANGUAGES
-# only the start knows, and checks.
+# only the start knows, and checks -- or a product's CI that names them:
+# `--texts <dir> --languages <en,ru>` (M-4, with `--profile` or not)
+# asks the set the start's coverage of them (app/profile/loader.py
+# texts_coverage_problems), the list held to the form of LANGUAGES
+# (app/core/languages.py languages_problems): a list of another form,
+# or `--languages` without `--texts`, is a wrong command line, exit 2.
 # =============================================================================
 
 import argparse
@@ -317,24 +322,34 @@ def _parser() -> argparse.ArgumentParser:
     validate.add_argument(
         "--texts", help="a set of texts: TEMPLATES_TEXTS_DIR's directory",
     )
+    validate.add_argument(
+        "--languages",
+        help="the instance's LANGUAGES (en,ru): the set covers each of them "
+        "-- with --texts",
+    )
     return parser
 
 
 def validate_profile_at(
-    profile: str | None, texts: str | None = None,
+    profile: str | None,
+    texts: str | None = None,
+    *,
+    languages: Sequence[str] | None = None,
 ) -> tuple[str, ...]:
     """Every problem of the profile at `profile` -- its templates the set
     at `texts` when given --, or of the set at `texts` alone, one line
-    each: empty when it is good. The loader is imported here, not at the
-    top: `derive` and `count` do not need it."""
+    each: empty when it is good. With `languages` (and `texts`), the
+    set's coverage of them besides (M-4). The loader is imported here,
+    not at the top: `derive` and `count` do not need it."""
     from app.profile.loader import validate_profile, validate_texts
 
     if profile is None:
         assert texts is not None
-        findings = validate_texts(Path(texts))
+        findings = validate_texts(Path(texts), languages=languages)
     else:
         findings = validate_profile(
             Path(profile), Path(texts) if texts is not None else None,
+            languages=languages,
         )
     return tuple(
         " ".join(line.strip() for line in finding.splitlines() if line.strip())
@@ -342,13 +357,17 @@ def validate_profile_at(
     )
 
 
-def _validate(profile: str | None, texts: str | None = None) -> int:
-    """`comms validate --profile <dir>` / `--texts <dir>` / both: 0 and
-    one line on stdout, or 1 and every problem, one line each on
-    stderr."""
+def _validate(
+    profile: str | None,
+    texts: str | None = None,
+    languages: Sequence[str] | None = None,
+) -> int:
+    """`comms validate --profile <dir>` / `--texts <dir>` / both, with
+    `--languages` or not: 0 and one line on stdout, or 1 and every
+    problem, one line each on stderr."""
     label = "comms validate"
     try:
-        findings = validate_profile_at(profile, texts)
+        findings = validate_profile_at(profile, texts, languages=languages)
     except Exception as error:
         print(f"{label}: failed ({type(error).__name__})", file=sys.stderr)
         return 1
@@ -380,7 +399,21 @@ def main(
     if args.command == "validate":
         if args.profile is None and args.texts is None:
             parser.error("validate takes --profile, --texts or both")
-        return _validate(args.profile, args.texts)
+        languages: list[str] | None = None
+        if args.languages is not None:
+            if args.texts is None:
+                parser.error(
+                    "--languages takes --texts: the coverage of languages "
+                    "is a set of texts'"
+                )
+            # The start's own rule of LANGUAGES, read without settings.
+            from app.core.languages import languages_problems
+
+            problems = languages_problems(args.languages)
+            if problems:
+                parser.error(" ".join(problems))
+            languages = args.languages.split(",")
+        return _validate(args.profile, args.texts, languages)
     source = os.environ if environ is None else environ
     produce: Callable[[Mapping[str, str]], str]
     if args.command == "count":

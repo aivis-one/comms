@@ -563,7 +563,31 @@ _STARTAPP_ALLOWED_RE = re.compile(r"[A-Za-z0-9_-]+")
 _STARTAPP_MAX_LEN = 64
 
 
-def link_value(action_data: dict[str, Any] | None) -> str | None:
+# THE WORDS OF A LINK'S REFUSAL, BY CHANNEL (M-4): one check and its
+# numbers for every channel that links (link_value), the words each
+# channel's own -- Telegram's speak of its deep link's `startapp` value and
+# its limit, as they did before H, byte for byte; the e-mail's of the
+# link's value. The prefix "deep link:" is both channels', the stable one
+# a query of NotificationDelivery.error_message greps for.
+_LINK_WORDS: dict[str, dict[str, str]] = {
+    DeliveryChannel.TELEGRAM: {
+        "encoding": "the startapp encoding",
+        "value": "startapp value",
+        "limit": "the Telegram limit",
+    },
+    DeliveryChannel.EMAIL: {
+        "encoding": "the link's value",
+        "value": "the link's value",
+        "limit": "the limit",
+    },
+}
+
+
+def link_value(
+    action_data: dict[str, Any] | None,
+    *,
+    channel: str = DeliveryChannel.TELEGRAM,
+) -> str | None:
     """The value of a job's link from its action_data -- {action} or
     {action}__{param} -- by ONE rule for every channel that links: the
     Telegram deep link (TelegramFormatter.format_deep_link) and the link
@@ -583,9 +607,11 @@ def link_value(action_data: dict[str, Any] | None) -> str | None:
     and a retry cannot fix it (same logic as button_url_invalid, review
     1.2) -- and raises MessageRejectedError whose message starts with the
     STABLE "deep link:" prefix: encoding failures are greppable in
-    NotificationDelivery.error_message. The words are Telegram's
-    ("startapp", "the Telegram limit") for both channels: one check, one
-    text (H).
+    NotificationDelivery.error_message. One check, one rule and its
+    numbers for both channels; the words are the channel's (`channel`,
+    _LINK_WORDS, M-4): Telegram's of its startapp value and its limit,
+    the e-mail's of the link's value -- until M-4 the e-mail's refusal
+    spoke Telegram's words (H).
 
     Args:
         action_data: {"action": "open_thread",
@@ -596,6 +622,7 @@ def link_value(action_data: dict[str, Any] | None) -> str | None:
         MessageRejectedError: More than one parameter, or the assembled
             value violates charset/length.
     """
+    words = _LINK_WORDS[channel]
     if not action_data:
         return None
 
@@ -617,7 +644,7 @@ def link_value(action_data: dict[str, Any] | None) -> str | None:
         # delivery and the journal (H8, tests/test_delivery_error_text.py).
         raise MessageRejectedError(
             f"deep link: the action carries {len(params)} parameters; "
-            f"the startapp encoding fits at most ONE. Put composite "
+            f"{words['encoding']} fits at most ONE. Put composite "
             f"targets behind an opaque token on the product side."
         )
 
@@ -629,13 +656,13 @@ def link_value(action_data: dict[str, Any] | None) -> str | None:
 
     if len(startapp) > _STARTAPP_MAX_LEN:
         raise MessageRejectedError(
-            f"deep link: startapp value is {len(startapp)} chars, "
-            f"the Telegram limit is {_STARTAPP_MAX_LEN}"
+            f"deep link: {words['value']} is {len(startapp)} chars, "
+            f"{words['limit']} is {_STARTAPP_MAX_LEN}"
         )
     if not _STARTAPP_ALLOWED_RE.fullmatch(startapp):
         raise MessageRejectedError(
-            "deep link: startapp value contains characters outside "
-            "[A-Za-z0-9_-]"
+            f"deep link: {words['value']} contains characters outside "
+            f"[A-Za-z0-9_-]"
         )
 
     return startapp
@@ -1212,11 +1239,14 @@ class EmailFormatter:
     def _open_link(self, notification: Notification) -> str:
         """The link "Open" of this letter: <open_url>/open/<value>, the
         value by link_value -- the rule of the Telegram deep link, its
-        refusals with it. "" when the option is off (the value is then
-        neither built nor checked) or the job has nothing to link."""
+        refusals with it in the e-mail's words (M-4). "" when the option
+        is off (the value is then neither built nor checked) or the job
+        has nothing to link."""
         if not self._open_url:
             return ""
-        value = link_value(notification.action_data)
+        value = link_value(
+            notification.action_data, channel=DeliveryChannel.EMAIL,
+        )
         if value is None:
             return ""
         return f"{self._open_url}/open/{value}"

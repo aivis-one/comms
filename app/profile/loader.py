@@ -2493,27 +2493,42 @@ def load_profile(
     return parse_profile(source.load(), llm_set_names)
 
 
-def validate_profile(root: Path, texts: Path | None = None) -> tuple[str, ...]:
+def validate_profile(
+    root: Path,
+    texts: Path | None = None,
+    *,
+    languages: Sequence[str] | None = None,
+) -> tuple[str, ...]:
     """Every problem of the profile at `root`, checked as the start
     checks it but with no instance (INSTANCE_NOT_KNOWN): empty when the
     profile is good. `comms validate --profile` (W4-1); with `texts`, its
-    templates are the set of texts there (D, `--profile --texts`). Reads
-    no settings, installs nothing."""
+    templates are the set of texts there (D, `--profile --texts`); with
+    `languages` too, the set's coverage of them, as the start holds it
+    for LANGUAGES (texts_coverage_problems, M-4) -- asked, as at the
+    start, of a profile with nothing else to say. Reads no settings,
+    installs nothing."""
     with checked_against(INSTANCE_NOT_KNOWN):
         try:
-            load_profile(FileProfileSource(root, texts))
+            profile = load_profile(FileProfileSource(root, texts))
         except ProfileError as refused:
             return refused.findings
+    if texts is not None and languages is not None:
+        return tuple(texts_coverage_problems(profile.templates, languages))
     return ()
 
 
-def validate_texts(directory: Path) -> tuple[str, ...]:
+def validate_texts(
+    directory: Path, *, languages: Sequence[str] | None = None,
+) -> tuple[str, ...]:
     """Every problem of the set of texts at `directory` by itself (D,
     `comms validate --texts`): the form of its files and trees, the
     channels and their fields, the domain fence, the Telegram text, a
     blank text, the languages among its own -- with no profile, so no
-    type is asked to be declared, and with no instance. Empty when the
-    set is good. Reads no settings, installs nothing."""
+    type is asked to be declared, and with no instance. With `languages`
+    (`--languages`, M-4), a set with nothing else to say is asked its
+    coverage of them, as the start asks it of LANGUAGES
+    (texts_coverage_problems). Empty when the set is good. Reads no
+    settings, installs nothing."""
     if not directory.is_dir():
         return (
             f"The set of texts does not exist: {directory}. "
@@ -2531,11 +2546,13 @@ def validate_texts(directory: Path) -> tuple[str, ...]:
                 directory, _TEXTS_LABEL, violations,
             ),
         )
-        _parse_templates(raw, None, violations)
+        parsed = _parse_templates(raw, None, violations)
         try:
             _raise_if_any(violations)
         except ProfileError as refused:
             return refused.findings
+    if languages is not None:
+        return tuple(texts_coverage_problems(parsed.templates, languages))
     return ()
 
 
@@ -2547,8 +2564,9 @@ def texts_coverage_problems(
     language of LANGUAGES -- the default among them. Stricter than the
     profile's rule (every language OF THE PROFILE has every type): asked
     of a set alone, at the start, where LANGUAGES is known (the
-    contract's form 4.4, part D). One problem per language, type and
-    channel."""
+    contract's form 4.4, part D) -- and by `comms validate --texts
+    --languages` (M-4), the product's CI. One problem per language, type
+    and channel."""
     needed = sorted({
         (type_key, channel)
         for tree in templates.values()

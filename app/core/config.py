@@ -40,7 +40,6 @@
 # =============================================================================
 
 import math
-import re
 from collections.abc import Iterable, Mapping
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -69,6 +68,7 @@ from app.core.channels import (
     storage_address_problem,
 )
 from app.core.lanes import Lane
+from app.core.languages import LANGUAGE_CODE, languages_problems
 from app.core.modules import module_env_keys, module_flag_keys, module_problems
 
 # Valid structlog log levels.
@@ -844,11 +844,6 @@ def module_values(source: Settings) -> dict[str, str | None]:
     }
 
 
-LANGUAGE_CODE = re.compile(r"[a-z]{2,3}")
-"""A language as the passport names it (protocol 5.2.2): the primary
-subtag alone, lower case -- `en`, `uk`, `haw`; never a region."""
-
-
 def language_problems(languages: str, default: str) -> list[str]:
     """What is wrong with LANGUAGES and DEFAULT_LANGUAGE, each naming
     its variable (W4-1). The machine renders both from the passport and
@@ -856,29 +851,15 @@ def language_problems(languages: str, default: str) -> list[str]:
     a start on a value it cannot read is a red start, never a fallback.
 
     LANGUAGES: codes joined by commas, no spaces, at least one, each
-    once. DEFAULT_LANGUAGE: one code, among LANGUAGES. A recipient's
-    language is not held to either: it is looked up in the profile as
-    written (app/engine/template_engine.py).
+    once -- app/core/languages.py languages_problems, the one rule the
+    CLI holds too (`comms validate --languages`, M-4). DEFAULT_LANGUAGE:
+    one code, among LANGUAGES. A recipient's language is not held to
+    either: it is looked up in the profile as written
+    (app/engine/template_engine.py).
     """
-    problems: list[str] = []
+    problems = languages_problems(languages)
     codes = languages.split(",") if languages else []
-    if not codes:
-        problems.append(
-            "LANGUAGES is not set: the instance's languages, codes joined "
-            "by commas (`en,ru`), from the passport."
-        )
-    bad = sorted({code for code in codes if not LANGUAGE_CODE.fullmatch(code)})
-    if bad:
-        problems.append(
-            f"LANGUAGES={languages!r}: {', '.join(repr(code) for code in bad)} "
-            f"is not a language code -- two or three lower-case letters, no "
-            f"region, no spaces, joined by commas."
-        )
-    twice = sorted({code for code in codes if codes.count(code) > 1})
-    if twice:
-        problems.append(
-            f"LANGUAGES={languages!r}: {', '.join(twice)} is named twice."
-        )
+    bad = [code for code in codes if not LANGUAGE_CODE.fullmatch(code)]
     if not default:
         problems.append(
             "DEFAULT_LANGUAGE is not set: the language a text falls back "

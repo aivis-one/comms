@@ -582,9 +582,10 @@ or `action__param` with one parameter; at most 64 characters of
 A job with nothing to link, or a sheet without the field, gives `""`;
 comms writes no label and no HTML of its own -- how the link shows is
 your template's. A value the rule refuses fails the email:
-`failed`, `message_rejected`, the same words as the telegram link's --
-"startapp", "the Telegram limit" -- in the email's journal too: one
-check for both channels, its words the telegram link's.
+`failed`, `message_rejected` -- one check for both channels, its words
+each channel's own: the email's speak of the link's value and the
+limit, the telegram link's of its `startapp` value and the Telegram
+limit; both begin `deep link:`.
 Off, both variables are `""` and the value is neither built nor
 checked. Your own email (below) takes neither.
 
