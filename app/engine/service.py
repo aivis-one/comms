@@ -109,6 +109,7 @@ from app.engine.formatters import (
     AddressLetter,
     ChannelFormatter,
     ConfigurationError,
+    ContentChannel,
     InAppLetter,
     LLMReply,
     MessageRejectedError,
@@ -123,6 +124,7 @@ from app.engine.formatters import (
     render_in_app,
 )
 from app.engine.models import (
+    EmailContent,
     FirstWithAddressJob,
     InAppText,
     IntakeOutcome,
@@ -829,6 +831,7 @@ async def create_notification(
     correlation: str | None = None,
     address_target: bool = False,
     language: str | None = None,
+    content_html: str | None = None,
 ) -> Notification:
     """Create a new Notification record.
 
@@ -882,6 +885,11 @@ async def create_notification(
         language: The language of a product's letter to an address (G2),
             one of LANGUAGES; DEFAULT_LANGUAGE without it. Only with the
             target address.
+        content_html: The HTML of the letter's content (M-3), its form
+            checked at the stream boundary (beside the body, never with
+            `email`). Only for a type with email among its channels, with
+            the frame of a letter in the installed texts, and never to the
+            target address; kept in email_contents beside the job.
 
     Returns:
         The created Notification (flushed, not committed).
@@ -925,6 +933,21 @@ async def create_notification(
             f"type {type} has no email channel: the request may not "
             f"carry 'email'"
         )
+    if content_html is not None:
+        # The HTML of the content goes only into the brand's frame (M-3):
+        # by the type's channels and the texts in effect now, as the
+        # block above -- a request that could never be sent so is refused.
+        if DeliveryChannel.EMAIL not in record.value("channels"):
+            raise ValidationError(
+                f"type {type} has no email channel: the request may not "
+                f"carry 'content_html'"
+            )
+        if registry.email_frame() is None:
+            raise ValidationError(
+                "the installed texts have no frame of a letter: the request "
+                "may not carry 'content_html', which goes only into the "
+                "frame"
+            )
 
     # -- The size limit (H1, spec §5.9): its LENGTH, never its content.
     # Refused here, not at delivery: comms does not accept a job it
@@ -971,6 +994,12 @@ async def create_notification(
         if email is not None:
             raise ValidationError(
                 f"the request may not carry 'email' with the target "
+                f"{ADDRESS_TARGET}: that letter is composed from the "
+                f"type's templates"
+            )
+        if content_html is not None:
+            raise ValidationError(
+                f"the request may not carry 'content_html' with the target "
                 f"{ADDRESS_TARGET}: that letter is composed from the "
                 f"type's templates"
             )
@@ -1070,6 +1099,12 @@ async def create_notification(
             notification_id=notification.id,
             address=product_address,
             language=language or settings.default_language,
+        ))
+        await session.flush()
+    if content_html is not None:
+        # The HTML of the letter's content (M-3), as it came.
+        session.add(EmailContent(
+            notification_id=notification.id, html=content_html,
         ))
         await session.flush()
     if record.value("delivery") == Delivery.FIRST_WITH_ADDRESS:
@@ -1607,6 +1642,16 @@ async def deliver_notification(
             call = await session.get(LLMCall, notification.id)
         else:
             letter = await _address_letter(session, notification)
+    # The HTML of the letter's content (M-3): read once per pass, when the
+    # pass has an email for a person -- the only delivery that sends it
+    # (the target "address" never carries it).
+    content_html: str | None = None
+    if any(
+        d.channel == DeliveryChannel.EMAIL and d.recipient_id is not None
+        for d in deliveries
+    ):
+        content = await session.get(EmailContent, notification.id)
+        content_html = None if content is None else content.html
 
     # -- Accepted by the channel in an attempt that did not commit: the
     # letter is out. Read once per pass, by (recipient, channel). --
@@ -1803,6 +1848,10 @@ async def deliver_notification(
         tasks.append(
             _deliver_single(
                 semaphore, formatter, notification, delivery, recipient,
+                content_html=(
+                    content_html if delivery.channel == DeliveryChannel.EMAIL
+                    else None
+                ),
             )
         )
 
@@ -2056,6 +2105,8 @@ async def _deliver_single(
     delivery: NotificationDelivery,
     recipient: Recipient | AddressLetter | None,
     call: LLMCall | None = None,
+    *,
+    content_html: str | None = None,
 ) -> tuple[NotificationDelivery, _DeliveryOutcome]:
     """Deliver a single notification with concurrency control.
 
@@ -2111,6 +2162,10 @@ async def _deliver_single(
     transaction right here, before the attempt goes on
     (journal.record_channel_answer). Returns (delivery, outcome) for the
     caller to apply to the attempt's session.
+
+    `content_html`: the HTML of the letter's content (M-3), only for a
+    person's email whose job carried it -- the channel then sends it in
+    the brand's frame (ContentChannel.deliver_content).
     """
     llm_answer: LLMAnswer | None = None
     timeout: float
@@ -2132,6 +2187,15 @@ async def _deliver_single(
                 success = await asyncio.wait_for(
                     cast(AddressChannel, formatter).deliver_to_address(
                         notification, delivery, recipient,
+                    ),
+                    timeout=timeout,
+                )
+            elif content_html is not None:
+                # An email with the HTML of its content (M-3).
+                assert isinstance(recipient, Recipient)
+                success = await asyncio.wait_for(
+                    cast(ContentChannel, formatter).deliver_content(
+                        notification, delivery, recipient, content_html,
                     ),
                     timeout=timeout,
                 )

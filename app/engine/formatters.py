@@ -271,6 +271,23 @@ class AddressChannel(Protocol):
         ...
 
 
+class ContentChannel(Protocol):
+    """A channel that can send a letter with the HTML of its content in
+    the brand's frame (M-3): email (EmailFormatter), and its stand-in when
+    the channel is off (UnavailableChannelFormatter)."""
+
+    async def deliver_content(
+        self,
+        notification: Notification,
+        delivery: NotificationDelivery,
+        recipient: Recipient,
+        content_html: str,
+    ) -> bool | Sent:
+        """Send the job's letter to the recipient -- as deliver, its
+        frame's {content} `content_html`."""
+        ...
+
+
 @dataclass(frozen=True)
 class InAppLetter(Sent):
     """The inbox text of one in_app delivery (E): what the type's in_app
@@ -402,6 +419,17 @@ class UnavailableChannelFormatter:
         """An address letter on a channel absent here: refused like
         deliver."""
         return await self.deliver(notification, delivery, None)
+
+    async def deliver_content(
+        self,
+        notification: Notification,
+        delivery: NotificationDelivery,
+        recipient: Recipient,
+        content_html: str,
+    ) -> bool:
+        """A letter with the HTML of its content on a channel absent
+        here: refused like deliver."""
+        return await self.deliver(notification, delivery, recipient)
 
     async def deliver(
         self,
@@ -1017,6 +1045,8 @@ class EmailFormatter:
         frame of a letter in the texts, the request is byte for byte as
         before: text only, no `html`. With one (M-2, _framed), the body
         still goes as `text` and the frame, the letter in it, as `html`.
+        A job that carried the HTML of its content (M-3, deliver_content)
+        puts it into the frame's {content} as it came, its body the text.
         The product's own email never goes through the frame.
     """
 
@@ -1083,6 +1113,34 @@ class EmailFormatter:
     ) -> bool | Sent:
         """Send one email; True (or Sent, TPL-1) when the provider
         accepted it."""
+        return await self._deliver(notification, delivery, recipient, None)
+
+    async def deliver_content(
+        self,
+        notification: Notification,
+        delivery: NotificationDelivery,
+        recipient: Recipient,
+        content_html: str,
+    ) -> bool | Sent:
+        """Send one email whose job carried the HTML of its content (M-3):
+        in the brand's frame, its {content} `content_html` as it came --
+        no variable filled in, nothing escaped --, its text the job's
+        body. Without a frame in the texts now (they changed after the
+        intake) the email goes as text, `content_html` left out -- it
+        never goes outside the frame -- and a warning says so, the
+        content never in it."""
+        return await self._deliver(
+            notification, delivery, recipient, content_html,
+        )
+
+    async def _deliver(
+        self,
+        notification: Notification,
+        delivery: NotificationDelivery,
+        recipient: Recipient,
+        content_html: str | None,
+    ) -> bool | Sent:
+        """deliver and deliver_content: one path."""
         # The value behind has_address(email): the gate and the address
         # are one function (_usable_email_address).
         address = _usable_email_address(recipient.email)
@@ -1124,7 +1182,13 @@ class EmailFormatter:
                 if recipient.locale is not None
                 else settings.default_language
             )
-            composed = self._compose(notification, locale, {})
+            composed = self._compose(notification, locale, {}, content_html)
+            if content_html is not None and composed.html is None:
+                logger.warning(
+                    "email_content_without_frame",
+                    notification_id=str(notification.id),
+                    delivery_id=str(delivery.id),
+                )
             data = self._data(address, composed)
             rendered = composed.rendered
 
@@ -1185,6 +1249,7 @@ class EmailFormatter:
         notification: Notification,
         locale: str,
         extra: Mapping[str, Any],
+        content_html: str | None = None,
     ) -> "_Composed":
         """Subject and body for this notification, in `locale`, with the
         fallbacks the channel needs -- and the rendered fields, for the
@@ -1193,7 +1258,10 @@ class EmailFormatter:
         the texts, the HTML too (_framed); without, None. `extra`:
         variables beside the job's -- an address letter's code and label
         (A-3), never stored with the job; the job's own title and body
-        still win."""
+        still win. `content_html` (M-3): the HTML of the content the job
+        carried -- the frame's {content} as it is, and the text the job's
+        body, never the sheet's: the two parts of one letter say one
+        thing."""
         variables = {**extra, **build_variables(notification)}
         # THE LINK "OPEN" (H): two variables of every letter composed from
         # the profile -- open_link, the full address or "", and
@@ -1246,7 +1314,10 @@ class EmailFormatter:
         if not subject:
             subject = notification.type
 
-        rendered_body = render_field(
+        # With the HTML of its content (M-3) the text is the job's body:
+        # the pair of that HTML, as the sheet's body is the pair of the
+        # sheet's html (_framed).
+        rendered_body = None if content_html is not None else render_field(
             notification_type=notification.type,
             channel=DeliveryChannel.EMAIL,
             field="body",
@@ -1263,6 +1334,7 @@ class EmailFormatter:
         if frame is not None:
             html, rendered_html = self._framed(
                 frame, notification, locale, variables, subject, body,
+                content_html,
             )
             rendered.append(rendered_html)
         return _Composed(subject=subject, text=body, html=html, rendered=rendered)
@@ -1275,6 +1347,7 @@ class EmailFormatter:
         variables: Mapping[str, Any],
         subject: str,
         body: str,
+        content_html: str | None = None,
     ) -> tuple[str, RenderedField | None]:
         """The letter in the brand's frame (M-2, the form 4.5, sections
         1, 2, 4) -- and the sheet's `html` as rendered, for the paths that
@@ -1293,24 +1366,29 @@ class EmailFormatter:
         format spec over a value of another type) is dropped, as a body
         that does not render is: {content} is then the body, as when the
         sheet has no `html` -- the body made HTML (body_as_html).
+        With the HTML of the content the job carried (`content_html`,
+        M-3), {content} is that, as it came -- not a template: no variable
+        filled in, nothing escaped --, and the sheet's `html` is not read.
 
         {frame_<name>}: the string by the chain of the texts, its
         variables the letter's with subject and app_url -- comms' own
         winning over a key of action_data of the same name -- and
         optional by the rule of frame_string."""
         escaped = _escape_html_variables(dict(variables))
-        step = template_locale(
-            notification.type, DeliveryChannel.EMAIL, "body", locale,
-        )
-        rendered_html = render_field(
-            notification_type=notification.type,
-            channel=DeliveryChannel.EMAIL,
-            field=HTML_FIELD,
-            locale=locale if step is None else step,
-            variables=escaped,
-            escape=escape,
-            exact=step is not None,
-        )
+        rendered_html: RenderedField | None = None
+        if content_html is None:
+            step = template_locale(
+                notification.type, DeliveryChannel.EMAIL, "body", locale,
+            )
+            rendered_html = render_field(
+                notification_type=notification.type,
+                channel=DeliveryChannel.EMAIL,
+                field=HTML_FIELD,
+                locale=locale if step is None else step,
+                variables=escaped,
+                escape=escape,
+                exact=step is not None,
+            )
         own = {
             "subject": subject,
             "open_link": variables["open_link"],
@@ -1320,7 +1398,8 @@ class EmailFormatter:
         }
         values = {name: escape(value) for name, value in own.items()}
         values[CONTENT] = (
-            rendered_html.text if rendered_html is not None
+            content_html if content_html is not None
+            else rendered_html.text if rendered_html is not None
             else body_as_html(body)
         )
         strings_variables = {**escaped, **values}

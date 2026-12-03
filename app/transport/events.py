@@ -94,6 +94,7 @@ from app.engine.constants import ADDRESS_TARGET, TargetType
 from app.engine.formatters import strict_email_address_problem
 from app.engine.service import stream_fingerprint
 from app.messaging.constants import MAX_SECTION_KEY_LEN, MAX_SECTION_LABEL_LEN
+from app.profile.email_html import FORBIDDEN_TAGS, MAX_EMAIL_HTML_BYTES
 
 SUPPORTED_SCHEMA_VERSIONS = frozenset({1})
 
@@ -177,6 +178,10 @@ class NotificationRequest:
     # it from. Only beside `target_type: address`; the service checks it
     # against LANGUAGES.
     language: str | None = None
+    # The HTML of the letter's content, sent in the brand's frame (M-3,
+    # validate_content_html): part of the letter; None -- the email is
+    # composed as before.
+    content_html: str | None = None
 
 
 @dataclass(frozen=True)
@@ -580,6 +585,53 @@ def validate_email_letter(
             )
         kept[name] = value
     return kept
+
+
+CONTENT_HTML_FIELD = "content_html"
+
+# A tag of the three no HTML of a letter carries (app/profile/email_html.py
+# FORBIDDEN_TAGS), found WITHOUT PARSING (M-3): where a browser would open
+# one -- "<" or "</" right before the name, the name in ASCII letters of
+# any case, then a space of HTML, "/", ">" or the end. "< script" is text
+# to a browser and passes; so do "<scripts>" and "<formula>", other names.
+# ASCII: Python's IGNORECASE alone would take U+017F, the long s, for "s", which
+# no browser does. A tag inside a comment or an attribute's value is
+# refused too: the HTML is not parsed, and one refusal too many is the
+# safe side.
+_FORBIDDEN_TAG = re.compile(
+    r"</?(" + "|".join(sorted(FORBIDDEN_TAGS)) + r")(?=[\s/>]|\Z)",
+    re.IGNORECASE | re.ASCII,
+)
+
+
+def validate_content_html(
+    value: Any, *, event: str = EVENT_NOTIFICATION_REQUEST,
+) -> str:
+    """The FORM of the HTML of a letter's content (M-3): a string with
+    something besides whitespace in it, at most MAX_EMAIL_HTML_BYTES in
+    UTF-8, holding no <script>, <iframe> or <form> in any case
+    (_FORBIDDEN_TAG). Nothing else of it is read, and nothing of it is
+    changed: it goes into the brand's frame as it came. Every refusal
+    names the field -- and a tag by its name of the three --, never the
+    value."""
+    if not isinstance(value, str) or not value.strip():
+        raise ValidationError(
+            f"{event}: field {CONTENT_HTML_FIELD!r} must be a string with "
+            f"more than whitespace in it"
+        )
+    if len(value.encode("utf-8")) > MAX_EMAIL_HTML_BYTES:
+        raise ValidationError(
+            f"{event}: field {CONTENT_HTML_FIELD!r} exceeds "
+            f"{MAX_EMAIL_HTML_BYTES} bytes in UTF-8"
+        )
+    found = _FORBIDDEN_TAG.search(value)
+    if found is not None:
+        raise ValidationError(
+            f"{event}: field {CONTENT_HTML_FIELD!r} holds a "
+            f"<{found.group(1).lower()}> tag: no script, iframe or form in "
+            f"the HTML of a letter"
+        )
+    return value
 
 
 def validate_action_data(
@@ -1036,6 +1088,9 @@ NOTIFICATION_REQUEST_LETTER_FIELDS = frozenset({
     # The product's own email (EM-1): part of the letter -- never in the
     # journal, a log line or an error.
     "email",
+    # The HTML of the letter's content in the brand's frame (M-3): the
+    # same.
+    CONTENT_HTML_FIELD,
 })
 _NOTIFICATION_REQUEST_FIELDS = (
     NOTIFICATION_REQUEST_FRAME_FIELDS
@@ -1146,6 +1201,24 @@ def _parse_notification_request(
     email: dict[str, str] | None = None
     if data.get("email") is not None:
         email = validate_email_letter(data["email"])
+    content_html: str | None = None
+    if data.get(CONTENT_HTML_FIELD) is not None:
+        content_html = validate_content_html(data[CONTENT_HTML_FIELD])
+        if email is not None:
+            # Two sources of one email (M-3).
+            raise ValidationError(
+                f"{event}: fields 'email' and {CONTENT_HTML_FIELD!r} may not "
+                f"come together: two sources of one email"
+            )
+        if body is None or not body.strip():
+            # The text part of that email is the request's body (M-3): an
+            # HTML letter without its text alternative is not sent (the
+            # same reason as for `email`, EM-1).
+            raise ValidationError(
+                f"{event}: field {CONTENT_HTML_FIELD!r} needs the field "
+                f"'body' with more than whitespace in it: the text part of "
+                f"the email"
+            )
     llm_audio: dict[str, Any] | None = None
     if "llm_audio" in data:
         llm_audio = validate_llm_audio(data["llm_audio"])
@@ -1184,6 +1257,7 @@ def _parse_notification_request(
         email=email,
         llm_audio=llm_audio,
         language=language,
+        content_html=content_html,
     )
 
 

@@ -105,6 +105,7 @@ def _letter_request(**overrides: Any) -> dict[str, Any]:
             "subject": f"subject {_S}", "text": f"text {_S}",
             "html": f"<p>{_S}</p>",
         },
+        "content_html": f"<p>content {_S}</p>",
         "llm_audio": {"url": f"http://rustfs:9000/a?sig={_S}", "format": "wav"},
         "titel": f"misspelled {_S}",
     }
@@ -440,9 +441,10 @@ class TestEveryHeldPath:
             await real_flush(self, *args, **kw)
 
         monkeypatch.setattr(AsyncSession, "flush", failing_flush)
-        # A request comms ACCEPTS, up to the INSERT -- `email` out too:
-        # unit_event has no email channel, so the block would be refused.
-        for name in ("llm", "llm_audio", "titel", "email"):
+        # A request comms ACCEPTS, up to the INSERT -- `email` and
+        # `content_html` out too: unit_event has no email channel, so
+        # either would be refused.
+        for name in ("llm", "llm_audio", "titel", "email", "content_html"):
             del request[name]
         line, _ = await self._held(redis, stream, request)
         # The mocked error, not some other one.
@@ -658,7 +660,9 @@ class TestTheContract:
 
         The count was 13 until EM-1, and right; EM-1 added `email` to
         the letter, so the request had 14 fields; G2 added `language` to
-        the envelope (a letter to an address), so it has 15."""
+        the envelope (a letter to an address), so it had 15; M-3 added
+        `content_html` to the letter (the HTML of its content, in the
+        brand's frame), so it has 16."""
         start = _DOC.index("### `notification_request` -- a job")
         table = _DOC[start:_DOC.index("\n### ", start + 1)]
         column: dict[str, set[str]] = {}
@@ -675,7 +679,7 @@ class TestTheContract:
         # The pair: the table was read, every field of the request is in it.
         assert sum(map(len, column.values())) == len(
             EVENT_FIELDS["notification_request"]
-        ) == 15
+        ) == 16
 
     async def test_the_line_of_a_drop_is_section_7s(
         self, redis: fakeaioredis.FakeRedis, stream: str,

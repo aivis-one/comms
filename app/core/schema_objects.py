@@ -565,6 +565,8 @@ MIGRATION_OWNED_CHECKS = frozenset({
     # A product's letter to an address (G2, migration 0048): the address,
     # while kept, is not empty.
     "ck_address_letters_address",
+    # The HTML of a letter's content (M-3, migration 0049): not empty.
+    "ck_email_contents_html",
 })
 
 

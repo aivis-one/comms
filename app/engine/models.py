@@ -762,6 +762,31 @@ class ProductAddressLetter(Base):
     language: Mapped[str] = mapped_column(String(3), nullable=False)
 
 
+class EmailContent(Base):
+    """The HTML of a letter's content, sent in the brand's frame (M-3):
+    what a product's request carried as `content_html` -- part of the
+    letter, as the job's title and body are, and kept as long as they
+    are: until retention deletes the job (ON DELETE CASCADE). Never in
+    the journal, a log line, an error or a job's reading.
+
+    One row per job that carried it, written at intake beside the job
+    (app/engine/service.py create_notification); read by the email's send
+    (deliver_notification) and put into the frame's {content} as it is.
+    The writers: intake (insert) and the cascade of the job's deletion.
+    Its bound -- MAX_EMAIL_HTML_BYTES in UTF-8 -- is the intake's
+    (app/transport/events.py validate_content_html); the table holds it
+    not empty (ck_email_contents_html, migration 0049).
+    """
+
+    __tablename__ = "email_contents"
+
+    notification_id: Mapped[UUID] = mapped_column(
+        ForeignKey("notifications.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    html: Mapped[str] = mapped_column(Text, nullable=False)
+
+
 class InAppText(Base):
     """The inbox text of one in_app delivery, rendered for its recipient
     at the send (E): the fields the type's in_app sheet gave, in the
