@@ -13,8 +13,9 @@
 #                        inbox entry, nothing leaves the process; a
 #                        type's in_app sheet is rendered here for the
 #                        recipient (E, kept in in_app_texts).
-#   EmailFormatter    -- plain-text email through the provider's HTTP
-#                        API (one path, no SMTP fallback).
+#   EmailFormatter    -- email through the provider's HTTP API (one
+#                        path, no SMTP fallback): text, and HTML in the
+#                        brand's frame when the texts carry one (M-2).
 #   UnavailableChannelFormatter
 #                     -- a channel this deploy does not have; every
 #                        delivery fails PERMANENTLY and loudly.
@@ -100,10 +101,14 @@ from app.engine.constants import DeliveryChannel
 from app.engine.models import Notification, NotificationDelivery
 from app.engine.template_engine import (
     RenderedField,
+    email_frame,
+    frame_string,
     has_template,
     render_field,
     resolve_flag,
+    template_locale,
 )
+from app.profile.email_html import CONTENT, HTML_FIELD, frame_strings_named
 
 if TYPE_CHECKING:
     from aiogram import Bot
@@ -1004,12 +1009,15 @@ class EmailFormatter:
         always there (the intake requires it), so an HTML message never
         goes without its text alternative -- the classic reason to be
         filed as spam does not arise.
-      - OTHERWISE, as before, byte for byte: subject and body from the
-        profile like every other channel -- {type: {channel: {field}}},
-        email reads its OWN `subject` and `body` fields -- with the
-        fallbacks of _compose, and TEXT ONLY: comms composes no HTML.
+      - OTHERWISE subject and body from the profile like every other
+        channel -- {type: {channel: {field}}}, email reads its OWN
+        `subject` and `body` fields -- with the fallbacks of _compose.
         Both may use `open_link` and `button_text`, the link "Open" of
-        the letter and the sheet's label for it (H, _compose).
+        the letter and the sheet's label for it (H, _compose). Without a
+        frame of a letter in the texts, the request is byte for byte as
+        before: text only, no `html`. With one (M-2, _framed), the body
+        still goes as `text` and the frame, the letter in it, as `html`.
+        The product's own email never goes through the frame.
     """
 
     def __init__(
@@ -1061,18 +1069,11 @@ class EmailFormatter:
             {} if letter.code is None
             else {"code": letter.code, "link_label": letter.link_label or ""}
         )
-        subject, body, rendered = self._compose(
-            notification, letter.language, extra,
+        composed = self._compose(notification, letter.language, extra)
+        await self._post(
+            notification, delivery, self._data(letter.address, composed),
         )
-        data = {
-            "from": self._from_address,
-            "to": [letter.address],
-            "subject": subject,
-            "text": body,
-            **_NO_TRACKING,
-        }
-        await self._post(notification, delivery, data)
-        return sent_letter(rendered)
+        return sent_letter(composed.rendered)
 
     async def deliver(
         self,
@@ -1112,8 +1113,9 @@ class EmailFormatter:
                 **_NO_TRACKING,
             }
         else:
-            # Composed from the profile, the request byte for byte as
-            # before EM-1 -- the same fields in the same order.
+            # Composed from the profile: without a frame of a letter, the
+            # request byte for byte as before EM-1 -- the same fields in
+            # the same order (_data).
             # NULL is "no language" (F1.4) -- the one way to say it; a
             # blank string can no longer arrive
             # (ck_recipients_locale_not_blank).
@@ -1122,14 +1124,9 @@ class EmailFormatter:
                 if recipient.locale is not None
                 else settings.default_language
             )
-            subject, body, rendered = self._compose(notification, locale, {})
-            data = {
-                "from": self._from_address,
-                "to": [address],
-                "subject": subject,
-                "text": body,
-                **_NO_TRACKING,
-            }
+            composed = self._compose(notification, locale, {})
+            data = self._data(address, composed)
+            rendered = composed.rendered
 
         await self._post(notification, delivery, data)
         return sent_letter(rendered)
@@ -1165,6 +1162,22 @@ class EmailFormatter:
 
         self._interpret(response, notification, delivery)
 
+    def _data(self, address: str, composed: "_Composed") -> dict[str, Any]:
+        """The request of a letter composed from the profile, one for both
+        paths (deliver, deliver_to_address): from, to, subject, text --
+        then html only when the texts carry a frame (M-2) -- then the
+        tracking options. Without a frame, byte for byte as before."""
+        data: dict[str, Any] = {
+            "from": self._from_address,
+            "to": [address],
+            "subject": composed.subject,
+            "text": composed.text,
+        }
+        if composed.html is not None:
+            data["html"] = composed.html
+        data.update(_NO_TRACKING)
+        return data
+
     # -- composition --------------------------------------------------
 
     def _compose(
@@ -1172,13 +1185,15 @@ class EmailFormatter:
         notification: Notification,
         locale: str,
         extra: Mapping[str, Any],
-    ) -> tuple[str, str, list[RenderedField | None]]:
+    ) -> "_Composed":
         """Subject and body for this notification, in `locale`, with the
-        fallbacks the channel needs -- and the two rendered fields, for
-        the paths that did not resolve (TPL-1). The text is plain: a
-        placeholder goes as it is. `extra`: variables beside the job's --
-        an address letter's code and label (A-3), never stored with the
-        job; the job's own title and body still win."""
+        fallbacks the channel needs -- and the rendered fields, for the
+        paths that did not resolve (TPL-1). Subject and body are plain
+        text: a placeholder goes as it is. With a frame of a letter in
+        the texts, the HTML too (_framed); without, None. `extra`:
+        variables beside the job's -- an address letter's code and label
+        (A-3), never stored with the job; the job's own title and body
+        still win."""
         variables = {**extra, **build_variables(notification)}
         # THE LINK "OPEN" (H): two variables of every letter composed from
         # the profile -- open_link, the full address or "", and
@@ -1242,7 +1257,79 @@ class EmailFormatter:
         # channel's template: the telegram body carries HTML markup,
         # which would arrive as raw characters in a text email.
         body = rendered_body.text if rendered_body is not None else stored_body
-        return subject, body, [rendered_subject, rendered_body, rendered_button]
+        rendered = [rendered_subject, rendered_body, rendered_button]
+        frame = email_frame()
+        html = None
+        if frame is not None:
+            html, rendered_html = self._framed(
+                frame, notification, locale, variables, subject, body,
+            )
+            rendered.append(rendered_html)
+        return _Composed(subject=subject, text=body, html=html, rendered=rendered)
+
+    def _framed(
+        self,
+        frame: str,
+        notification: Notification,
+        locale: str,
+        variables: Mapping[str, Any],
+        subject: str,
+        body: str,
+    ) -> tuple[str, RenderedField | None]:
+        """The letter in the brand's frame (M-2, the form 4.5, sections
+        1, 2, 4) -- and the sheet's `html` as rendered, for the paths that
+        did not resolve in it (TPL-1).
+
+        ESCAPING AS TELEGRAM'S (TelegramFormatter.deliver): the markup of
+        the frame, of its strings and of the sheet's `html` goes as it
+        is; every VALUE is escaped -- the letter's variables, and the
+        frame's own subject, link, label and app_url.
+
+        {content}: the sheet's `html` -- the pair of `body`, looked up in
+        the step of the chain that holds the body's template (one
+        language for both parts of the letter); a body with no template
+        anywhere leaves `html` to the chain, as every field. Its
+        variables are the body's. An `html` that does not render (a
+        format spec over a value of another type) is dropped, as a body
+        that does not render is: {content} is then the body, as when the
+        sheet has no `html` -- the body made HTML (body_as_html).
+
+        {frame_<name>}: the string by the chain of the texts, its
+        variables the letter's with subject and app_url -- comms' own
+        winning over a key of action_data of the same name -- and
+        optional by the rule of frame_string."""
+        escaped = _escape_html_variables(dict(variables))
+        step = template_locale(
+            notification.type, DeliveryChannel.EMAIL, "body", locale,
+        )
+        rendered_html = render_field(
+            notification_type=notification.type,
+            channel=DeliveryChannel.EMAIL,
+            field=HTML_FIELD,
+            locale=locale if step is None else step,
+            variables=escaped,
+            escape=escape,
+            exact=step is not None,
+        )
+        own = {
+            "subject": subject,
+            "open_link": variables["open_link"],
+            "button_text": variables["button_text"],
+            # EMAIL_OPEN_URL with the option `email_open` on, "" off (H).
+            "app_url": self._open_url,
+        }
+        values = {name: escape(value) for name, value in own.items()}
+        values[CONTENT] = (
+            rendered_html.text if rendered_html is not None
+            else body_as_html(body)
+        )
+        strings_variables = {**escaped, **values}
+        del strings_variables[CONTENT]
+        for name in frame_strings_named(frame):
+            values[f"frame_{name}"] = frame_string(
+                name, locale, strings_variables, escape=escape,
+            )
+        return frame.format_map(values), rendered_html
 
     def _open_link(self, notification: Notification) -> str:
         """The link "Open" of this letter: <open_url>/open/<value>, the
@@ -2187,7 +2274,8 @@ def _request_may_have_arrived(exc: Exception) -> bool:
 
 
 def _escape_html_variables(variables: dict[str, Any]) -> dict[str, Any]:
-    """Escape variable VALUES for ParseMode.HTML (review 1.1).
+    """Escape variable VALUES for ParseMode.HTML (review 1.1) -- and for
+    the HTML of an email in the brand's frame (M-2), the same way.
 
     Strings are HTML-escaped; numbers/bools/None pass through so
     numeric format specs ("{amount:,.2f}") keep working; a JSON object
@@ -2204,7 +2292,7 @@ def _escape_html_variables(variables: dict[str, Any]) -> dict[str, Any]:
 
 
 def _escape_html_value(value: Any) -> Any:
-    """One value, escaped for ParseMode.HTML (see _escape_html_variables)."""
+    """One value, escaped for HTML (see _escape_html_variables)."""
     if isinstance(value, str):
         return escape(value)
     if isinstance(value, (int, float)) or value is None:
@@ -2219,6 +2307,41 @@ def _escape_html_value(value: Any) -> Any:
             for key, item in value.items()
         }
     return escape(str(value))
+
+
+@dataclass(frozen=True)
+class _Composed:
+    """A letter composed from the profile (EmailFormatter._compose): its
+    subject, its text, its HTML in the brand's frame or None (M-2), and
+    the rendered fields for the paths that did not resolve (TPL-1)."""
+
+    subject: str
+    text: str
+    html: str | None
+    rendered: list[RenderedField | None]
+
+
+# A blank line -- empty or of spaces and tabs -- ends a paragraph of a
+# body made HTML (body_as_html).
+_BLANK_LINE = re.compile(r"[ \t]*")
+
+
+def body_as_html(text: str) -> str:
+    """A plain body as the {content} of a frame (M-2, the form 4.5,
+    section 2): a paragraph <p> for each block of lines between blank
+    lines, a single line break inside a block a <br>, everything
+    escaped -- the body is text, its characters show as they are. A body
+    of blank lines alone is ""."""
+    paragraphs: list[list[str]] = [[]]
+    for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        if _BLANK_LINE.fullmatch(line):
+            if paragraphs[-1]:
+                paragraphs.append([])
+            continue
+        paragraphs[-1].append(escape(line))
+    return "\n".join(
+        "<p>" + "<br>".join(lines) + "</p>" for lines in paragraphs if lines
+    )
 
 
 def build_variables(notification: Notification) -> dict[str, Any]:

@@ -38,6 +38,14 @@
 #     the profile has no texts in takes the default's (owner's decision
 #     of 7.11).
 #
+# THE FRAME OF A LETTER (M-2, the form 4.5): the frame and its strings
+# live in the registry beside the sheets (app/profile/loader.py
+# install_profile). A string of the frame is found by the same chain as a
+# field (frame_string) and is OPTIONAL by one rule: a variable it names
+# that the letter does not carry -- or carries as "" -- drops the whole
+# string to "". That is the string's design, not a hole: nothing is
+# noted as unresolved and nothing is logged.
+#
 # TEXT OVERLAY (PO-1): the registry may hold texts of the base profile
 # and texts of the overlay that replaced single leaves of it. render()
 # does not tell them apart -- the overlay is merged leaf by leaf at
@@ -99,14 +107,16 @@ class _LetterFormatter(Formatter):
     """str.format with the letter's variables, where a field that does
     not resolve -- or resolves to null -- prints its placeholder
     "{path}" (escaped by `escape` for the channel's markup) instead of
-    raising, and is noted. A width or precision above
-    MAX_TEMPLATE_SPEC_WIDTH, from the template or from the letter
-    ({a:{w}}), is a broken format spec."""
+    raising, and is noted. A field that resolves to "" is noted apart
+    (`empty`), for the strings of a frame (frame_string). A width or
+    precision above MAX_TEMPLATE_SPEC_WIDTH, from the template or from
+    the letter ({a:{w}}), is a broken format spec."""
 
     def __init__(self, escape: Callable[[str], str]) -> None:
         super().__init__()
         self._escape = escape
         self.unresolved: list[str] = []
+        self.empty: list[str] = []
 
     def get_field(
         self, field_name: str, args: Sequence[Any], kwargs: Mapping[str, Any],
@@ -121,6 +131,8 @@ class _LetterFormatter(Formatter):
             if field_name not in self.unresolved:
                 self.unresolved.append(field_name)
             return _Unresolved(field_name), first
+        if isinstance(obj, str) and obj == "":
+            self.empty.append(field_name)
         return obj, first
 
     def convert_field(self, value: Any, conversion: str | None) -> Any:
@@ -151,6 +163,19 @@ def _locale_chain(locale: str | None) -> tuple[str, ...]:
     return (requested, default)
 
 
+def template_locale(
+    notification_type: str, channel: str, field: str, locale: str | None,
+) -> str | None:
+    """The step of the chain (_locale_chain) whose sheet holds this
+    field's template -- the one render_field would render; None when no
+    step does. An email's `html` is the pair of its `body` and is looked
+    up in the body's step alone (M-2)."""
+    for step in _locale_chain(locale):
+        if registry.get_template(step, notification_type, channel, field) is not None:
+            return step
+    return None
+
+
 def has_template(
     notification_type: str, channel: str, field: str, locale: str | None,
 ) -> bool:
@@ -173,12 +198,15 @@ def render_field(
     variables: dict[str, Any] | None = None,
     *,
     escape: Callable[[str], str] = str,
+    exact: bool = False,
 ) -> RenderedField | None:
     """Render a notification template field with variable substitution.
 
     Lookup order:
       1. Requested locale
-      2. Fallback to the default language (DEFAULT_LANGUAGE)
+      2. Fallback to the default language (DEFAULT_LANGUAGE) -- not with
+         `exact`: the requested locale alone (an email's `html` in its
+         body's step, M-2)
       3. None -- caller falls back to the stored title/body
 
     A FIELD THAT DOES NOT RESOLVE PRINTS ITS PLACEHOLDER (TPL-1):
@@ -186,9 +214,10 @@ def render_field(
     ("{user[name]}" with no `user`, or a `user` without `name`, or a
     `user` that is not an object), a JSON null anywhere on the path. The
     placeholder is the path as the template writes it, in braces, passed
-    through `escape` (the telegram text is HTML; the button and the email
-    are plain text) -- and the path is in `unresolved`, in the order the
-    template meets it, once. The rest of the field renders as usual.
+    through `escape` (the telegram text and an email's `html` are HTML;
+    the button and an email's subject and body are plain text) -- and the
+    path is in `unresolved`, in the order the template meets it, once.
+    The rest of the field renders as usual.
 
     A broken format spec over a value that is there ("{amount:,.2f}"
     against a string), a width or precision above the template limit,
@@ -206,6 +235,7 @@ def render_field(
         locale: Recipient locale; None means the default language.
         variables: Dict of variables for substitution.
         escape: What a placeholder goes through for the channel's markup.
+        exact: Look in the requested locale alone, no fallback.
 
     Returns:
         The rendered field and its unresolved paths, or None when no
@@ -214,7 +244,7 @@ def render_field(
     requested = locale or settings.default_language
 
     template_str = None
-    for step in _locale_chain(locale):
+    for step in (requested,) if exact else _locale_chain(locale):
         template_str = registry.get_template(
             step, notification_type, channel, field,
         )
@@ -263,6 +293,52 @@ def render_field(
             variables=list(formatter.unresolved),
         )
     return RenderedField(text=text, unresolved=tuple(formatter.unresolved))
+
+
+def email_frame() -> str | None:
+    """The frame of a letter the installed texts carry (M-1, M-2); None:
+    letters go as text."""
+    return registry.email_frame()
+
+
+def frame_string(
+    name: str,
+    locale: str | None,
+    variables: Mapping[str, Any],
+    *,
+    escape: Callable[[str], str],
+) -> str:
+    """The string `name` of the frame, rendered: found by the chain of the
+    texts (_locale_chain) -- "" when no step has it --, its markup as it
+    is, its variables' values as `variables` hold them (escaped by the
+    caller). OPTIONAL (the form 4.5, section 1): a variable it names that
+    does not resolve (TPL-1's sense: no key, a path that does not go
+    through, null) or resolves to "" drops the whole string to "" --
+    noted nowhere, for it is the string's design. A string that does
+    not render (a format spec over a value of another type) is "" too,
+    with a warning naming the string and the class, never the text
+    (H8)."""
+    template_str = None
+    for step in _locale_chain(locale):
+        template_str = registry.frame_string(step, name)
+        if template_str is not None:
+            break
+    if template_str is None:
+        return ""
+    formatter = _LetterFormatter(escape)
+    try:
+        text = formatter.vformat(template_str, (), variables)
+    except _RENDER_ERRORS as exc:
+        logger.warning(
+            "email_frame_string_render_error",
+            name=name,
+            locale=locale or settings.default_language,
+            error_class=type(exc).__name__,
+        )
+        return ""
+    if formatter.unresolved or formatter.empty:
+        return ""
+    return text
 
 
 def render(

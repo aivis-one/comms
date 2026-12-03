@@ -206,6 +206,10 @@ class ProfileRegistry:
         # leaf (PO-1). Kept beside the tree rather than inside it, so
         # the leaves stay what get_template / get_flag read.
         self._origins: dict[tuple[str, str, str, str], tuple[TextLayer, str]] = {}
+        # The frame of a letter and its strings by locale (M-1, M-2):
+        # installed with the profile's texts, never by the overlay.
+        self._frame: str | None = None
+        self._frame_strings: dict[str, dict[str, str]] = {}
 
     # -- Types --
 
@@ -400,6 +404,28 @@ class ProfileRegistry:
             .get(field)
         )
 
+    # -- The frame of a letter (M-2) --
+
+    def register_frame(
+        self, frame: str | None, strings: Mapping[str, Mapping[str, str]],
+    ) -> None:
+        """Hold the frame of a letter and its strings (locale -> name ->
+        string), replacing what was held: the texts carry one frame or
+        none (app/profile/email_html.py)."""
+        self._frame = frame
+        self._frame_strings = {
+            locale: dict(named) for locale, named in strings.items()
+        }
+
+    def email_frame(self) -> str | None:
+        """The frame of a letter; None when the texts carry none."""
+        return self._frame
+
+    def frame_string(self, locale: str, name: str) -> str | None:
+        """The string `name` of the frame at exactly this locale; None
+        when that locale has none."""
+        return self._frame_strings.get(locale, {}).get(name)
+
     # -- Lifecycle --
 
     def reset(self) -> None:
@@ -409,6 +435,8 @@ class ProfileRegistry:
         self._categories.clear()
         self._records.clear()
         self._origins.clear()
+        self._frame = None
+        self._frame_strings.clear()
         logger.info("profile_registry_reset")
 
 

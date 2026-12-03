@@ -37,7 +37,8 @@
 # beside it only {subject}, {open_link}, {button_text}, {app_url} and
 # {frame_<name>} (a string of the frame, its name [a-z0-9_]+), with no
 # format spec or conversion. No variable of the letter: the frame is the
-# brand's, one for every letter. Rendering is M-2's.
+# brand's, one for every letter. The letter is assembled in it by the
+# send (M-2, app/engine/formatters.py EmailFormatter).
 # =============================================================================
 
 import re

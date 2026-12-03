@@ -1227,7 +1227,9 @@ class Profile:
     # Where the templates came from (RawProfile.templates_label).
     templates_label: str = _TEMPLATES_SUBDIR
     # The frame of a letter and its strings by locale (M-1,
-    # app/profile/email_html.py); rendered by the send (M-2).
+    # app/profile/email_html.py); installed into the registry beside the
+    # templates, the letter assembled in them by the send (M-2,
+    # app/engine/formatters.py EmailFormatter).
     email_frame: str | None = None
     email_frame_strings: dict[str, dict[str, str]] = field(default_factory=dict)
 
@@ -2641,7 +2643,8 @@ def install_profile(
 
     Types are registered with their categories and full records;
     template trees are merged per locale via the registry's normal
-    merge semantics.
+    merge semantics; the frame of a letter and its strings (M-1) are held
+    as they are -- none, when the texts carry no frame (M-2).
     """
     for type_key, record in profile.types.items():
         target.register_type(
@@ -2651,6 +2654,7 @@ def install_profile(
         target.register_templates(
             locale, tree, source=f"{profile.templates_label}/{locale}.yaml",
         )
+    target.register_frame(profile.email_frame, profile.email_frame_strings)
     logger.info(
         "profile_installed",
         types=len(profile.types),
