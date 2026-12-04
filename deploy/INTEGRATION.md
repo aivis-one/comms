@@ -792,7 +792,9 @@ For a letter written anew each time -- an announcement, a bulletin --
 a `notification_request` may carry its HTML: **`content_html`**
 (section 7), a string. It becomes the frame's `{content}` as it came:
 it is no template -- no variable is filled in, nothing is escaped,
-nothing of it is read but the three tags below.
+nothing of it is read but the three tags below. It is your trusted
+markup: a text of a person of yours that goes inside it, you escape
+yourself before you send it -- comms looks at the three tags alone.
 
 - **Refused at intake, naming the field** (never the value): a value
   that is no string or is blank; more than 100000 bytes in UTF-8; a
@@ -816,7 +818,10 @@ nothing of it is read but the three tags below.
 
 The frame, each string of it, each sheet's `html` -- checked at the
 start and by `comms validate`, every problem named with its file and
-place:
+place. The checks catch the mistakes of an author; they are no guard
+against one: the markup is read by Python's parser of HTML, not by a
+browser, and in a disputed form (a broken tag, a quote left open) a
+mail client may read it otherwise than the check did.
 
 - **It parses, and its tags balance:** every element is closed
   explicitly -- `</p>`, `</li>`, `</td>` included --, the void ones of
@@ -847,8 +852,13 @@ place:
 **Escaping is Telegram's.** The markup of the frame, of its strings and
 of `html` goes as it is; every value of a variable -- and the frame's
 own `{subject}`, `{open_link}`, `{button_text}`, `{app_url}` -- is
-escaped (`&`, `<`, `>`, `"`, `'`), in the text and in an attribute
-alike. Bold and links around a value are the template's: `<b>{version}</b>`;
+escaped (`&`, `<`, `>`, `"`, `'`). That keeps a value inside the text
+and inside the value of an attribute IN QUOTES (`href="{open_link}"`).
+In an attribute without quotes (`href={open_link}`), or inside CSS --
+a `<style>`, a `style="..."` --, a value can step out of its place:
+quote every attribute a value goes into, and keep values out of CSS --
+that is the author's of the markup, comms does not check it. Bold and
+links around a value are the template's: `<b>{version}</b>`;
 markup inside a value shows as its characters. comms does not read the
 values of variables otherwise: it neither checks their schemes nor the
 `on*` attributes of your markup; the HTML of your own email (section
@@ -2924,11 +2934,32 @@ link alone.
 | the lock lasts, from the last of them | 1 hour | `LOCK_TIME` |
 | an attempt is kept | 24 hours | `CODE_KEEP` |
 
-**The lock is silent.** An address whose attempts closed by wrong codes
-three times within an hour is locked for an hour from the third: its
-start is answered as any other, no letter goes, and no code of six
-digits opens its attempt -- each is a wrong one, to the attempt's close.
-The limits are not silent: `429` with `Retry-After`.
+**The lock is silent.** An address is locked for `LOCK_TIME` from the
+last attempt of it closed by wrong codes that, counting itself, makes
+`LOCK_DEATHS` such closes within `LOCK_SPAN` up to it (the numbers
+above). An attempt started while the address is locked closes by wrong
+codes as any other and counts the same: a close that makes
+`LOCK_DEATHS` within `LOCK_SPAN` again moves the end of the lock on; one
+that does not, does not. An attempt left to its term closes by no wrong
+code and counts nothing. While locked, the address's start is answered
+as any other, no letter goes, and no code of six digits opens its
+attempt -- each is a wrong one, to the attempt's close. The limits are
+not silent: `429` with `Retry-After`.
+
+### The job of the letter -- what you see of it
+
+The letter of a code is a job of comms' own, of the type
+`login.email_code`, under a key you never sent: `login.email_code:`
+and the SHA-256 of the `attempt`, in lower-case hex. It is in the feed
+of changes (section 9) and can be read by its key (section 8) as any
+job -- its `target_type` `address`, its `target_value` a keyed
+fingerprint, never the address -- and it is pushed to you (section 10)
+when your profile gives `login.email_code` a `push_on`. The `attempt`
+in your hands, its key is yours to compute. So you see what the answer
+of `start` hides: an attempt of a locked address has no job and no
+letter (a start refused with `429` has no attempt at all). Keep it from
+the person -- whatever the job says, the screen says what it says for
+every address.
 
 ### What the product must do
 
