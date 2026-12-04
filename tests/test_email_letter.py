@@ -841,5 +841,9 @@ class TestTheContract:
                      "rejected at intake",
                      "a tab\nor two spaces in a row go as they are",
                      "The sender and the single\nrecipient are comms'",
-                     "One\nblock per job", "byte\nfor byte as before"):
+                     "One\nblock per job",
+                     # M-5: as text "byte for byte as before" until 4.5;
+                     # the frame of a letter made it text without one.
+                     "without the frame of a letter as text, as before "
+                     "4.5; with it, in the\nframe (section 3b)"):
             assert said in part, said

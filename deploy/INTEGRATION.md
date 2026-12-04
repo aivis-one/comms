@@ -18,6 +18,38 @@ product repo and is not part of this file.
 
 ---
 
+## What changed in 4.5
+
+What 4.5 brings, part by part (the contract's form 4.5, parts A to E),
+and what you do to take each. Raise your lock to `>=4.5,<5`; a part you
+do not take changes nothing for you -- without a frame of a letter your
+emails go as text, as in 4.4. Coming from 4.3, read "What changed in
+4.4" below as well.
+
+- **A. The frame of a letter** -- put `email_frame.html` beside the
+  `{locale}.yaml` of your set of texts (or of the profile's
+  `templates/`), with one `{content}`, and the strings it names under
+  `email_frame:` in your sheets: every email composed from the profile
+  then goes as HTML in the frame, beside its text. Section 3b.
+- **B. The sheet's `html`** -- give a type's `email` sheet an `html`
+  field: the letter's HTML in the frame; without it the body goes in
+  the frame as paragraphs. Only with the frame. Section 3b, "The
+  sheet's `html`".
+- **C. The HTML of a letter in the request** -- send `content_html` in a
+  `notification_request` of a type with `email`: a letter written anew
+  each time, in the frame as it came, its `body` the text part. Section
+  3b, "`content_html`"; section 7.
+- **D. `comms validate --languages`** -- in your CI, `comms validate
+  --profile <profile> --texts <dir> --languages <list>` asks the set
+  what the start asks of the instance's languages: every type and
+  channel, every string of the frame. Section 3, `TEMPLATES_TEXTS_DIR`.
+- **E. What 4.4 left** -- the `texts` mount carries its `env` (`{
+  dependency: comms, from: comms, env: TEMPLATES_TEXTS_DIR }`, section 3,
+  `TEMPLATES_TEXTS_DIR`); a value of the link "Open" an email refuses
+  is named in the email's own words, of the link's value and its limit
+  (section 3a); "How long comms keeps things" names a letter to an
+  address and the HTML of a letter. Nothing to do.
+
 ## What changed in 4.4
 
 What 4.4 brings, part by part (the contract's form 4.4, parts A to H),
@@ -93,7 +125,9 @@ gets it by the language chain (section 3, "Languages"). A field one of
 the channels has no template for is required, as before; a request
 without it is rejected at intake, naming the field. A request with its
 own `email` block (section 7) needs both: that letter renders no
-template, so the email closes neither. A field left out is kept empty
+template, so the email closes neither. A request with `content_html`
+needs its `body`, with more than whitespace in it: the text part of
+that email (section 3b). A field left out is kept empty
 in the job -- and it is what a channel shows when its template cannot
 render the field: a value of another kind than the template formats
 (`{amount:,.2f}` given text) makes the field fall back to the job's
@@ -107,8 +141,9 @@ one that does not resolve (`{user[name]}` with no `user` or no `name` in
 it), or a variable that is `null` prints its path in braces --
 `{paid_amount}`, `{user[name]}` -- where its value would stand; the rest
 of the letter renders as usual, in every field: the telegram title,
-body and button, the email subject and body, the inbox's title and
-body. The job is accepted and
+body and button, the email subject, body and `html`, the inbox's title
+and body. A string of the frame of a letter is the one exception: it
+drops whole (section 3b). The job is accepted and
 the letter goes: the channel's `accepted` row in the job's path names
 the paths (`template_unresolved`, section 8). A type with no template
 for a field still takes the stored title or body you sent -- your own
@@ -238,7 +273,8 @@ retried until it expires.
 
 The templates may come apart from the profile: a **set of texts** --
 `{locale}.yaml` files directly in one directory, each of the shape of
-`templates/{locale}.yaml`. On a box it is the `comms/` directory of your
+`templates/{locale}.yaml` -- and, if you want one, `email_frame.html`,
+the frame of a letter (section 3b). On a box it is the `comms/` directory of your
 package of texts: your `primer.yaml` gives it with the second `mount`
 of the `texts` slot, `{ dependency: comms, from: comms, env:
 TEMPLATES_TEXTS_DIR }`; the machine copies it read-only and names its
@@ -259,19 +295,27 @@ The text overlay (below) lies over the templates in effect -- the set's.
 **Every language of the instance.** With a set the start asks more
 than of `templates/`: every language of `LANGUAGES` -- the default among
 them -- has every type and channel the set has templates of; a missing
-one refuses the start, each named by language, type and channel. A
-profile's `templates/` keeps the rule above (every language of the
-profile has every type).
+one refuses the start, each named by language, type and channel -- and,
+with the frame of a letter, every string the frame names (section 3b),
+each named by language and string. A profile's `templates/` keeps the
+rule above (every language of the profile has every type).
 
 **Two checks before a rollout.** The machine runs **`comms validate
 --texts <dir>`** on the copy before the migration: the set by itself --
 the form of its files, the channels and fields, the domain fence, the
-Telegram text, the languages among its own; no profile is in that
+Telegram text, the frame of a letter, its strings and the email's
+`html` (section 3b), the languages among its own; no profile is in that
 container, so whether a type is declared is not asked. A set it refuses
 stops the rollout there. Your CI runs **`comms validate --profile
 <profile> --texts <dir>`**: the profile with the set as its templates,
 every check of the start but the instance's languages, which only the
-start knows. A new tag of the package is a rollout that restarts comms.
+start knows -- unless you name them: **`comms validate --texts <dir>
+--languages <list>`**, with `--profile <profile>` or without, asks the
+set the start's coverage of those languages (every type and channel,
+every string of the frame), the list of the form of `LANGUAGES` (`en,ru`);
+a list of another form, or `--languages` without `--texts`, is a wrong
+command line, exit 2. A new tag of the package is a rollout that
+restarts comms.
 
 ### `TEMPLATES_OVERLAY_DIR` -- the text overlay
 
@@ -299,9 +343,11 @@ field alone is fine: a title from the overlay over the profile's body.
 
 **What it can change: the texts comms renders from a template, and
 nothing else.** Today that is the telegram `title`, `body` and
-`button_text`, the email `subject`, `body` and `button_text`, and the inbox's
+`button_text`, the email `subject`, `body`, `button_text` and `html` (held
+to the rules of a letter's HTML, section 3b), and the inbox's
 (`in_app`) `title` and `body` -- whichever of them the profile itself
-has for that type, channel and locale. The channels show the
+has for that type, channel and locale. The frame of a letter and its
+strings are never the overlay's. The channels show the
 `title`/`body` the product sent whenever the profile has no template for
 a field. Those stored texts are the product's; the overlay never
 touches them.
@@ -553,7 +599,8 @@ on the recipient, a `404` that names no sender -- is this email:
 `failed`, `message_rejected`.
 
 **What email reads from the profile.** Its own fields under its own
-channel: `{type: {email: {subject, body}}}`. Nothing new enters the
+channel: `{type: {email: {subject, body}}}` -- and, with the frame of a
+letter, `html` (section 3b). Nothing new enters the
 profile contract, and a profile that declares neither field stays
 valid -- the subject falls back to the notification title, and, when
 that is blank, to the type key, because an empty subject is filed as
@@ -580,8 +627,9 @@ or `action__param` with one parameter; at most 64 characters of
 `[A-Za-z0-9_-]`; section 7) -- and `{button_text}`, the sheet's own
 `button_text` field of `email` rendered like the subject and the body.
 A job with nothing to link, or a sheet without the field, gives `""`;
-comms writes no label and no HTML of its own -- how the link shows is
-your template's. A value the rule refuses fails the email:
+comms writes no label of its own -- how the link shows is your
+template's; the one markup comms writes is the paragraphs of a body
+made HTML in the frame of a letter (section 3b). A value the rule refuses fails the email:
 `failed`, `message_rejected` -- one check for both channels, its words
 each channel's own: the email's speak of the link's value and the
 limit, the telegram link's of its `startapp` value and the Telegram
@@ -607,8 +655,9 @@ it is the version of the message for a client that shows no HTML, and
 an HTML message without one is a common reason to be filed as spam. One
 block per job -- every recipient of a group job gets the same email; a
 person who muted the type's category gets none, as before. Without the
-block the email is composed from the profile as described above, byte
-for byte as before.
+block the email is composed from the profile as described above:
+without the frame of a letter as text, as before 4.5; with it, in the
+frame (section 3b).
 
 **One delivery path.** There is no SMTP fallback, deliberately: a
 second path no deploy exercises rots from the first day. The
@@ -649,6 +698,171 @@ route -- and nothing else of comms differs from an instance without it.
 The link "Open" of a letter is an option of the same kind:
 `email_open`, needing `email` -- see "The link "Open" of a letter" in
 §3a.
+
+## 3b. Letters in HTML -- the frame of a letter
+
+An email composed from the profile may go as HTML in your brand's
+**frame of a letter**, beside its text. Without the frame every letter
+goes as text, as before; your own email (section 3a, "Your own email")
+never goes through the frame. Every rule below is comms'; how the letter
+looks in a mail client is your markup's.
+
+### `email_frame.html` -- the frame of a letter
+
+**The file.** `email_frame.html` beside the `{locale}.yaml` sheets of
+your templates -- in the set of texts (section 3,
+`TEMPLATES_TEXTS_DIR`), or in the profile's `templates/` without one.
+One for the brand, for every letter. No file: letters go as text.
+
+**Its placeholders.** `{content}` -- where the letter goes, exactly one
+--, and beside it only `{subject}`, `{open_link}`, `{button_text}`,
+`{app_url}` and the frame's strings `{frame_<name>}` (`<name>` of
+`[a-z0-9_]`), none with a format spec or a conversion. No variable of
+the letter (`action_data`): the frame is one for every letter; the
+letter's variables live in the strings.
+
+- `{content}` -- the letter: the sheet's `html`, or the request's
+  `content_html`, or the body (below);
+- `{subject}` -- the letter's subject, as it goes;
+- `{open_link}`, `{button_text}` -- the link "Open" and its label
+  (section 3a), `""` without them;
+- `{app_url}` -- `EMAIL_OPEN_URL` of the instance with the option
+  `email_open` on, without a trailing `/` (`{app_url}/brand/logo.png`);
+  `""` with it off.
+
+**Its strings -- `email_frame:`.** A section of a sheet,
+`{locale}.yaml`: a name and its string, markup of the brand and
+variables -- the letter's (`action_data`, `{title}`, `{body}`) and
+`{app_url}`, `{open_link}`, `{button_text}`, `{subject}`:
+
+    email_frame:
+      logo: '<img src="{app_url}/brand/logo.png" alt="Brand" width="120">'
+      unsubscribe: 'Unsubscribe: <a href="{unsubscribe_url}">link</a>'
+      footer: 'Brand, support 24/7'
+
+A string is looked up as a template is: the recipient's language, then
+the instance's default language (section 3, "Languages"); a string no
+language has is `""`.
+
+**A string is optional by one rule.** A string that names a variable
+the letter does not carry -- absent, a path that does not resolve, or
+`null` -- or carries as `""` is `""` as a whole: no empty link stays in
+the letter, nothing is printed in its place, and nothing of it is noted
+(no `template_unresolved`, section 8). `{frame_unsubscribe}` is gone
+from a letter without `unsubscribe_url`, `{frame_logo}` with an empty
+`{app_url}`. A string without variables, or with variables every letter
+has (`{subject}`), never drops. A value of spaces is a value. A string
+that cannot be rendered -- a format spec over a value of another kind --
+is `""` too, and comms' log names it (`email_frame_string_render_error`)
+with the class of the error, never the text.
+
+### The sheet's `html`
+
+The sheet `email` of a type takes a third field beside `subject` and
+`body`: **`html`**, optional.
+
+- **Only with the frame.** A sheet with `html` in texts without
+  `email_frame.html` refuses the start and `comms validate`, named: one
+  field does not mean two things by whether a frame is there.
+- **The frame and `html`:** `html` is the `{content}`; the body still
+  goes as the letter's text part.
+- **The frame without `html`:** `{content}` is the body made HTML -- a
+  paragraph (`<p>`) for each block of lines between blank lines, a
+  single line break a `<br>`, every character escaped.
+- **Its variables** are the body's: `action_data`, `{title}`, `{body}`,
+  `{open_link}`, `{button_text}`, `{x:mask_email}`. A variable the job
+  does not carry prints its placeholder, as in every template (section
+  3), and is noted (`template_unresolved`).
+- **Its language** is the body's: `html` is taken from the step of the
+  language chain whose sheet gave the body -- a Russian body is never
+  wrapped in an English `html`. A type whose body has no template in
+  any language takes `html` by the chain, as any field, and its text
+  part is your `body`.
+- **An `html` that cannot be rendered** -- a format spec over a value
+  of another kind -- is dropped as a body that cannot be rendered is:
+  `{content}` is then the body made HTML, and the letter goes.
+- The letter of a code (section 16a, `login.email_code`) is composed
+  the same way.
+
+### `content_html` -- the HTML of a letter in the request
+
+For a letter written anew each time -- an announcement, a bulletin --
+a `notification_request` may carry its HTML: **`content_html`**
+(section 7), a string. It becomes the frame's `{content}` as it came:
+it is no template -- no variable is filled in, nothing is escaped,
+nothing of it is read but the three tags below.
+
+- **Refused at intake, naming the field** (never the value): a value
+  that is no string or is blank; more than 100000 bytes in UTF-8; a
+  `<script>`, `<iframe>` or `<form>` tag, in any case -- found without
+  parsing, where a browser would open one, a comment or an attribute's
+  value included; with the `email` block (two sources of one email);
+  without a `body` that has more than whitespace in it -- the body is
+  its text part; a type without `email` among its channels; texts with
+  no frame of a letter; the target `address`. `null` is none.
+- **The letter:** `{content}` is `content_html`; the text part is the
+  request's `body` -- never a sheet's: the two parts of one letter say
+  one thing. The sheet's `html` is not read. The inbox and Telegram take
+  `title` and `body` as always.
+- **A frame gone before the send** (the texts changed between the
+  intake and the send): the email goes as text, without `content_html`,
+  and comms' log says so (`email_content_without_frame`, the job and
+  the delivery, never the HTML). It is never sent outside a frame.
+- It is kept with the job ("How long comms keeps things").
+
+### What every HTML of a letter holds to
+
+The frame, each string of it, each sheet's `html` -- checked at the
+start and by `comms validate`, every problem named with its file and
+place:
+
+- **It parses, and its tags balance:** every element is closed
+  explicitly -- `</p>`, `</li>`, `</td>` included --, the void ones of
+  HTML (`<br>`, `<img>`, `<hr>`, `<meta>` ...) never; no `<` left open.
+- **No `<script>`, `<iframe>` or `<form>`**, in any case.
+- **Addresses:** every address a client reads -- the attributes of a
+  link of any tag (`href`, `src`, `action`, `background` ...), each
+  candidate of `srcset`, `url(...)` and `@import` of the CSS of a
+  `style` attribute or a `<style>`, the `url=` of a meta refresh -- is
+  `https:` or `mailto:`, or has no scheme (a path, an `#anchor`, an
+  address a placeholder begins: `{app_url}/...`, `{open_link}`). Any
+  other scheme (`http:`, `javascript:`, `data:`, `tel:` ...) and
+  `//host` are refused. Your app's own address is `{app_url}` and
+  `{open_link}`; the brand's constant ones -- its site, its policy, its
+  support -- are literal `https://...` and `mailto:...`. The fence of
+  domains of the text templates (subject, body, Telegram, the inbox) is
+  not the HTML's.
+- **A picture is a link** -- `https://...`, or `{app_url}/...`; a
+  `data:` one is refused as any other scheme, and a letter has no
+  attachments.
+- **Braces:** placeholders are templates of the Python format, as every
+  text of the profile -- a literal brace, a rule of CSS in a `<style>`,
+  is doubled: `p {{ margin: 0 }}`; a `style="..."` attribute is
+  written as usual.
+- **At most 100000 bytes in UTF-8** each -- the frame, a string, an
+  `html`; and `content_html` the same (above).
+
+**Escaping is Telegram's.** The markup of the frame, of its strings and
+of `html` goes as it is; every value of a variable -- and the frame's
+own `{subject}`, `{open_link}`, `{button_text}`, `{app_url}` -- is
+escaped (`&`, `<`, `>`, `"`, `'`), in the text and in an attribute
+alike. Bold and links around a value are the template's: `<b>{version}</b>`;
+markup inside a value shows as its characters. comms does not read the
+values of variables otherwise: it neither checks their schemes nor the
+`on*` attributes of your markup; the HTML of your own email (section
+3a) is not checked at all.
+
+**The overlay** (section 3, `TEMPLATES_OVERLAY_DIR`) may replace a
+sheet's `html` the profile has, held to the same rules; it never
+touches the frame or its strings.
+
+**Every language of the instance.** With a set of texts the start --
+and `comms validate --texts <dir> --languages <list>` -- asks every
+string the frame names of every language of `LANGUAGES`, by its name:
+a string that drops for a letter at the send is there all the same.
+With the profile's `templates/` the start asks each string of the
+instance's default language, and `comms validate` without an instance
+asks it of some language of the profile.
 
 ## 5. The resource protocol (F1.4)
 
@@ -1112,7 +1326,7 @@ never interprets.
 | `action_data` | optional | letter | a JSON object: `action` (the deep-link intent), `params` (scalar deep-link parameters; one whose value is `null` is no parameter -- the telegram link is built as if it were absent), every other key a scalar template variable; the one value of a link for every channel that links -- the telegram deep link and, with `email_open` on, the email's `{open_link}` (§3a);  at most 65536 bytes as compact UTF-8 JSON, the whole object; refused for an llm type |
 | `llm` | by type | letter | the model's letter (section 11) -- required for an llm type, refused for any other |
 | `email` | optional | letter | your own email, sent as it is (section 3a, "Your own email"): an object of `subject` (1..500, one line: no `\r` or `\n`), `text` (1..64000) and an optional `html` (1..256000, or absent, or `null`); none of them blank (only whitespace); no other key; `null` is no block. Only for a type with `email` among its channels -- refused for any other, an llm type included, and with `target_type: address`. One block per job: every recipient of the job gets the same email |
-| `content_html` | optional | letter | the HTML of the letter's content, sent in the brand's frame: a string, at most 100000 bytes in UTF-8, no `<script>`, `<iframe>` or `<form>`; `null` is none. Only for a type with `email` among its channels, with the frame installed, without `email`, not with `target_type: address` |
+| `content_html` | optional | letter | the HTML of the letter's content, sent in the brand's frame (section 3b): a string, at most 100000 bytes in UTF-8, no `<script>`, `<iframe>` or `<form>`; `null` is none. Only for a type with `email` among its channels, with the frame installed, without `email`, not with `target_type: address` |
 | `llm_audio` | optional | envelope | the signed link to the letter's audio body, and its format (section 11) -- an llm type only |
 
 There is no channel and no priority on a request. The channel is the
@@ -2804,6 +3018,15 @@ answer is kept by its type.
   HMAC; the address, the `link_key` and the IP for the limits as keyed
   fingerprints only. The letter of the code keeps the address and the
   code, masked, until it is sent, fails or expires.
+
+- **A letter to an address** (section 3, `address_target`): the
+  address as you sent it until the job's outcome, then it is erased;
+  the job keeps none, and no log line carries it. The letter's language stays with the job until retention
+  removes it.
+
+- **The HTML of a letter in the request** (`content_html`, section 3b):
+  with its job, as its `title` and `body` are, until retention removes
+  the job.
 
 A product that needs history kept longer than comms keeps it should
 retain its own copy: comms is the delivery service, not the archive.
