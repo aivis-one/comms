@@ -68,6 +68,7 @@ from app.core.constants import (
 )
 from app.core.exceptions import ValidationError
 from app.messaging.constants import MAX_SECTION_KEY_LEN, MAX_SECTION_LABEL_LEN
+from app.profile.email_html import MAX_EMAIL_HTML_BYTES
 from app.profile.loader import MAX_DURATION_DAYS
 from app.transport.events import (
     KNOWN_EVENTS,
@@ -110,6 +111,9 @@ BOUNDS: dict[tuple[str, str], set[Bound]] = {
     ("notification_request", "email"): {
         _range(1, MAX_EMAIL_SUBJECT_LEN), _range(1, MAX_EMAIL_TEXT_LEN),
         _range(1, MAX_EMAIL_HTML_LEN)},
+    # The HTML of a letter's content (M-3): in bytes of UTF-8, as
+    # action_data's bound is.
+    ("notification_request", "content_html"): {_at_most(MAX_EMAIL_HTML_BYTES)},
     ("reminder_cancel", "types"): {
         _range(1, MAX_CANCEL_TYPES), _range(1, MAX_CANCEL_TYPE_KEY_LEN)},
     ("reminder_cancel", "correlation"): {_range(1, MAX_CORRELATION_LEN)},
@@ -264,6 +268,10 @@ _EDGES: list[tuple[str, str, int, Callable[[int], dict[str, Any]]]] = [
      lambda n: _request(email={"subject": "s", "text": "x" * n})),
     ("notification_request", "email.html", MAX_EMAIL_HTML_LEN,
      lambda n: _request(email={"subject": "s", "text": "x", "html": "h" * n})),
+    # ASCII: a byte a character; the bound across a character of several
+    # bytes is tests/test_content_html.py's (test_the_bound_in_bytes).
+    ("notification_request", "content_html", MAX_EMAIL_HTML_BYTES,
+     lambda n: _request(content_html="h" * n)),
     ("reminder_cancel", "types", MAX_CANCEL_TYPES,
      lambda n: {"v": 1, "correlation": "c",
                 "types": [f"t{i}" for i in range(n)]}),

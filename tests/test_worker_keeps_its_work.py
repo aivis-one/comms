@@ -1141,14 +1141,18 @@ class TestDeliveries:
         real_single = service._deliver_single
         first: list[UUID] = []
 
+        # The signature of the function it stands in for -- content_html
+        # too (M-3), which deliver_notification passes every delivery.
         async def single(semaphore: Any, formatter: Any, notification: Any,
-                         delivery: Any, recipient: Any, call: Any = None) -> Any:
+                         delivery: Any, recipient: Any, call: Any = None,
+                         *, content_html: Any = None) -> Any:
             if not first:
                 first.append(delivery.id)
                 raise RuntimeError("one delivery tore")
             await asyncio.sleep(0.3)
             result = await real_single(semaphore, formatter, notification,
-                                       delivery, recipient, call)
+                                       delivery, recipient, call,
+                                       content_html=content_html)
             moments["sent"] = time.monotonic()
             return result
 
