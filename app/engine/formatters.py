@@ -309,8 +309,10 @@ def render_in_app(
     action_data). Only the fields the sheet has are rendered
     (has_template): None when it has neither -- the inbox then shows the
     job's own text, as before E, and nothing is logged -- and None when
-    none of them rendered (R-2). Plain text: the inbox carries no markup
-    of comms'.
+    none of them rendered (R-2): the inbox shows the job's text, or --
+    the job's title and body both empty -- the send refuses the delivery
+    (InAppFormatter.deliver, R-7). Plain text: the inbox carries no
+    markup of comms'.
 
     One copy for the send (InAppFormatter) and for a delivery closed
     from the journal (TX-3) -- by the next attempt or by a closing path
@@ -346,9 +348,13 @@ def render_in_app(
     if rendered_title is None and rendered_body is None:
         # Every field the sheet has failed to render (a value the spec
         # does not take, R-2 -- template_render_error says which): no
-        # inbox text, the inbox shows the job's, as for a type without a
-        # sheet. A row of neither field is none (ck_in_app_texts_some);
-        # one failed field is NULL in it and taken from the job.
+        # inbox text. The inbox shows the job's title and body, as for a
+        # type without a sheet -- when the job has them: a job whose
+        # fields the templates closed and the request left out has both
+        # empty, and its send refuses the delivery rather than leave an
+        # empty entry in the inbox (InAppFormatter.deliver, R-7). A row
+        # of neither field is none (ck_in_app_texts_some); one failed
+        # field is NULL in it and taken from the job.
         return None
     unresolved: list[str] = []
     for field_ in (rendered_title, rendered_body):
@@ -371,7 +377,9 @@ class InAppFormatter:
     keys, app/core/channels.py). A type with an in_app sheet (E) gets
     its text rendered here for the recipient and handed back for the
     inbox (InAppLetter); a type without one, True -- the inbox shows the
-    job's own text.
+    job's own text. An entry of nothing is refused (R-7): no inbox text
+    rendered and the job's title and body both "" -- MessageRejectedError,
+    the delivery failed, nothing in the inbox.
     """
 
     async def deliver(
@@ -392,7 +400,20 @@ class InAppFormatter:
             recipient_id=str(delivery.recipient_id),
         )
         letter = render_in_app(notification, recipient)
-        return True if letter is None else letter
+        if letter is not None:
+            return letter
+        # The inbox shows the job's own text (render_in_app). A job that
+        # has none -- its title and body left out for templates that did
+        # not render (R-7) -- would be an empty entry: refused, as the
+        # product's input is. Spaces are text; only "" is none. NEVER a
+        # value in the refusal's text (H8).
+        if notification.letter_text() == ("", ""):
+            raise MessageRejectedError(
+                "the inbox entry would be empty: no field of the type's "
+                "in_app sheet rendered and the job carries no title and "
+                "no body"
+            )
+        return True
 
 
 class UnavailableChannelFormatter:

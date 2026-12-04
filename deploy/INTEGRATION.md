@@ -131,9 +131,11 @@ that email (section 3b). A field left out is kept empty
 in the job -- and it is what a channel shows when its template cannot
 render the field: a value of another kind than the template formats
 (`{amount:,.2f}` given text) makes the field fall back to the job's
-own, which you left empty. A request that leaves `title` or `body` out
-relies on the templates for them: send values of the kinds your
-templates format.
+own, which you left empty. The inbox never shows an empty entry: when
+no field of the type's in_app sheet renders and the job's `title` and
+`body` are both empty, the in_app delivery fails (`message_rejected`).
+A request that leaves `title` or `body` out relies on the templates for
+them: send values of the kinds your templates format.
 
 **A variable the job does not carry is printed as its placeholder.** A
 template field that names a variable absent from the job, a path into
