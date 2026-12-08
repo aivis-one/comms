@@ -52,6 +52,8 @@ from typing import Any
 
 import structlog
 
+from app.profile.oauth import OAuthDoor
+
 logger = structlog.get_logger()
 
 # Nested template mapping: {type: {channel: {field: leaf}}}; a leaf
@@ -210,6 +212,9 @@ class ProfileRegistry:
         # installed with the profile's texts, never by the overlay.
         self._frame: str | None = None
         self._frame_strings: dict[str, dict[str, str]] = {}
+        # The door of the AI clients (O-2): the rights and roles, the texts
+        # of the page, its frame -- None, no door (app/profile/oauth.py).
+        self._oauth: OAuthDoor | None = None
 
     # -- Types --
 
@@ -428,6 +433,17 @@ class ProfileRegistry:
 
     # -- Lifecycle --
 
+    def register_oauth(self, door: OAuthDoor | None) -> None:
+        """Hold the door of the AI clients the profile declares (O-2) --
+        its rights and roles, the texts of its page by locale, the frame
+        of the page --, replacing what was held; None: the profile
+        declares no door."""
+        self._oauth = door
+
+    def oauth_door(self) -> OAuthDoor | None:
+        """The door of the installed profile, or None (register_oauth)."""
+        return self._oauth
+
     def reset(self) -> None:
         """Clear all registrations (tests / profile reload)."""
         self._types.clear()
@@ -437,6 +453,7 @@ class ProfileRegistry:
         self._origins.clear()
         self._frame = None
         self._frame_strings.clear()
+        self._oauth = None
         logger.info("profile_registry_reset")
 
 

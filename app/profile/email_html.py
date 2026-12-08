@@ -124,13 +124,16 @@ def _as_markup(template: str) -> str:
 
 
 class _Balance(HTMLParser):
-    """The tags of a text, held to the rules of the header."""
+    """The tags of a text, held to the rules of the header; `kind` -- what
+    the HTML is, as a refusal names it: a letter, or the page of the door
+    of the AI clients (app/profile/oauth.py, O-2)."""
 
-    def __init__(self) -> None:
+    def __init__(self, kind: str = "letter") -> None:
         super().__init__(convert_charrefs=True)
         self.open: list[tuple[str, tuple[int, int]]] = []
         self.problem: str | None = None
         self.in_style = False
+        self.kind = kind
 
     def _refuse(self, problem: str) -> None:
         if self.problem is None:
@@ -139,7 +142,7 @@ class _Balance(HTMLParser):
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag in FORBIDDEN_TAGS:
-            self._refuse(f"carries <{tag}>, which no letter does")
+            self._refuse(f"carries <{tag}>, which no {self.kind} does")
         elif tag not in VOID_TAGS:
             self.open.append((tag, self.getpos()))
             self.in_style = tag == "style"
@@ -147,7 +150,7 @@ class _Balance(HTMLParser):
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag in FORBIDDEN_TAGS:
-            self._refuse(f"carries <{tag}>, which no letter does")
+            self._refuse(f"carries <{tag}>, which no {self.kind} does")
         self._addresses(tag, attrs)
 
     def handle_data(self, data: str) -> None:
@@ -159,8 +162,8 @@ class _Balance(HTMLParser):
         problem = address_problem(value)
         if problem is not None:
             self._refuse(
-                f"carries {problem} in {where} -- an address of a letter is "
-                f"https: or mailto:"
+                f"carries {problem} in {where} -- an address of a {self.kind} "
+                f"is https: or mailto:"
             )
 
     def _addresses(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
@@ -196,9 +199,10 @@ class _Balance(HTMLParser):
             self.open.pop()
 
 
-def email_html_problem(template: str) -> str | None:
+def email_html_problem(template: str, kind: str = "letter") -> str | None:
     """Why the HTML of `template` is refused (the rules of the header), or
-    None: its size, its placeholders' braces, its markup."""
+    None: its size, its placeholders' braces, its markup. `kind` -- what
+    the HTML is, as the refusal names it (_Balance)."""
     if len(template.encode("utf-8")) > MAX_EMAIL_HTML_BYTES:
         return f"is more than {MAX_EMAIL_HTML_BYTES} bytes of UTF-8"
     try:
@@ -208,7 +212,7 @@ def email_html_problem(template: str) -> str | None:
             "has a brace that is no placeholder -- a literal brace, a rule "
             "of CSS among them, is doubled: {{ and }}"
         )
-    parser = _Balance()
+    parser = _Balance(kind)
     parser.feed(markup)
     # What the parser holds back after the whole text is an unfinished
     # construct; close() would take it for text.

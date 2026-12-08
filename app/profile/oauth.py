@@ -1,0 +1,288 @@
+# =============================================================================
+# COMMS Service -- the door of the AI clients in a profile and its texts (O-2)
+# =============================================================================
+#
+# The form of 4.6, sections 4 and 5. What the PRODUCT declares of the door,
+# and what comms checks of it -- never what a right opens: that is the
+# product's, in its own tools.
+#
+# THE RIGHTS AND THE ROLES -- the section `oauth` of types.yaml, beside
+# `version` and `types` (schema version 2; optional):
+#
+#     oauth:
+#       scopes: [read, diary:write, bookings:write]   # the rights of its MCP
+#       roles:                                        # role -> what it may give
+#         user: [read, diary:write, bookings:write]
+#
+# A closed record: `scopes` a list of names, at least one, each once;
+# `roles` a mapping, at least one role, each a list of names of declared
+# rights, at least one, each once. A name of a right or a role is NAME --
+# lower-case letters, digits and _ . : - , at most 64 (velo has
+# diary:write). A right no role gives is lawful. Whether the instance has
+# the door is the option `oauth`: the start refuses the section with the
+# option off and the option without the section (app/profile/loader.py
+# install_profile_from_settings); `comms validate` knows no instance.
+#
+# THE TEXTS OF THE PAGE -- the section `oauth:` of a sheet ({locale}.yaml of
+# the set of texts, or of the profile's templates/), as `email_frame:`: no
+# type takes the name. A closed set: every key of PAGE_TEXTS, and `scopes`
+# -- right -> the text of what it opens. A text is a string with words in
+# it; the texts of the page may name {client} -- the name of the AI client,
+# from its document -- with no format; the text of a right names nothing.
+# The texts are text: comms escapes them when it draws the page (the next
+# steps). The page is in the person's language, so with the option on
+# every key and the text of every right the profile declares are in every
+# language of LANGUAGES (oauth_texts_problems) -- comms has no texts of its
+# own to fall back on.
+#
+# THE FRAME OF THE PAGE -- oauth_page.html beside the sheets, optional: HTML
+# by the rule of the frame of a letter (app/profile/email_html.py
+# email_html_problem: it parses, balances, carries no <script>, <iframe>
+# or <form>, its addresses https: or mailto:, at most 100000 bytes), with
+# exactly one {content} -- where comms puts the page -- and besides it
+# only {title} and {lang}, with no format. None -- comms draws a plain page.
+# =============================================================================
+
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any
+
+from app.profile.email_html import CONTENT, email_html_problem, placeholders
+
+# The section's name: of types.yaml, of a sheet -- no type takes it.
+OAUTH_KEY = "oauth"
+SCOPES = "scopes"
+ROLES = "roles"
+# The frame of the page, beside the sheets.
+PAGE_FILE = "oauth_page.html"
+# A name of a right or of a role.
+NAME = re.compile(r"[a-z0-9_.:-]{1,64}")
+# The texts of the page, each required with the option on, in every
+# language: its title; signing in (Telegram, the code by a letter); the
+# consent; the pages that give nothing.
+PAGE_TEXTS: tuple[str, ...] = (
+    "title",
+    "signin_heading",
+    "signin_telegram",
+    "signin_email_label",
+    "signin_email_button",
+    "signin_code_label",
+    "signin_code_button",
+    "consent_heading",
+    "consent_allow",
+    "consent_deny",
+    "not_in_product",
+    "nothing_to_grant",
+    "client_error",
+)
+# What a text of the page may name: the AI client's name.
+CLIENT = "client"
+# What the frame of the page names besides {content}.
+PAGE_PLACEHOLDERS = frozenset({CONTENT, "title", "lang"})
+
+
+@dataclass(frozen=True)
+class OAuthGrants:
+    """The rights of the product's MCP and what each role may give."""
+
+    scopes: tuple[str, ...]
+    roles: Mapping[str, tuple[str, ...]]
+
+
+@dataclass(frozen=True)
+class OAuthTexts:
+    """The texts of the page in one language: key -> text, right -> text."""
+
+    page: Mapping[str, str] = field(default_factory=dict)
+    scopes: Mapping[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class OAuthDoor:
+    """What the installed profile gives whoever draws the page and gives
+    the tokens (app/profile/registry.py register_oauth): the rights and
+    roles, the texts by language, the frame of the page or None."""
+
+    grants: OAuthGrants
+    texts: Mapping[str, OAuthTexts]
+    page: str | None
+
+
+def _names(value: Any, what: str) -> tuple[list[str], list[str]]:
+    """A list of names: the good ones, and the problems of the rest."""
+    if not isinstance(value, list) or not value:
+        return [], [f"{what} must be a list of at least one name"]
+    good: list[str] = []
+    problems: list[str] = []
+    for item in value:
+        if not isinstance(item, str) or not NAME.fullmatch(item):
+            problems.append(
+                f"{what}: {item!r} is no name -- lower-case letters, digits "
+                f"and _ . : -, at most 64"
+            )
+        elif item in good:
+            problems.append(f"{what}: {item!r} is named twice")
+        else:
+            good.append(item)
+    return good, problems
+
+
+def grants_problems(section: Any) -> tuple[OAuthGrants | None, list[str]]:
+    """The section `oauth` of types.yaml: the grants, or None, and every
+    problem of it (the header) -- each names its place, `oauth.<...>`."""
+    if not isinstance(section, dict):
+        return None, [
+            f"{OAUTH_KEY} must be a mapping {{{SCOPES}: [...], {ROLES}: "
+            f"{{...}}}}, got {type(section).__name__}"
+        ]
+    problems = [
+        f"{OAUTH_KEY}: unknown key {key!r}; expected only: {SCOPES}, {ROLES}"
+        for key in section if key not in (SCOPES, ROLES)
+    ]
+    scopes, found = _names(section.get(SCOPES), f"{OAUTH_KEY}.{SCOPES}")
+    problems += found
+    roles: dict[str, tuple[str, ...]] = {}
+    given = section.get(ROLES)
+    if not isinstance(given, dict) or not given:
+        problems.append(
+            f"{OAUTH_KEY}.{ROLES} must map at least one role to the rights it "
+            f"may give"
+        )
+        given = {}
+    for role, rights in given.items():
+        if not isinstance(role, str) or not NAME.fullmatch(role):
+            problems.append(
+                f"{OAUTH_KEY}.{ROLES}: {role!r} is no name -- lower-case "
+                f"letters, digits and _ . : -, at most 64"
+            )
+            continue
+        names, found = _names(rights, f"{OAUTH_KEY}.{ROLES}.{role}")
+        problems += found
+        problems += [
+            f"{OAUTH_KEY}.{ROLES}.{role}: {name!r} is no right of "
+            f"{OAUTH_KEY}.{SCOPES}"
+            for name in names if name not in scopes
+        ]
+        roles[role] = tuple(names)
+    if problems:
+        return None, problems
+    return OAuthGrants(scopes=tuple(scopes), roles=roles), []
+
+
+def _text_problem(value: Any, names: frozenset[str]) -> str | None:
+    """Why a text of the page is refused: not a string with words, a brace
+    that does not parse, a name it may not take, a format."""
+    if not isinstance(value, str):
+        return f"must be a string, got {type(value).__name__}"
+    if not value.strip():
+        return "is blank"
+    try:
+        named = placeholders(value)
+    except ValueError:
+        return "has a brace that is no placeholder -- a literal brace is doubled"
+    for name, spec, conversion in named:
+        if name not in names:
+            allowed = ", ".join(f"{{{n}}}" for n in sorted(names)) or "nothing"
+            return f"names {{{name}}}: it may name {allowed}"
+        if spec or conversion:
+            return f"gives {{{name}}} a format: a text takes none"
+    return None
+
+
+def texts_problems(section: Any) -> tuple[OAuthTexts, list[tuple[str, str]]]:
+    """The section `oauth:` of one sheet: its good texts, and every problem
+    as (its place, the problem)."""
+    if not isinstance(section, dict):
+        return OAuthTexts(), [(
+            OAUTH_KEY,
+            f"{OAUTH_KEY} must map the keys of the page to texts, got "
+            f"{type(section).__name__}",
+        )]
+    problems: list[tuple[str, str]] = []
+    page: dict[str, str] = {}
+    scopes: dict[str, str] = {}
+    for key, value in section.items():
+        where = f"{OAUTH_KEY}.{key}"
+        if key == SCOPES:
+            if not isinstance(value, dict):
+                problems.append((where, f"{where} must map rights to texts"))
+                continue
+            for right, text in value.items():
+                at = f"{where}.{right}"
+                if not isinstance(right, str) or not NAME.fullmatch(right):
+                    problems.append((at, f"{at}: {right!r} is no name of a right"))
+                elif (problem := _text_problem(text, frozenset())) is not None:
+                    problems.append((at, f"{at} {problem}"))
+                else:
+                    scopes[right] = text
+        elif key not in PAGE_TEXTS:
+            problems.append((
+                where,
+                f"{OAUTH_KEY}: unknown key {key!r}; expected only: "
+                f"{', '.join((*PAGE_TEXTS, SCOPES))}",
+            ))
+        elif (problem := _text_problem(value, frozenset({CLIENT}))) is not None:
+            problems.append((where, f"{where} {problem}"))
+        else:
+            page[key] = value
+    return OAuthTexts(page=page, scopes=scopes), problems
+
+
+def page_problems(frame: str) -> list[str]:
+    """Why the frame of the page is refused, each: its HTML (the rule of
+    the frame of a letter, as a page's), its {content} -- exactly one --,
+    a placeholder it may not name or with a format."""
+    problem = email_html_problem(frame, kind="page")
+    if problem is not None:
+        return [problem]
+    named = placeholders(frame)
+    problems: list[str] = []
+    contents = sum(1 for name, _spec, _conversion in named if name == CONTENT)
+    if contents != 1:
+        problems.append(
+            f"holds {{{CONTENT}}} {contents} times -- exactly once: where "
+            f"the page goes"
+        )
+    for name, spec, conversion in named:
+        if name not in PAGE_PLACEHOLDERS:
+            problems.append(
+                f"names {{{name}}}: the frame of the page names only "
+                f"{', '.join(sorted(PAGE_PLACEHOLDERS))}"
+            )
+        elif spec or conversion:
+            problems.append(f"gives {{{name}}} a format: the frame takes none")
+    return problems
+
+
+def oauth_texts_problems(
+    texts: Mapping[str, OAuthTexts],
+    languages: Sequence[str],
+    scopes: Sequence[str] | None,
+    label: str,
+) -> list[str]:
+    """What the texts of the page miss for `languages`: every key of the
+    page and the text of every right of `scopes` -- the profile's -- in
+    each language. `scopes` None: no profile (`comms validate --texts`):
+    the texts of the rights that any language has, in each; and texts
+    with no section anywhere ask nothing -- a set may serve a product
+    without the door. One problem per language and key. The one rule of
+    the start and of `comms validate --languages`."""
+    if scopes is None and not texts:
+        return []
+    rights = sorted(
+        set(scopes) if scopes is not None
+        else {right for each in texts.values() for right in each.scopes}
+    )
+    problems: list[str] = []
+    for language in languages:
+        given = texts.get(language, OAuthTexts())
+        missing = [key for key in PAGE_TEXTS if key not in given.page] + [
+            f"{SCOPES}.{right}" for right in rights if right not in given.scopes
+        ]
+        problems += [
+            f"{label}/{language}.yaml: {OAUTH_KEY}.{key} is missing -- the "
+            f"page of the AI clients' door is in every language of LANGUAGES"
+            for key in missing
+        ]
+    return problems

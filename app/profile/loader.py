@@ -11,8 +11,10 @@
 # tests):
 #
 #   types.yaml  -- {version: 2, types: {type_key: {field: value}}}.
-#                  Top-level keys are exactly `version` and `types`,
-#                  plus the reserved `x-...` namespace.
+#                  Top-level keys are `version`, `types` and, optional,
+#                  `oauth` -- the rights and roles of the door of the AI
+#                  clients (O-2, app/profile/oauth.py) --, plus the
+#                  reserved `x-...` namespace.
 #   templates/{locale}.yaml -- {type: {channel: {field: template_str}}},
 #                  1:1 with registry.register_templates.
 #
@@ -268,6 +270,18 @@ from app.profile.email_html import (
     frame_string_problem,
     frame_strings_named,
 )
+from app.profile.oauth import (
+    OAUTH_KEY,
+    PAGE_FILE,
+    SCOPES,
+    OAuthDoor,
+    OAuthGrants,
+    OAuthTexts,
+    grants_problems,
+    oauth_texts_problems,
+    page_problems,
+    texts_problems,
+)
 from app.profile.registry import (
     Decided,
     Delivery,
@@ -301,7 +315,8 @@ SCHEMA_VERSION = 2
 # Top-level keys of types.yaml besides the x- namespace.
 _VERSION_KEY = "version"
 _TYPES_KEY = "types"
-_TOP_LEVEL_KEYS = (_TYPES_KEY, _VERSION_KEY)
+# `oauth` (O-2): optional, the rights and roles of the AI clients' door.
+_TOP_LEVEL_KEYS = (_TYPES_KEY, _VERSION_KEY, OAUTH_KEY)
 
 # Reserved extension namespace: tolerated, fenced, dropped.
 _EXTENSION_PREFIX = "x-"
@@ -530,6 +545,9 @@ class RawProfile:
     # Where the templates came from, as a finding names it: the
     # profile's templates/, or the set of TEMPLATES_TEXTS_DIR (D).
     templates_label: str = _TEMPLATES_SUBDIR
+    # The frame of the page of the AI clients' door (O-2): oauth_page.html
+    # beside the sheets, its text as read; None when there is none.
+    oauth_page: str | None = None
 
 
 class ProfileSource(Protocol):
@@ -712,6 +730,9 @@ class FileProfileSource:
             templates_dir, label, violations,
         )
         email_frame = self._read_frame(templates_dir, label, violations)
+        oauth_page = self._read_frame(
+            templates_dir, label, violations, PAGE_FILE,
+        )
         # A directory beside types.yaml and templates/ is no part of the
         # profile -- `template/` may be templates/ mistyped. Said, not
         # refused: in v3 a refused profile is a comms that does not start,
@@ -734,6 +755,7 @@ class FileProfileSource:
             problems=tuple(violations),
             templates_label=label,
             email_frame=email_frame,
+            oauth_page=oauth_page,
         )
 
     @classmethod
@@ -757,8 +779,10 @@ class FileProfileSource:
             if path.name.startswith("."):
                 continue
             where = f"{label}/{path.name}"
-            if path.name == FRAME_FILE and path.is_file():
-                continue  # the frame of a letter (M-1, _read_frame)
+            if path.name in (FRAME_FILE, PAGE_FILE) and path.is_file():
+                # The frame of a letter (M-1) and of the page of the AI
+                # clients' door (O-2): _read_frame.
+                continue
             if not (path.is_file() and path.suffix == ".yaml"):
                 violations.append(Violation(
                     where, "", "",
@@ -781,19 +805,21 @@ class FileProfileSource:
     @staticmethod
     def _read_frame(
         directory: Path, label: str, violations: list[Violation],
+        name: str = FRAME_FILE,
     ) -> str | None:
-        """The frame of a letter (M-1): email_frame.html beside the sheets
-        of `directory` -- the only file there that is no <locale>.yaml --,
-        its text, or None when there is none. Its checks are
-        _parse_templates'."""
-        path = directory / FRAME_FILE
+        """A frame beside the sheets of `directory` -- of a letter (M-1),
+        email_frame.html; of the page of the AI clients' door (O-2),
+        `name` oauth_page.html: the only files there that are no
+        <locale>.yaml --, its text, or None when there is none. Its checks
+        are _parse_templates'."""
+        path = directory / name
         if not path.is_file():
             return None
         try:
             return path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as exc:
             violations.append(Violation(
-                f"{label}/{FRAME_FILE}", "", "",
+                f"{label}/{name}", "", "",
                 f"cannot be read as UTF-8 text ({type(exc).__name__})",
             ))
             return None
@@ -1232,6 +1258,12 @@ class Profile:
     # app/engine/formatters.py EmailFormatter).
     email_frame: str | None = None
     email_frame_strings: dict[str, dict[str, str]] = field(default_factory=dict)
+    # The door of the AI clients (O-2, app/profile/oauth.py): the rights
+    # and roles of types.yaml `oauth` -- None, no section --, the texts of
+    # the page by locale, the frame of the page.
+    oauth: OAuthGrants | None = None
+    oauth_texts: dict[str, OAuthTexts] = field(default_factory=dict)
+    oauth_page: str | None = None
 
 
 def parse_profile(
@@ -1266,14 +1298,51 @@ def parse_profile(
             f"holds the strings of the frame of a letter -- name the type "
             f"otherwise",
         ))
+    if OAUTH_KEY in declared:
+        violations.append(Violation(
+            _TYPES_FILE, OAUTH_KEY, "",
+            f"type {OAUTH_KEY!r}: the name is the section of a sheet that "
+            f"holds the texts of the page of the AI clients' door -- name "
+            f"the type otherwise",
+        ))
+    grants = _parse_grants(body, violations)
     texts = _parse_templates(raw, declared, violations)
+    if grants is not None:
+        # A text of a right the profile does not declare: a typo, as a
+        # template of a type it does not declare.
+        for locale in sorted(texts.oauth_texts):
+            for right in sorted(texts.oauth_texts[locale].scopes):
+                if right not in grants.scopes:
+                    violations.append(Violation(
+                        f"{raw.templates_label}/{locale}.yaml", OAUTH_KEY,
+                        f"{SCOPES}.{right}",
+                        f"{OAUTH_KEY}.{SCOPES}.{right}: no right of "
+                        f"{_TYPES_FILE} {OAUTH_KEY}.{SCOPES}",
+                    ))
     _raise_if_any(violations)
     return Profile(
         types=declared, templates=texts.templates,
         templates_label=raw.templates_label,
         email_frame=raw.email_frame,
         email_frame_strings=texts.frame_strings,
+        oauth=grants,
+        oauth_texts=texts.oauth_texts,
+        oauth_page=raw.oauth_page,
     )
+
+
+def _parse_grants(
+    body: dict[Any, Any], violations: list[Violation],
+) -> OAuthGrants | None:
+    """The section `oauth` of types.yaml (O-2): the rights and roles, or
+    None -- no section, or a broken one, its problems named."""
+    if OAUTH_KEY not in body:
+        return None
+    grants, problems = grants_problems(body[OAUTH_KEY])
+    violations.extend(
+        Violation(_TYPES_FILE, OAUTH_KEY, "", problem) for problem in problems
+    )
+    return grants
 
 
 @dataclass(frozen=True)
@@ -1283,6 +1352,8 @@ class _Texts:
 
     templates: dict[str, TemplateTree]
     frame_strings: dict[str, dict[str, str]]
+    # The texts of the page of the AI clients' door by locale (O-2).
+    oauth_texts: dict[str, OAuthTexts] = field(default_factory=dict)
 
 
 def _parse_templates(
@@ -1298,6 +1369,7 @@ def _parse_templates(
     label = raw.templates_label
     templates: dict[str, TemplateTree] = {}
     frame_strings: dict[str, dict[str, str]] = {}
+    oauth_texts: dict[str, OAuthTexts] = {}
     for locale, doc in raw.templates_by_locale.items():
         if isinstance(doc, dict) and FRAME_KEY in doc:
             # The strings of the frame: a section of the sheet, no type.
@@ -1305,12 +1377,24 @@ def _parse_templates(
             frame_strings[locale] = _parse_frame_strings(
                 locale, doc.pop(FRAME_KEY), violations, label,
             )
+        if isinstance(doc, dict) and OAUTH_KEY in doc:
+            # The texts of the page of the AI clients' door (O-2): a
+            # section of the sheet, no type.
+            doc = dict(doc)
+            oauth_texts[locale] = _parse_oauth_texts(
+                locale, doc.pop(OAUTH_KEY), violations, label,
+            )
         templates[locale] = _parse_template_tree(
             locale, doc, types, violations, label,
         )
     violations.extend(
         _frame_violations(raw.email_frame, frame_strings, templates, label),
     )
+    if raw.oauth_page is not None:
+        violations.extend(
+            Violation(f"{label}/{PAGE_FILE}", "", "", f"{PAGE_FILE} {problem}")
+            for problem in page_problems(raw.oauth_page)
+        )
     for locale, default, type_key, problem in _telegram_markup_problems(templates):
         violations.append(Violation(
             f"{label}/{locale}.yaml", type_key, _TELEGRAM_TEXT,
@@ -1318,7 +1402,25 @@ def _parse_templates(
             f"{_recipient(locale, default)}: {problem}",
         ))
     violations.extend(_language_problems(templates, label))
-    return _Texts(templates=templates, frame_strings=frame_strings)
+    return _Texts(
+        templates=templates, frame_strings=frame_strings,
+        oauth_texts=oauth_texts,
+    )
+
+
+def _parse_oauth_texts(
+    locale: str, section: Any, violations: list[Violation], label: str,
+) -> OAuthTexts:
+    """The section `oauth:` of one sheet (O-2, app/profile/oauth.py
+    texts_problems), under the domain fence of every text of a profile.
+    The texts found good."""
+    where = f"{label}/{locale}.yaml"
+    _fence(violations, where, OAUTH_KEY, "", section, OAUTH_KEY)
+    texts, problems = texts_problems(section)
+    violations.extend(
+        Violation(where, OAUTH_KEY, place, problem) for place, problem in problems
+    )
+    return texts
 
 
 def _parse_frame_strings(
@@ -2532,6 +2634,8 @@ def validate_profile(
         return tuple(texts_coverage_problems(
             profile.templates, languages,
             frame=profile.email_frame, frame_strings=profile.email_frame_strings,
+            oauth_texts=profile.oauth_texts,
+            scopes=profile.oauth.scopes if profile.oauth is not None else None,
         ))
     return ()
 
@@ -2564,6 +2668,9 @@ def validate_texts(
             email_frame=FileProfileSource._read_frame(
                 directory, _TEXTS_LABEL, violations,
             ),
+            oauth_page=FileProfileSource._read_frame(
+                directory, _TEXTS_LABEL, violations, PAGE_FILE,
+            ),
         )
         parsed = _parse_templates(raw, None, violations)
         try:
@@ -2574,6 +2681,7 @@ def validate_texts(
         return tuple(texts_coverage_problems(
             parsed.templates, languages,
             frame=raw.email_frame, frame_strings=parsed.frame_strings,
+            oauth_texts=parsed.oauth_texts,
         ))
     return ()
 
@@ -2584,6 +2692,8 @@ def texts_coverage_problems(
     *,
     frame: str | None = None,
     frame_strings: Mapping[str, Mapping[str, str]] | None = None,
+    oauth_texts: Mapping[str, OAuthTexts] | None = None,
+    scopes: Sequence[str] | None = None,
 ) -> list[str]:
     """What a set of texts (D) misses for the instance: every channel of
     every type that has a sheet in any language of the set, in every
@@ -2596,7 +2706,11 @@ def texts_coverage_problems(
     every string the frame names ({frame_<name>}) in every language --
     its key, not its value: a string whose variable a letter lacks drops
     out at the send (M-2), it is there all the same. One problem per
-    language and string."""
+    language and string. With the texts of the page of the AI clients'
+    door (O-2): their coverage too, by the one rule of the start and of
+    `comms validate --languages` (app/profile/oauth.py
+    oauth_texts_problems) -- `scopes` the profile's rights, None with no
+    profile or no door."""
     needed = sorted({
         (type_key, channel)
         for tree in templates.values()
@@ -2611,6 +2725,10 @@ def texts_coverage_problems(
         for type_key, channel in needed
         if channel not in templates.get(language, {}).get(type_key, {})
     ]
+    if oauth_texts is not None or scopes is not None:
+        problems += oauth_texts_problems(
+            oauth_texts or {}, languages, scopes, _TEXTS_LABEL,
+        )
     if frame is None:
         return problems
     strings = frame_strings or {}
@@ -2695,6 +2813,13 @@ def install_profile(
             locale, tree, source=f"{profile.templates_label}/{locale}.yaml",
         )
     target.register_frame(profile.email_frame, profile.email_frame_strings)
+    target.register_oauth(
+        None if profile.oauth is None
+        else OAuthDoor(
+            grants=profile.oauth, texts=dict(profile.oauth_texts),
+            page=profile.oauth_page,
+        ),
+    )
     logger.info(
         "profile_installed",
         types=len(profile.types),
@@ -2782,6 +2907,26 @@ def login_letter_problems(
     return problems
 
 
+def _oauth_option_problem(profile: Profile, door: bool) -> str | None:
+    """The section `oauth` of the profile against the option (O-2, the form
+    of 4.6 section 9) -- at the start, where the option is known: the
+    section with the option off, the option without the section."""
+    if profile.oauth is not None and not door:
+        return (
+            f"the profile declares the rights and roles of the AI clients' "
+            f"door ({_TYPES_FILE} {OAUTH_KEY}), and OAUTH_ENABLED=false: switch "
+            f"the option {OAUTH_KEY} on for this instance, or take the section "
+            f"out of the profile"
+        )
+    if profile.oauth is None and door:
+        return (
+            f"OAUTH_ENABLED=true, and the profile declares no {OAUTH_KEY} in "
+            f"{_TYPES_FILE}: the door of the AI clients has no rights to give "
+            f"-- declare its scopes and roles"
+        )
+    return None
+
+
 def install_profile_from_settings() -> bool:
     """Startup entry point: load the profile from TEMPLATES_DIR -- its
     templates from TEMPLATES_TEXTS_DIR instead when that is set (D), the
@@ -2824,16 +2969,37 @@ def install_profile_from_settings() -> bool:
             else None
         ),
     )
+    # The door of the AI clients (O-2, the form of 4.6 section 9): its
+    # rights and roles with the option, and the option with them.
+    door = settings.oauth_enabled == "true"
+    oauth_problem = _oauth_option_problem(profile, door)
+    if oauth_problem is not None:
+        raise ProfileError(oauth_problem, (oauth_problem,))
     if texts is not None:
         coverage = texts_coverage_problems(
             profile.templates, settings.languages.split(","),
             frame=profile.email_frame,
             frame_strings=profile.email_frame_strings,
+            oauth_texts=profile.oauth_texts if door else None,
+            scopes=profile.oauth.scopes if door and profile.oauth else None,
         )
         if coverage:
             raise ProfileError(
                 f"the set of texts ({_TEXTS_LABEL}) does not cover the "
                 f"instance's languages:\n  " + "\n  ".join(coverage),
+                tuple(coverage),
+            )
+    elif door and profile.oauth is not None:
+        # The page in every language from the profile's templates/ too:
+        # the same rule as a set's (texts_coverage_problems).
+        coverage = oauth_texts_problems(
+            profile.oauth_texts, settings.languages.split(","),
+            profile.oauth.scopes, profile.templates_label,
+        )
+        if coverage:
+            raise ProfileError(
+                f"the texts of the profile ({profile.templates_label}) do not "
+                f"cover the instance's languages:\n  " + "\n  ".join(coverage),
                 tuple(coverage),
             )
     if settings.login_email_enabled == "true":
