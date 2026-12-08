@@ -6,8 +6,10 @@ first address of the door it has no route: every path and every method is
 404, the option `oauth` on or off. No route of the comms API is in it, and
 it imports nothing of app/api. Its compose healthcheck counts the 404 as
 alive and anything else -- no answer among it -- as dead. It is stopped for
-a migration (primer.yaml `stop_for_migrate`), and it does not name the
-seam of the product's storage: the machine would put it on that network.
+a migration (primer.yaml `stop_for_migrate`). Since O-1b it starts on its
+own keys alone (app/core/config.py PROCESS_KEYS; the table's own guard is
+tests/test_process_keys.py): here it is started on them and on nothing
+else, it refuses without its role and in another one.
 
 The process is started here by the command of the compose file, as it is
 but its host and port, in a fresh interpreter -- with the option off and
@@ -17,7 +19,9 @@ and against the stopped one.
 Mutations (one run, each red here): a router of the API in app/auth.py
 (M10), a /health of its own (M11), comms-auth out of `stop_for_migrate`
 (M12), a healthcheck that always exits 0 (M13), the storage's seam in its
-environment (M14), a port published (M15).
+environment (M14), a port published (M15); O-1b: comms-auth back on the
+anchor (Mb1), its role dropped from compose (Mb3), the lifespan's check of
+the role removed (Mb3b).
 """
 
 import json
@@ -35,6 +39,7 @@ from typing import Any
 import pytest
 import yaml
 
+from app.core.config import AUTH_PROCESS, PROCESS_KEYS
 from app.core.logging import LOG_CTX, LOG_FIELDS, RELEASE_VARIABLE
 from tests.conftest import REPO_ROOT
 
@@ -50,21 +55,40 @@ _STORAGE = "PRODUCT_STORAGE_ADDRESS"
 _PORT = "8001"
 _RELEASE = "o-1-probe"
 
-# The option on, as a box has it: the sign-in by a code (the channel email
-# on, its keys, the pepper) and the three keys of the door.
-_OAUTH_ON = {
-    "OAUTH_ENABLED": "true",
-    "OAUTH_CLIENT_HOSTS": "claude.ai,chatgpt.com",
-    "OAUTH_ISSUER": "https://auth.unit.example/",
-    "OAUTH_RESOURCE_URL": "https://api.unit.example/mcp",
+# Its keys as a box gives them (O-1b): the option off -- the machine's
+# literal in its keys, no sign-in --; the option on -- the sign-in by a
+# code on, the three keys of the door. Nothing else: no key of another
+# process.
+_LITERAL = "primer-switched-off"
+_OPTIONS = {
+    "off": {
+        "OAUTH_ENABLED": "false",
+        "OAUTH_CLIENT_HOSTS": _LITERAL,
+        "OAUTH_ISSUER": _LITERAL,
+        "OAUTH_RESOURCE_URL": _LITERAL,
+        "LOGIN_ENABLED": "false",
+        "LOGIN_EMAIL_ENABLED": "false",
+    },
+    "on": {
+        "OAUTH_ENABLED": "true",
+        "OAUTH_CLIENT_HOSTS": "claude.ai,chatgpt.com",
+        "OAUTH_ISSUER": "https://auth.unit.example/",
+        "OAUTH_RESOURCE_URL": "https://api.unit.example/mcp",
+        "LOGIN_ENABLED": "false",
+        "LOGIN_EMAIL_ENABLED": "true",
+    },
+}
+
+# The option on in the suite's own, shared environment (TestTheRoutes):
+# the sign-in by a code, its channel and the three keys of the door.
+_SHARED_ON = {
+    **{k: v for k, v in _OPTIONS["on"].items() if k.startswith("OAUTH_")},
     "EMAIL_ENABLED": "true",
     "EMAIL_MAILGUN_API_KEY": "key-unit-comms-auth",
     "EMAIL_MAILGUN_DOMAIN": "mail.example.test",
     "EMAIL_FROM_ADDRESS": "noreply@mail.example.test",
-    "LOGIN_EMAIL_ENABLED": "true",
     "LOGIN_CODE_PEPPER": "unit-comms-auth-pepper",
 }
-_OPTIONS = {"off": {"OAUTH_ENABLED": "false"}, "on": _OAUTH_ON}
 
 # Paths of every kind: the root, the machine's two, the API's, the door's
 # own to come (section 2 of the form), one of nothing.
@@ -95,17 +119,20 @@ class TestTheService:
         assert _AUTH["networks"] == ["default", "comms-internal"]
         assert _AUTH["restart"] == "unless-stopped"
 
-    def test_its_environment_is_the_anchors_without_the_storage(self) -> None:
-        """M14. Every key every process reads, the storage's seam aside --
-        named by each of the three that read it (the machine puts a
-        service naming it on the product's storage network). The pair: the
-        three name it, and the environment is not empty."""
-        worker = _SERVICES["comms-worker"]["environment"]
-        anchor = {key: value for key, value in worker.items() if key != _STORAGE}
-        assert "COMMS_SERVICE_TOKEN" in anchor and "OAUTH_ENABLED" in anchor
-        assert _AUTH["environment"] == anchor
+    def test_its_environment_is_its_own(self) -> None:
+        """M14, Mb1. Its role and the keys of its role, each from the key of
+        `env` of its name -- not the anchor (was "the anchor without the
+        storage's seam", O-1, until O-1b gave it its own keys). The pair:
+        the three shared processes name the storage's seam, and the
+        anchor's service token, which comms-auth does not."""
+        assert _AUTH["environment"] == {
+            "COMMS_PROCESS": AUTH_PROCESS,
+            **{key: f"${{{key}:?}}" for key in PROCESS_KEYS[AUTH_PROCESS]},
+        }
         for name in ("comms-app", "comms-worker", "comms-consumer"):
-            assert _SERVICES[name]["environment"][_STORAGE] == f"${{{_STORAGE}:?}}"
+            environment = _SERVICES[name]["environment"]
+            assert environment[_STORAGE] == f"${{{_STORAGE}:?}}"
+            assert "COMMS_SERVICE_TOKEN" in environment
 
     def test_it_is_stopped_for_a_migration(self) -> None:
         """M12. And it is no reader of the profile yet: no kind of data
@@ -154,9 +181,12 @@ print(json.dumps({
 
 
 def _env(option: str) -> dict[str, str]:
+    """What compose gives comms-auth (O-1b), and what the image does: its
+    role, its keys, the release; nothing of the suite's environment."""
     return {
-        **os.environ, **_OPTIONS[option], RELEASE_VARIABLE: _RELEASE,
-        "PYTHONPATH": str(REPO_ROOT),
+        "PATH": os.environ["PATH"], "PYTHONPATH": str(REPO_ROOT),
+        RELEASE_VARIABLE: _RELEASE, "COMMS_PROCESS": AUTH_PROCESS,
+        **_OPTIONS[option],
     }
 
 
@@ -165,9 +195,17 @@ class TestTheRoutes:
     def test_no_route_and_nothing_of_the_api(self, option: str) -> None:
         """M10. The door has no route, with the option off and on, and
         imports nothing of app/api. The pair: the walk sees the API's
-        routes in the same process -- /health and the inbox among them."""
+        routes in the same process -- /health and the inbox among them;
+        the process is the suite's, shared, where the API's modules
+        import."""
+        env = {
+            **os.environ, RELEASE_VARIABLE: _RELEASE, "PYTHONPATH": str(REPO_ROOT),
+            "OAUTH_ENABLED": _OPTIONS[option]["OAUTH_ENABLED"],
+            "LOGIN_EMAIL_ENABLED": _OPTIONS[option]["LOGIN_EMAIL_ENABLED"],
+            **(_SHARED_ON if option == "on" else {}),
+        }
         done = subprocess.run(
-            [sys.executable, "-c", _PROBE], cwd=REPO_ROOT, env=_env(option),
+            [sys.executable, "-c", _PROBE], cwd=REPO_ROOT, env=env,
             capture_output=True, text=True, timeout=120, check=False,
         )
         assert done.returncode == 0, done.stderr
@@ -276,16 +314,41 @@ class TestTheProcess:
         (started,) = [line for line in lines if line["msg"] == "comms_auth_started"]
         assert started[LOG_CTX] == {"oauth": _OPTIONS[option]["OAUTH_ENABLED"]}
 
-    def test_without_the_release_it_refuses(self, tmp_path: Path) -> None:
+    def test_without_its_role_it_refuses(self) -> None:
+        """Mb3. Its keys without COMMS_PROCESS: the shared rule, which asks
+        for what comms-auth is not given -- refused at its start."""
+        env = _env("off")
+        env.pop("COMMS_PROCESS")
+        done = _start(env)
+        assert done.returncode != 0
+        assert "DATABASE_URL is required." in done.stdout + done.stderr
+
+    def test_in_the_shared_role_it_refuses(self) -> None:
+        """Mb3b. The suite's whole environment -- every key of the shared
+        role -- and no COMMS_PROCESS: the settings start, and comms-auth
+        refuses to serve on them, naming the role."""
+        env = {**os.environ, RELEASE_VARIABLE: _RELEASE, "PYTHONPATH": str(REPO_ROOT)}
+        env.pop("COMMS_PROCESS", None)
+        done = _start(env)
+        assert done.returncode != 0
+        assert "this process is 'shared'" in done.stdout + done.stderr
+
+    def test_without_the_release_it_refuses(self) -> None:
         """LACK: as every process of comms -- no release, no start."""
-        env = {**_env("off")}
+        env = _env("off")
         env.pop(RELEASE_VARIABLE)
-        command = list(_AUTH["command"])
-        command[command.index("--port") + 1] = str(_free_port())
-        command[command.index("--host") + 1] = "127.0.0.1"
-        done = subprocess.run(
-            [sys.executable, "-m", *command], cwd=REPO_ROOT, env=env,
-            capture_output=True, text=True, timeout=60, check=False,
-        )
+        done = _start(env)
         assert done.returncode != 0
         assert f"{RELEASE_VARIABLE} is not set" in done.stdout + done.stderr
+
+
+def _start(env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    """The compose command, its host and port aside, run to its end: a
+    start that is refused ends by itself."""
+    command = list(_AUTH["command"])
+    command[command.index("--port") + 1] = str(_free_port())
+    command[command.index("--host") + 1] = "127.0.0.1"
+    return subprocess.run(
+        [sys.executable, "-m", *command], cwd=REPO_ROOT, env=env,
+        capture_output=True, text=True, timeout=60, check=False,
+    )

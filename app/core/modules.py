@@ -322,56 +322,78 @@ def module_problems(values: Mapping[str, str | None]) -> list[str]:
     known, so a module's need of it is not judged -- nor a module's need
     of another module whose flag is such (_modules_any_problem).
     """
-    problems: list[str] = []
-    for spec in MODULE_SPECS:
-        flag = values.get(spec.flag)
-        if flag not in FLAG_VALUES:
-            problems.append(_flag_problem(spec, flag))
-            continue
-        if flag == "false":
-            # Switched off: nothing of the module is read.
-            continue
+    return [
+        problem for spec in MODULE_SPECS for problem in _spec_problems(spec, values)
+    ]
 
-        lines: list[str] = []
-        channels_on = True
-        for channel in spec.channels:
-            channel_flag = channel_spec(channel).flag
-            if values.get(channel_flag or "") != "true":
-                channels_on = False
-            if values.get(channel_flag or "") == "false":
-                lines.append(
-                    f"  needs channel '{channel}', which is switched off "
-                    f"({channel_flag}=false)"
-                )
-        lines.extend(_modules_any_problem(spec, values))
-        for key, check in spec.channel_key_checks if channels_on else ():
-            value = values.get(key) or ""
-            problem = check(value) if value else None
-            if problem is not None:
-                lines.append(f"  {key}: {problem}")
-        missing = [key for key in spec.keys if (values.get(key) or "") == ""]
-        if missing:
-            lines.append(f"  missing: {', '.join(missing)}")
-        lines.extend(
-            f"  {key} consists only of whitespace"
-            for key in spec.keys
-            if key not in missing and (values.get(key) or "").strip() == ""
-        )
-        if not lines:
-            continue
-        needs = ", ".join(
-            f"{channel_spec(channel).flag}=true" for channel in spec.channels
-        )
-        if spec.modules_any:
-            either = ", ".join(
-                f"{module_spec(name).flag}=true" for name in spec.modules_any
+
+def module_problems_of(name: str, values: Mapping[str, str | None]) -> list[str]:
+    """The rule of the module `name` alone, and of the flags of the modules
+    it needs (modules_any) -- each exactly true or false -- but not of
+    their keys or channels: the start of comms-auth (O-1b), which reads
+    `oauth` and, of the sign-ins, only whether each is on. The rest of
+    the instance is held by the start of the shared processes."""
+    spec = module_spec(name)
+    needed = [module_spec(other) for other in spec.modules_any]
+    return [
+        *(
+            _flag_problem(other, values.get(other.flag))
+            for other in needed
+            if values.get(other.flag) not in FLAG_VALUES
+        ),
+        *_spec_problems(spec, values),
+    ]
+
+
+def _spec_problems(spec: ModuleSpec, values: Mapping[str, str | None]) -> list[str]:
+    """The problem of one module -- none, or one: its flag's, or every line
+    of what it needs and holds (module_problems)."""
+    flag = values.get(spec.flag)
+    if flag not in FLAG_VALUES:
+        return [_flag_problem(spec, flag)]
+    if flag == "false":
+        # Switched off: nothing of the module is read.
+        return []
+
+    lines: list[str] = []
+    channels_on = True
+    for channel in spec.channels:
+        channel_flag = channel_spec(channel).flag
+        if values.get(channel_flag or "") != "true":
+            channels_on = False
+        if values.get(channel_flag or "") == "false":
+            lines.append(
+                f"  needs channel '{channel}', which is switched off "
+                f"({channel_flag}=false)"
             )
-            needs = " and ".join(part for part in (needs, f"one of {either}") if part)
-        problems.append("\n".join([
-            f"option '{spec.name}' is misconfigured:",
-            *lines,
-            f"  {spec.flag}=true: set {needs} and every key of "
-            f"'{spec.name}' ({', '.join(spec.keys)}), or set "
-            f"{spec.flag}=false if this deploy has no {spec.name}.",
-        ]))
-    return problems
+    lines.extend(_modules_any_problem(spec, values))
+    for key, check in spec.channel_key_checks if channels_on else ():
+        value = values.get(key) or ""
+        problem = check(value) if value else None
+        if problem is not None:
+            lines.append(f"  {key}: {problem}")
+    missing = [key for key in spec.keys if (values.get(key) or "") == ""]
+    if missing:
+        lines.append(f"  missing: {', '.join(missing)}")
+    lines.extend(
+        f"  {key} consists only of whitespace"
+        for key in spec.keys
+        if key not in missing and (values.get(key) or "").strip() == ""
+    )
+    if not lines:
+        return []
+    needs = ", ".join(
+        f"{channel_spec(channel).flag}=true" for channel in spec.channels
+    )
+    if spec.modules_any:
+        either = ", ".join(
+            f"{module_spec(name).flag}=true" for name in spec.modules_any
+        )
+        needs = " and ".join(part for part in (needs, f"one of {either}") if part)
+    return ["\n".join([
+        f"option '{spec.name}' is misconfigured:",
+        *lines,
+        f"  {spec.flag}=true: set {needs} and every key of "
+        f"'{spec.name}' ({', '.join(spec.keys)}), or set "
+        f"{spec.flag}=false if this deploy has no {spec.name}.",
+    ])]

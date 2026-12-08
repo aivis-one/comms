@@ -17,10 +17,13 @@
 # answers; the internet sees the same 404 everywhere, and no release or
 # commit of comms.
 #
-# The settings are imported here as in every process of comms: a
-# configuration the start refuses (app/core/config.py) refuses this
-# process too, alike. It opens no database: no process role, no engine
-# (tests/test_connection_budget.py).
+# ITS OWN KEYS (O-1b): compose starts it with COMMS_PROCESS=auth and its
+# keys alone (deploy/docker-compose.yml) -- the option `oauth` and whether
+# each sign-in is on (app/core/config.py PROCESS_KEYS); the settings, built
+# at import, refuse a key of another process given to it, naming it. And
+# it refuses to serve in another role (the lifespan below): with the
+# shared keys it would hold every secret of the instance. It opens no
+# database: no process role, no engine (tests/test_connection_budget.py).
 # =============================================================================
 
 from collections.abc import AsyncGenerator
@@ -29,7 +32,7 @@ from contextlib import asynccontextmanager
 import structlog
 from fastapi import FastAPI
 
-from app.core.config import settings
+from app.core.config import AUTH_PROCESS, settings
 from app.core.logging import setup_logging
 
 logger = structlog.get_logger()
@@ -37,9 +40,17 @@ logger = structlog.get_logger()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
-    """Logging on startup -- every line in the machine's form, with the
-    release (without PRIMER_RELEASE the process refuses to start, as every
-    process of comms); a line at the start and at the stop."""
+    """Its role first: comms-auth starts on its own keys alone (O-1b), so
+    in any other role it refuses -- before a line is written. Then logging
+    -- every line in the machine's form, with the release (without
+    PRIMER_RELEASE the process refuses to start, as every process of
+    comms); a line at the start and at the stop."""
+    if settings.comms_process != AUTH_PROCESS:
+        raise SystemExit(
+            f"comms: startup refused -- comms-auth starts with "
+            f"COMMS_PROCESS={AUTH_PROCESS}, on its own keys alone; this "
+            f"process is {settings.comms_process!r}."
+        )
     setup_logging()
     logger.info("comms_auth_started", oauth=settings.oauth_enabled)
     yield

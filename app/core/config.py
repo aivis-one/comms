@@ -28,6 +28,16 @@
 #   true: the channels and modules it needs are on and its keys set, or
 #   startup is refused naming the option and the keys, never their values.
 #
+# THE PROCESS (O-1b): COMMS_PROCESS names the keys a process starts on.
+#   Unset -- `shared` -- comms-app, comms-worker and comms-consumer: every
+#   key of the instance, every rule below, as before O-1b. `auth` --
+#   comms-auth, the process the internet reaches: its own keys alone
+#   (PROCESS_KEYS), held by its own rule (Settings._validate_auth) -- and a
+#   key of another process given to it refuses its start, naming the key,
+#   never its value: a leak of the public process gives away nothing it
+#   does not need. Any other value refuses the start, first. Compose writes
+#   `auth` for comms-auth alone (deploy/docker-compose.yml).
+#
 # LANGUAGES / DEFAULT_LANGUAGE (W4-1):
 #   The instance's languages and its default, from the passport
 #   (primer.yaml `env`, protocol 5.2.2). Both required, no default in
@@ -69,7 +79,12 @@ from app.core.channels import (
 )
 from app.core.lanes import Lane
 from app.core.languages import LANGUAGE_CODE, languages_problems
-from app.core.modules import module_env_keys, module_flag_keys, module_problems
+from app.core.modules import (
+    module_env_keys,
+    module_flag_keys,
+    module_problems,
+    module_problems_of,
+)
 
 # Valid structlog log levels.
 _VALID_LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
@@ -94,6 +109,31 @@ TELEGRAM_LOGIN_AUTHORIZE_URL = f"{TELEGRAM_LOGIN_ISSUER}/auth"
 # (app/login/telegram.py).
 TELEGRAM_LOGIN_TOKEN_URL = f"{TELEGRAM_LOGIN_ISSUER}/token"
 TELEGRAM_LOGIN_JWKS_URL = f"{TELEGRAM_LOGIN_ISSUER}/.well-known/jwks.json"
+
+
+# The processes of comms by the keys they start on (O-1b): `shared`, every
+# key of the instance -- the default, COMMS_PROCESS unset; `auth`,
+# comms-auth.
+SHARED_PROCESS = "shared"
+AUTH_PROCESS = "auth"
+PROCESSES = (SHARED_PROCESS, AUTH_PROCESS)
+
+# The keys of the instance each process but the shared one takes, and
+# nothing else: comms-auth reads the option `oauth` and, of the sign-ins,
+# whether each is on (app/core/modules.py module_problems_of). Each step
+# of 4.6 that makes it read a key adds it here and to its environment in
+# deploy/docker-compose.yml; tests/test_process_keys.py holds this table
+# to both and to primer.yaml.
+PROCESS_KEYS: dict[str, tuple[str, ...]] = {
+    AUTH_PROCESS: (
+        "OAUTH_ENABLED",
+        "OAUTH_CLIENT_HOSTS",
+        "OAUTH_ISSUER",
+        "OAUTH_RESOURCE_URL",
+        "LOGIN_ENABLED",
+        "LOGIN_EMAIL_ENABLED",
+    ),
+}
 
 
 # Pairs where one setting must not fall below another: (low, high).
@@ -209,6 +249,9 @@ class Settings(BaseSettings):
     # never mounted (app/main.py), every log line is the machine's JSON
     # (app/core/logging.py).
     log_level: str = "INFO"
+    # The keys this process starts on (O-1b, the header): `shared` unless
+    # compose says `auth`.
+    comms_process: str = SHARED_PROCESS
 
     # -- Database (dedicated comms database inside the product Postgres) --
     database_url: str = Field(default="", repr=False)
@@ -681,7 +724,17 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _validate(self) -> "Settings":
-        """Validate values; DATABASE_URL first, which has no default."""
+        """Validate values; DATABASE_URL first, which has no default --
+        after the process, which decides what is validated (O-1b)."""
+        if self.comms_process not in PROCESSES:
+            raise ValueError(
+                f"COMMS_PROCESS={self.comms_process!r} is not a process of "
+                f"comms: leave it unset for comms-app, comms-worker and "
+                f"comms-consumer ({SHARED_PROCESS}), or set it to "
+                f"{AUTH_PROCESS} for comms-auth."
+            )
+        if self.comms_process == AUTH_PROCESS:
+            return self._validate_auth()
         if not self.database_url:
             raise ValueError("DATABASE_URL is required.")
 
@@ -799,6 +852,30 @@ class Settings(BaseSettings):
         if numeric:
             raise ValueError("\n".join(numeric))
 
+        return self
+
+    def _validate_auth(self) -> "Settings":
+        """The start of comms-auth (O-1b): its own keys, by their rules --
+        the option `oauth` and the flags of the sign-ins it needs -- and no
+        key of another process. Every key given to the process is one its
+        environment names (pydantic reads every variable it has, an empty
+        one too), so a key outside PROCESS_KEYS is a key that should not
+        have reached it: named, never its value. All of it collected, one
+        message."""
+        own = {*PROCESS_KEYS[AUTH_PROCESS], "COMMS_PROCESS"}
+        foreign = sorted(
+            name.upper() for name in self.model_fields_set if name.upper() not in own
+        )
+        problems: list[str] = []
+        if foreign:
+            problems.append(
+                f"COMMS_PROCESS={AUTH_PROCESS}: comms-auth starts on its own "
+                f"keys alone ({', '.join(PROCESS_KEYS[AUTH_PROCESS])}); it "
+                f"is given keys of other processes too: {', '.join(foreign)}."
+            )
+        problems.extend(module_problems_of("oauth", module_values(self)))
+        if problems:
+            raise ValueError("\n".join(problems))
         return self
 
     def _free_route_problems(self) -> list[str]:

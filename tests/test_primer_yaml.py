@@ -28,7 +28,7 @@ import yaml
 
 from app import cli
 from app.core.channels import CHANNEL_SPECS
-from app.core.config import Settings
+from app.core.config import AUTH_PROCESS, PROCESS_KEYS, SHARED_PROCESS, Settings
 from app.core.modules import MODULE_SPECS
 
 _REPO = Path(__file__).resolve().parents[1]
@@ -69,16 +69,6 @@ READS_NO_PROFILE: dict[str, str] = {
     "comms-auth": (
         "the door of the AI clients has no address yet (O-1): nothing of the "
         "profile is read by it"
-    ),
-}
-
-# A setting of `env` a process does NOT get, and why (TestTheHandOver).
-NOT_PASSED: dict[tuple[str, str], str] = {
-    ("comms-auth", "PRODUCT_STORAGE_ADDRESS"): (
-        "the machine puts every service that names the seam on the product's "
-        "storage network; the process the internet will reach reads no body "
-        "link and stays off it (O-1). Settings starts without it: empty is "
-        "no storage"
     ),
 }
 
@@ -432,8 +422,7 @@ _PROCESSES = {
 # API's for the `redis` check of /health and /ready (W3-1, app/main.py);
 # never the worker's.
 _READS_COMPOSED = {
-    # comms-auth too (O-1): the one Settings asks every process for it.
-    "DATABASE_URL": {"comms-app", "comms-worker", "comms-consumer", "comms-auth"},
+    "DATABASE_URL": {"comms-app", "comms-worker", "comms-consumer"},
     "REDIS_URL": {"comms-app", "comms-consumer"},
 }
 
@@ -441,27 +430,38 @@ _READS_COMPOSED = {
 class TestTheHandOver:
     def test_every_setting_of_env_reaches_every_process(self) -> None:
         """A key of `env` that is a setting, passed as itself, `:?`, to
-        each process built from the image -- but the pairs of NOT_PASSED,
-        each with its reason, and to none of them at all. The pair: there
-        are four processes and settings among the keys. Was "three
-        processes, every setting to each": right until O-1 added
-        comms-auth, which does not take the storage's seam."""
+        each process built from the image by its keys (O-1b): a shared
+        process -- no COMMS_PROCESS in its environment -- every one; a
+        process of a role, exactly the keys of its role (PROCESS_KEYS) and
+        the constant that names the role, nothing else. The pair: there
+        are four processes, three shared and comms-auth of its role, and
+        settings among the keys. Was "every setting to every process": right
+        until O-1 added comms-auth -- then "but the pairs of NOT_PASSED"
+        (the storage's seam withheld from comms-auth) until O-1b gave it
+        its own keys."""
         assert sorted(_PROCESSES) == [
             "comms-app", "comms-auth", "comms-consumer", "comms-worker",
         ]
         settings = [key for key in _ENV if key in _DEFAULTS]
         assert "COMMS_SERVICE_TOKEN" in settings and "TELEGRAM_ENABLED" in settings
+        roles = {
+            name: service["environment"].get("COMMS_PROCESS", SHARED_PROCESS)
+            for name, service in _PROCESSES.items()
+        }
+        assert roles == {
+            "comms-app": SHARED_PROCESS, "comms-worker": SHARED_PROCESS,
+            "comms-consumer": SHARED_PROCESS, "comms-auth": AUTH_PROCESS,
+        }
         for name, service in _PROCESSES.items():
             environment = service["environment"]
-            missing = [
-                k for k in settings
-                if environment.get(k) != f"${{{k}:?}}" and (name, k) not in NOT_PASSED
-            ]
+            expected = (
+                settings if roles[name] == SHARED_PROCESS
+                else list(PROCESS_KEYS[roles[name]])
+            )
+            missing = [k for k in expected if environment.get(k) != f"${{{k}:?}}"]
             assert missing == [], name
-            withheld = [k for k in environment if (name, k) in NOT_PASSED]
-            assert withheld == [], name
-        for name, key in NOT_PASSED:
-            assert name in _PROCESSES and key in settings, (name, key)
+            if roles[name] != SHARED_PROCESS:
+                assert sorted(environment) == sorted([*expected, "COMMS_PROCESS"]), name
 
     def test_nothing_else_of_env_is_passed(self) -> None:
         """The other way: a key of `env` that is no setting (a seam comms
