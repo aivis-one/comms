@@ -75,6 +75,7 @@ from app.core.constants import (
 )
 from app.core.database import get_db_reader
 from app.core.exceptions import ValidationError as ServiceValidationError
+from app.core.sanitize import exception_text
 from app.forgetting import forget_recipient
 
 router = APIRouter(
@@ -122,7 +123,7 @@ class RecipientSnapshot(BaseModel):
         try:
             return sync.roles_of_snapshot(value, "PUT /api/v1/recipients")
         except ServiceValidationError as refused:
-            raise ValueError(str(refused)) from None
+            raise ValueError(exception_text(refused)) from None
 
 
 class RecipientDeletion(BaseModel):

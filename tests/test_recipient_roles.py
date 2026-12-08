@@ -162,6 +162,31 @@ class TestTheField:
         assert bad_null.status_code == 422
         assert await _roles(rid) == ("admin", "user")
 
+    @pytest.mark.parametrize(("roles", "text"), [
+        (None, "field 'roles' must be a list"),
+        ([f"r{i}" for i in range(MAX_RECIPIENT_ROLES + 1)],
+         f"field 'roles' holds more than {MAX_RECIPIENT_ROLES} roles"),
+        (["User"], "field 'roles[]' is no name of a role -- lower-case letters, "
+                   "digits and _ . : -, 1..64"),
+        (["user", "user"], "field 'roles' names a role twice"),
+    ], ids=["no-list", "too-many", "no-name", "twice"])
+    async def test_put_refuses_with_the_rules_text(
+        self, client: AsyncClient, roles: Any, text: str,
+    ) -> None:
+        """FIX O-3: the refusal of PUT carries the rule's text of the
+        exception (exception_text, DB-1), byte for byte the text the rule
+        writes -- the sanitizer finds nothing in any of the four forms.
+        Mutation Mf2: another text in the validator."""
+        answer = await client.put(
+            f"/api/v1/recipients/{uuid4()}",
+            json={"version": 1, **_fields(), "roles": roles},
+        )
+        assert answer.status_code == 422
+        assert answer.json()["error"]["fields"] == [{
+            "loc": ["body", "roles"],
+            "message": f"Value error, PUT /api/v1/recipients: {text}",
+        }]
+
     async def test_put_without_them_is_no_role(self, client: AsyncClient) -> None:
         """Mr3 on the synchronous path: a newer snapshot without the field
         replaces the roles with none."""
