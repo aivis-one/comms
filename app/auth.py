@@ -125,8 +125,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     setup_logging()
     keeper: asyncio.Task[None] | None = None
     if settings.oauth_enabled == "true":
-        install_profile_from_settings()
         set_process_role(ProcessRole.AUTH)
+        install_profile_from_settings()
         await refuse_foreign_schema()
         await ensure_keys()
         keeper = asyncio.create_task(keep_the_keys())
