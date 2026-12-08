@@ -53,6 +53,7 @@ from app.engine.service import (
     resolve_notification,
     withdraw_recipient,
 )
+from app.oauth.keys import keep_keys, public_jwks
 from app.profile.loader import FileProfileSource, install_profile, load_profile
 from tests.helpers import TEST_FINGERPRINT
 
@@ -197,7 +198,29 @@ OPERATIONS: dict[ProcessRole, dict[str, Callable[[AsyncSession], Awaitable[Any]]
         "unread count": lambda s: get_unread_count(s, _person(9)),
         "lane depth": lane_depth,
     },
+    # comms-auth (O-4): its keys' work -- one table of a few rows, whatever
+    # the seed.
+    ProcessRole.AUTH: {
+        "keep the keys (make them)": keep_keys,
+        "keep the keys (change them)": lambda s: _change_keys(s),
+        "publish the keys": public_jwks,
+        "the signer's read": lambda s: s.execute(text(
+            "SELECT kid, private_key FROM oauth_signing_keys"
+            " WHERE state = 'current' FOR SHARE"
+        )),
+    },
 }
+
+
+async def _change_keys(session: AsyncSession) -> None:
+    """The longest run of keep_keys: a change -- the current key past its
+    age, the next made current, a new next made."""
+    await keep_keys(session)
+    await session.execute(text(
+        "UPDATE oauth_signing_keys SET activated_at = now() - interval '91 days'"
+        " WHERE state = 'current'"
+    ))
+    await keep_keys(session)
 
 
 async def measure() -> dict[ProcessRole, dict[str, float]]:

@@ -420,9 +420,10 @@ _PROCESSES = {
 }
 # The services that read a COMPOSED value: Redis is the consumer's, and the
 # API's for the `redis` check of /health and /ready (W3-1, app/main.py);
-# never the worker's.
+# never the worker's. The database is comms-auth's too since O-4 (its
+# signing keys live there): was the three shared processes' until then.
 _READS_COMPOSED = {
-    "DATABASE_URL": {"comms-app", "comms-worker", "comms-consumer"},
+    "DATABASE_URL": {"comms-app", "comms-worker", "comms-consumer", "comms-auth"},
     "REDIS_URL": {"comms-app", "comms-consumer"},
 }
 
@@ -452,16 +453,26 @@ class TestTheHandOver:
             "comms-app": SHARED_PROCESS, "comms-worker": SHARED_PROCESS,
             "comms-consumer": SHARED_PROCESS, "comms-auth": AUTH_PROCESS,
         }
+        # A key of a role that compose builds (COMPOSED: comms-auth's
+        # database since O-4) is built as the shared processes have it --
+        # was "each key of a role as itself" until O-4.
+        built = _PROCESSES["comms-app"]["environment"]
         for name, service in _PROCESSES.items():
             environment = service["environment"]
             expected = (
                 settings if roles[name] == SHARED_PROCESS
                 else list(PROCESS_KEYS[roles[name]])
             )
-            missing = [k for k in expected if environment.get(k) != f"${{{k}:?}}"]
+            missing = [
+                k for k in expected
+                if environment.get(k) != (
+                    built[k] if k in COMPOSED else f"${{{k}:?}}"
+                )
+            ]
             assert missing == [], name
             if roles[name] != SHARED_PROCESS:
                 assert sorted(environment) == sorted([*expected, "COMMS_PROCESS"]), name
+        assert "DATABASE_URL" in PROCESS_KEYS[AUTH_PROCESS]  # the pair of COMPOSED
 
     def test_nothing_else_of_env_is_passed(self) -> None:
         """The other way: a key of `env` that is no setting (a seam comms

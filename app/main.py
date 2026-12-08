@@ -53,6 +53,7 @@ from app.api.login import router as login_router
 from app.api.login_email import router as login_email_router
 from app.api.messaging import participants_router, sections_router
 from app.api.messaging import router as messaging_router
+from app.api.oauth import router as oauth_router
 from app.api.prefs import router as prefs_router
 from app.api.recipients import router as recipients_router
 from app.api.report import REDIS, Report, commit_from_environment
@@ -172,6 +173,10 @@ if settings.login_enabled == "true":
 # alike, behind its own flag.
 if settings.login_email_enabled == "true":
     app.include_router(login_email_router)
+# The public signing keys of the door of the AI clients (the option
+# `oauth`, O-4): alike, behind its flag.
+if settings.oauth_enabled == "true":
+    app.include_router(oauth_router)
 
 
 _redis: Redis | None = None

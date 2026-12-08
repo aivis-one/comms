@@ -10,11 +10,12 @@
 #   + consumer pool (the push relay shares it)
 #   + the database probe's connection, outside the pool, in the worker
 #     and in the consumer (PROBE_CONNECTIONS each, WK-2)
+#   + comms-auth's pool (O-4: its signing keys live in the database; was
+#     "adds nothing, it opens no database" from O-1 until O-4 gave it the
+#     database, with the option `oauth` on -- counted whether or not)
 #   + RESERVED_CONNECTIONS (the machine's migration, psql / pg_dump, one
 #     spare)
 #   <= max_connections - superuser_reserved_connections
-# comms-auth (O-1) adds nothing: it opens no database -- held by a fresh
-# process that imports it as its own does (_NO_DATABASE).
 # max_connections is the number written in the compose file -- never a
 # default assumed here. superuser_reserved_connections is Postgres'
 # default (3): comms connects as POSTGRES_USER, a superuser, who may use
@@ -29,14 +30,13 @@
 
 import inspect
 import re
-import subprocess
-import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
 
+import app.auth as auth_entry
 import app.consumer as consumer_entry
 import app.core.database as database
 import app.main as api_entry
@@ -68,14 +68,9 @@ def _command(service: dict[str, Any]) -> str:
     return " ".join(service_command(service))
 
 
-# The processes of the image that open no database, by their command:
-# none of their connections is in the sum (O-1).
-_NO_DATABASE = {"uvicorn app.auth:app": "app.auth"}
-
-
-def _role_of(command: str) -> ProcessRole | None:
-    if any(command.startswith(opening) for opening in _NO_DATABASE):
-        return None
+def _role_of(command: str) -> ProcessRole:
+    if command.startswith("uvicorn app.auth:app"):
+        return ProcessRole.AUTH
     if "uvicorn app.main:app" in command:
         return ProcessRole.API
     if "app.worker" in command:
@@ -100,9 +95,6 @@ def _budget() -> dict[str, int]:
             continue
         command = _command(service)
         role = _role_of(command)
-        if role is None:
-            held[name] = 0
-            continue
         processes = 1
         if role is ProcessRole.API:
             workers = re.search(r"--workers (\d+)", command)
@@ -123,10 +115,12 @@ class TestTheSum:
     """done-when R-G (2). M10, M12."""
 
     def test_it_fits(self) -> None:
+        """comms-auth holds its pool (O-4); was 0 -- no database -- from
+        O-1 until O-4 gave it its keys in the database."""
         held = _budget()
         assert held == {
             "comms-app": 2 * 20,
-            "comms-auth": 0,
+            "comms-auth": 4,
             "comms-worker": 35,
             "comms-worker listener": 1,
             "comms-worker probe": 1,
@@ -134,7 +128,7 @@ class TestTheSum:
             "comms-consumer probe": 1,
             "reserved": 3,
         }
-        assert sum(held.values()) == 91
+        assert sum(held.values()) == 95
         assert _max_connections() == 100
         assert sum(held.values()) <= _max_connections() - _SUPERUSER_RESERVED
 
@@ -146,29 +140,17 @@ class TestTheSum:
 
     def test_every_process_of_the_image_has_a_role(self) -> None:
         """SHORTAGE: a new service built from the image and not mapped to
-        a role fails here, not silently outside the sum -- or it opens no
-        database, and its module, imported as its process imports it,
-        loads nothing of the database (app/core/database.py), so it can
-        open no engine. Was "three processes, each a role": right until
-        O-1 added comms-auth."""
+        a role fails here, not silently outside the sum. Every process of
+        the image has its role, each role one process. Was "comms-auth has
+        none and loads nothing of the database" (O-1): right until O-4 gave
+        it its signing keys in the database, and the role AUTH."""
         built = [n for n, s in _services().items() if "build" in s]
         assert sorted(built) == [
             "comms-app", "comms-auth", "comms-consumer", "comms-worker",
         ]
         roles = {n: _role_of(_command(_services()[n])) for n in built}
-        assert {role for role in roles.values() if role is not None} == set(
-            ProcessRole,
-        )
-        assert [n for n, role in roles.items() if role is None] == ["comms-auth"]
-        for module in _NO_DATABASE.values():
-            done = subprocess.run(
-                [sys.executable, "-c",
-                 f"import sys, {module}; "
-                 f"print('app.core.database' in sys.modules)"],
-                cwd=_COMPOSE.parents[1], capture_output=True, text=True,
-                timeout=120, check=False,
-            )
-            assert (done.returncode, done.stdout.strip()) == (0, "False"), done.stderr
+        assert sorted(roles.values()) == sorted(ProcessRole)
+        assert roles["comms-auth"] is ProcessRole.AUTH
 
 
 class TestTheRole:
@@ -199,6 +181,7 @@ class TestTheRole:
             (worker_entry.main, ProcessRole.WORKER),
             (consumer_entry.main, ProcessRole.CONSUMER),
             (api_entry.lifespan, ProcessRole.API),
+            (auth_entry.lifespan, ProcessRole.AUTH),
         ],
     )
     def test_each_entry_point_names_its_role(

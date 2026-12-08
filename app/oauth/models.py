@@ -1,5 +1,6 @@
 # =============================================================================
-# COMMS Service -- the model of a client's document kept (O-5)
+# COMMS Service -- the models of the door: a client's document kept (O-5),
+# the signing keys (O-4)
 # =============================================================================
 #
 # ClientDocument -- the copy of an AI client's document, by its address:
@@ -10,11 +11,18 @@
 # comms. Its writers -- the fetch (insert or update), the refusal of a
 # crooked document (delete), the worker's purge (delete) -- are in
 # app/oauth/copies.py.
+#
+# SigningKey -- one key pair of comms-auth (ES256, P-256), by its kid: its
+# state (next, current, previous), its private part as PKCS8 DER, its
+# public point, and the times of its states. Its CHECKs and its index --
+# at most one current and one next -- are the migration's
+# (migrations/versions/2026_12_08_0051_oauth_signing_keys.py,
+# app/core/schema_objects.py). Its writers are in app/oauth/keys.py.
 # =============================================================================
 
 from datetime import datetime
 
-from sqlalchemy import ARRAY, DateTime, String, Text
+from sqlalchemy import ARRAY, DateTime, LargeBinary, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -35,4 +43,34 @@ class ClientDocument(Base):
     # The database's now() of the last fetch that gave the document.
     fetched_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False,
+    )
+
+
+class SigningKey(Base):
+    """A signing key of the instance (app/oauth/keys.py). The private part
+    is a column like any other: SQLAlchemy's default repr names the class
+    and the object, not a column."""
+
+    __tablename__ = "oauth_signing_keys"
+
+    # RFC 7638's thumbprint of the public key: 43 characters of base64url.
+    kid: Mapped[str] = mapped_column(String(43), primary_key=True)
+    # next, current or previous (app/oauth/keys.py KeyState).
+    state: Mapped[str] = mapped_column(String(8), nullable=False)
+    # PKCS8 DER of the private key, unencrypted (the form of 4.6, section 8:
+    # a dump of comms is kept as a secret).
+    private_key: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    # The public point, base64url of 32 bytes each.
+    public_x: Mapped[str] = mapped_column(String(43), nullable=False)
+    public_y: Mapped[str] = mapped_column(String(43), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False,
+    )
+    # When it became current; NULL while it is the next one.
+    activated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True,
+    )
+    # When it stopped being current; NULL until it is the previous one.
+    retired_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True,
     )

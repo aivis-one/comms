@@ -1,11 +1,15 @@
-"""O-1: comms-auth, the door of the AI clients -- here, and silent.
+"""O-1: comms-auth, the door of the AI clients -- here, and silent but for
+its own addresses.
 
 A process of its own (app/auth.py, deploy/docker-compose.yml comms-auth):
-the same image, its own command and port, no port published. Until the
-first address of the door it has no route: every path and every method is
-404, the option `oauth` on or off. No route of the comms API is in it, and
-it imports nothing of app/api. Its compose healthcheck counts the 404 as
-alive and anything else -- no answer among it -- as dead. It is stopped for
+the same image, its own command and port, no port published. With the
+option `oauth` off it has no route: every path and every method is 404.
+With it on (O-4) it has its first address, GET /.well-known/jwks.json --
+its signing keys, made at its start in its database -- and 404 elsewhere;
+was "404 everywhere, the option on or off" until O-4. No route of the
+comms API is in it, and it imports nothing of app/api. Its compose
+healthcheck counts the 404 of `/` as alive and anything else -- no answer
+among it -- as dead. It is stopped for
 a migration (primer.yaml `stop_for_migrate`). Since O-1b it starts on its
 own keys alone (app/core/config.py PROCESS_KEYS; the table's own guard is
 tests/test_process_keys.py): here it is started on them and on nothing
@@ -38,8 +42,10 @@ from typing import Any
 
 import pytest
 import yaml
+from sqlalchemy import text
 
 from app.core.config import AUTH_PROCESS, PROCESS_KEYS
+from app.core.database import get_session_factory
 from app.core.logging import LOG_CTX, LOG_FIELDS, RELEASE_VARIABLE
 from tests.conftest import REPO_ROOT
 
@@ -96,9 +102,15 @@ _PATHS = [
     "/", "/health", "/ready", "/api/v1/recipients/r-1/inbox", "/api/v1/threads",
     "/api/v1/login/start",
     "/.well-known/oauth-authorization-server", "/authorize", "/token",
+    "/.well-known/jwks.json",
     "/docs", "/openapi.json", "/no/such/thing",
 ]
 _METHODS = ["GET", "POST", "HEAD"]
+# Its routes by the option (O-4), and what each method on its keys'
+# address answers with the option on; every other answer is 404.
+_JWKS = "/.well-known/jwks.json"
+_AUTH_ROUTES = {"off": [], "on": [["GET", _JWKS]]}
+_ON_ANSWERS = {f"GET {_JWKS}": 200, f"POST {_JWKS}": 405, f"HEAD {_JWKS}": 405}
 
 
 class TestTheService:
@@ -111,11 +123,14 @@ class TestTheService:
             "--log-config", "app/core/log_config.json",
         ]
 
-    def test_nothing_is_published_and_nothing_awaited(self) -> None:
-        """M15. The machine's route leads to it (DM-264); it waits for no
-        database it does not open."""
+    def test_nothing_is_published_and_the_database_awaited(self) -> None:
+        """M15. The machine's route leads to it (DM-264); it waits for the
+        database its keys live in (O-4), as the shared processes do -- was
+        "it waits for no database it does not open" until O-4."""
         assert "ports" not in _AUTH
-        assert "depends_on" not in _AUTH
+        assert _AUTH["depends_on"] == {
+            "comms-postgres": {"condition": "service_healthy"},
+        }
         assert _AUTH["networks"] == ["default", "comms-internal"]
         assert _AUTH["restart"] == "unless-stopped"
 
@@ -125,9 +140,12 @@ class TestTheService:
         storage's seam", O-1, until O-1b gave it its own keys). The pair:
         the three shared processes name the storage's seam, and the
         anchor's service token, which comms-auth does not."""
+        built = _SERVICES["comms-app"]["environment"]["DATABASE_URL"]
         assert _AUTH["environment"] == {
             "COMMS_PROCESS": AUTH_PROCESS,
             **{key: f"${{{key}:?}}" for key in PROCESS_KEYS[AUTH_PROCESS]},
+            # O-4: the database, built as the anchor builds it.
+            "DATABASE_URL": built,
         }
         for name in ("comms-app", "comms-worker", "comms-consumer"):
             environment = _SERVICES[name]["environment"]
@@ -182,21 +200,25 @@ print(json.dumps({
 
 def _env(option: str) -> dict[str, str]:
     """What compose gives comms-auth (O-1b), and what the image does: its
-    role, its keys, the release; nothing of the suite's environment."""
+    role, its keys -- the database the suite's (O-4), given whatever the
+    option, as compose gives it --, the release; nothing else of the
+    suite's environment."""
     return {
         "PATH": os.environ["PATH"], "PYTHONPATH": str(REPO_ROOT),
         RELEASE_VARIABLE: _RELEASE, "COMMS_PROCESS": AUTH_PROCESS,
+        "DATABASE_URL": os.environ["DATABASE_URL"],
         **_OPTIONS[option],
     }
 
 
 class TestTheRoutes:
     @pytest.mark.parametrize("option", sorted(_OPTIONS))
-    def test_no_route_and_nothing_of_the_api(self, option: str) -> None:
-        """M10. The door has no route, with the option off and on, and
-        imports nothing of app/api. The pair: the walk sees the API's
-        routes in the same process -- /health and the inbox among them;
-        the process is the suite's, shared, where the API's modules
+    def test_its_routes_and_nothing_of_the_api(self, option: str) -> None:
+        """M10. The door has no route with the option off, and its keys'
+        address alone with it on (O-4; was "no route, off and on" until
+        then); it imports nothing of app/api. The pair: the walk sees the
+        API's routes in the same process -- /health and the inbox among
+        them; the process is the suite's, shared, where the API's modules
         import."""
         env = {
             **os.environ, RELEASE_VARIABLE: _RELEASE, "PYTHONPATH": str(REPO_ROOT),
@@ -213,7 +235,7 @@ class TestTheRoutes:
         assert ["GET", "/health"] in found["api"]
         assert ["GET", "/api/v1/recipients/{recipient_id}/inbox"] in found["api"]
         assert len(found["api"]) > 30
-        assert found["auth"] == []
+        assert found["auth"] == _AUTH_ROUTES[option]
         assert found["api_modules"] == []
 
 
@@ -260,10 +282,23 @@ def _wait_until_it_answers(port: int, process: subprocess.Popen[str]) -> None:
     pytest.fail("comms-auth did not listen in 60 s")
 
 
-def _run(option: str, tmp_path: Path) -> tuple[dict[str, int], int, int, str]:
+def _keys_of(port: int) -> Any:
+    """The body of its keys' address, or None where it answers no 200."""
+    try:
+        with urllib.request.urlopen(
+            f"http://127.0.0.1:{port}{_JWKS}", timeout=10,
+        ) as answer:
+            return json.loads(answer.read())
+    except urllib.error.HTTPError:
+        return None
+
+
+def _run(
+    option: str, tmp_path: Path,
+) -> tuple[dict[str, int], int, int, str, Any]:
     """The compose command as it is but its host and port: what every
-    method on every path answers, the healthcheck live and stopped, and
-    the output."""
+    method on every path answers, the healthcheck live and stopped, the
+    output, and the body of its keys' address."""
     command = list(_AUTH["command"])
     port = _free_port()
     command[command.index("--host") + 1] = "127.0.0.1"
@@ -281,6 +316,7 @@ def _run(option: str, tmp_path: Path) -> tuple[dict[str, int], int, int, str]:
                 for path in _PATHS for method in _METHODS
             }
             answers["GET / again"] = _status(port, "GET", "/")
+            published = _keys_of(port)
             live = _healthcheck(port)
             process.send_signal(signal.SIGTERM)
             process.wait(timeout=30)
@@ -289,20 +325,39 @@ def _run(option: str, tmp_path: Path) -> tuple[dict[str, int], int, int, str]:
                 process.kill()
                 process.wait()
     stopped = _healthcheck(port)
-    return answers, live, stopped, out.read_text()
+    return answers, live, stopped, out.read_text(), published
 
 
 class TestTheProcess:
     @pytest.mark.parametrize("option", sorted(_OPTIONS))
-    def test_404_everywhere_alive_by_its_404(
+    async def test_404_but_its_keys_alive_by_its_404(
         self, option: str, tmp_path: Path,
     ) -> None:
         """M11, M13. It starts with the option off and on; every method on
-        every path is 404, a second time too; the healthcheck is 0 on the
-        live process and 1 on the stopped one. Every line it writes is the
-        machine's, with the release."""
-        answers, live, stopped, output = _run(option, tmp_path)
-        assert answers and set(answers.values()) == {404}, answers
+        every path is 404, a second time too -- but its keys' address with
+        the option on (O-4: GET 200, another method 405; was "404 on every
+        path, off and on" until O-4). With the option on its start made the
+        keys in the suite's database and published the two of them, their
+        private part nowhere; off, it made none (K5). The healthcheck is 0
+        on the live process and 1 on the stopped one. Every line it writes
+        is the machine's, with the release."""
+        answers, live, stopped, output, published = _run(option, tmp_path)
+        expected = {
+            asked: (_ON_ANSWERS.get(asked, 404) if option == "on" else 404)
+            for asked in answers
+        }
+        assert answers == expected
+        assert 404 in answers.values()
+        async with get_session_factory()() as session:
+            kids = set((await session.execute(text(
+                "SELECT kid FROM oauth_signing_keys",
+            ))).scalars())
+        if option == "on":
+            assert {key["kid"] for key in published["keys"]} == kids
+            assert len(kids) == 2
+            assert all("d" not in key for key in published["keys"])
+        else:
+            assert published is None and kids == set()
         assert (live, stopped) == (0, 1)
         lines = [json.loads(line) for line in output.splitlines() if line.strip()]
         assert lines, "the pair: the process wrote lines"
@@ -321,7 +376,9 @@ class TestTheProcess:
         env.pop("COMMS_PROCESS")
         done = _start(env)
         assert done.returncode != 0
-        assert "DATABASE_URL is required." in done.stdout + done.stderr
+        # The database is among its keys since O-4: was "DATABASE_URL is
+        # required." until then.
+        assert "TELEGRAM_ENABLED is not set" in done.stdout + done.stderr
 
     def test_in_the_shared_role_it_refuses(self) -> None:
         """Mb3b. The suite's whole environment -- every key of the shared

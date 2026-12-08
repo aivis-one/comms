@@ -197,6 +197,10 @@ _PRIMER: dict[str, Any] = yaml.safe_load(
     (_FIXTURES.parents[1] / "primer.yaml").read_text(encoding="utf-8"),
 )
 _OWN = PROCESS_KEYS[AUTH_PROCESS]
+# What compose builds from a key of `env` and comms-auth reads (O-4): the
+# database, from POSTGRES_PASSWORD (tests/test_primer_yaml.py COMPOSED).
+_OWN_COMPOSED = {"DATABASE_URL": "POSTGRES_PASSWORD"}
+_DATABASE_URL = "postgresql+asyncpg://u:p@db/comms_unit"
 _LITERAL = "primer-switched-off"
 # A value the test looks for: assembled at run time (§0 §10).
 _MARK = "unit" + "-process-" + "keys-mark"
@@ -208,6 +212,7 @@ _AUTH_OFF: dict[str, Any] = {
     "oauth_resource_url": _LITERAL,
     "login_enabled": "false",
     "login_email_enabled": "false",
+    "database_url": _DATABASE_URL,
 }
 _AUTH_ON: dict[str, Any] = {
     "oauth_enabled": "true",
@@ -216,15 +221,16 @@ _AUTH_ON: dict[str, Any] = {
     "oauth_resource_url": "https://api.unit.example/mcp",
     "login_enabled": "true",
     "login_email_enabled": "false",
+    "database_url": _DATABASE_URL,
 }
 # Every key of another process: each key of primer.yaml `env` that is a
-# setting and not comms-auth's, and what compose builds (DATABASE_URL,
-# REDIS_URL).
+# setting and not comms-auth's, and what compose builds but comms-auth's
+# database (REDIS_URL).
 _FOREIGN = sorted(
     {
         key for key in _PRIMER["env"]
         if key.lower() in Settings.model_fields and key not in _OWN
-    } | {"DATABASE_URL", "REDIS_URL"}
+    } | ({"DATABASE_URL", "REDIS_URL"} - set(_OWN))
 )
 
 
@@ -249,22 +255,30 @@ def _auth_refusal(**values: Any) -> str:
 class TestTheTable:
     def test_the_keys_are_what_its_start_reads(self) -> None:
         """Mb11. comms-auth's keys are the option `oauth` -- its flag and
-        its keys -- and the flags of the sign-ins it needs: what
-        module_problems_of("oauth") reads, no more, no less; each a key of
-        primer.yaml `env` (the machine gives it) and a setting."""
+        its keys --, the flags of the sign-ins it needs -- what
+        module_problems_of("oauth") reads -- and the database its keys
+        live in (O-4), no more, no less; each a setting, and a key of
+        primer.yaml `env` the machine gives -- the database by the key
+        compose builds it from. Was "what module_problems_of reads, each a
+        key of `env`" until O-4 gave it the database."""
         oauth = module_spec("oauth")
         needed = [module_spec(name).flag for name in oauth.modules_any]
-        assert sorted(_OWN) == sorted([oauth.flag, *oauth.keys, *needed])
+        assert sorted(_OWN) == sorted(
+            [oauth.flag, *oauth.keys, *needed, *_OWN_COMPOSED],
+        )
         assert len(_OWN) == len(set(_OWN))
         for key in _OWN:
-            assert key in _PRIMER["env"], key
+            assert _OWN_COMPOSED.get(key, key) in _PRIMER["env"], key
             assert key.lower() in Settings.model_fields, key
 
     def test_the_foreign_keys_are_the_secrets_of_the_others(self) -> None:
         """The pair of the parametrized refusals below: the keys comms-auth
-        must never hold are among the foreign ones."""
+        must never hold are among the foreign ones. The database left them
+        with O-4 (its signing keys live there); the events' password did
+        not."""
+        assert "DATABASE_URL" in _OWN
         assert {
-            "COMMS_SERVICE_TOKEN", "DATABASE_URL", "REDIS_URL",
+            "COMMS_SERVICE_TOKEN", "REDIS_URL",
             "EMAIL_MAILGUN_API_KEY", "LLM_KEY_SETS", "TELEGRAM_BOT_TOKEN",
             "PRODUCT_STORAGE_ADDRESS", "LOGIN_CODE_PEPPER",
             "TELEGRAM_LOGIN_CLIENT_SECRET",
@@ -281,11 +295,13 @@ class TestTheTable:
 class TestTheStartOfAuth:
     @pytest.mark.parametrize("keys", [_AUTH_OFF, _AUTH_ON], ids=["off", "on"])
     def test_it_starts_on_its_own_keys(self, keys: dict[str, Any]) -> None:
-        """Its keys and nothing else: no database, no token, no channel."""
+        """Its keys and nothing else: its database (O-4; was "no database"
+        until then), no token, no channel."""
         started = _auth(**keys)
         assert started.comms_process == AUTH_PROCESS
-        assert started.database_url == ""
+        assert started.database_url == _DATABASE_URL
         assert started.comms_service_token == ""
+        assert started.redis_url == ""
 
     @pytest.mark.parametrize("key", _OWN)
     @pytest.mark.parametrize("keys", [_AUTH_OFF, _AUTH_ON], ids=["off", "on"])
@@ -296,6 +312,12 @@ class TestTheStartOfAuth:
         given = {name: value for name, value in keys.items() if name != key.lower()}
         if key.endswith("_ENABLED"):
             assert f"{key} is not set" in _auth_refusal(**given)
+        elif key == "DATABASE_URL":
+            # O-4: required with the option on, not read with it off.
+            if keys["oauth_enabled"] == "true":
+                assert "DATABASE_URL is required." in _auth_refusal(**given)
+            else:
+                assert _auth(**given).database_url == ""
         elif keys["oauth_enabled"] == "true":
             assert f"  missing: {key}\n" in _auth_refusal(**given)
         else:
@@ -324,10 +346,10 @@ class TestTheStartOfAuth:
         beside a problem of its own, in one refusal."""
         text = _auth_refusal(
             **{**_AUTH_ON, "oauth_issuer": "http://a/"},
-            comms_service_token=_MARK, database_url=_MARK, llm_key_sets=_MARK,
+            comms_service_token=_MARK, redis_url=_MARK, llm_key_sets=_MARK,
         )
         assert text.count("given keys of other processes") == 1
-        assert "too: COMMS_SERVICE_TOKEN, DATABASE_URL, LLM_KEY_SETS." in text
+        assert "too: COMMS_SERVICE_TOKEN, LLM_KEY_SETS, REDIS_URL." in text
         assert "  OAUTH_ISSUER: must use the scheme https" in text
         assert text.count("comms: startup refused") == 1
         assert _MARK not in text
@@ -335,21 +357,26 @@ class TestTheStartOfAuth:
     def test_a_shared_process_in_its_role_is_refused(self) -> None:
         """Mb4. A process of the shared role given COMMS_PROCESS=auth -- its
         whole environment -- is refused by the keys that are not
-        comms-auth's, the service token and the database among them."""
+        comms-auth's, the service token and the languages among them (the
+        database was among them until O-4 made it comms-auth's)."""
         text = _auth_refusal(**{
             key: value for key, value in _SHARED_BASE.items()
             if key != "comms_process"
         })
-        assert "COMMS_SERVICE_TOKEN" in text and "DATABASE_URL" in text
+        assert "COMMS_SERVICE_TOKEN" in text and "LANGUAGES" in text
+        assert "DATABASE_URL," not in text and "DATABASE_URL." not in text
 
     def test_its_rule_is_not_the_shared_one(self) -> None:
         """Mb7. Twins: the same keys in the shared role are refused by the
-        shared rule (no database, no token, no channel flags); in its own
-        role they start."""
+        shared rule (no token, no channel flags -- the database is among
+        comms-auth's keys since O-4, so it is no longer what the shared
+        rule names); in its own role they start."""
         assert _auth(**_AUTH_ON)
         with pytest.raises(ValidationError) as caught:
             Settings(**_AUTH_ON)
-        assert "DATABASE_URL is required." in format_startup_error(caught.value)
+        text = format_startup_error(caught.value)
+        assert "DATABASE_URL is required." not in text
+        assert "TELEGRAM_ENABLED is not set" in text
 
     @pytest.mark.parametrize("value", ["", "AUTH", "api", " auth"], ids=repr)
     def test_an_unknown_process_is_refused_first(self, value: str) -> None:

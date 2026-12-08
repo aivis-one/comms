@@ -23,8 +23,9 @@
 #                     product (P3-1);
 #   comms-auth     -- the door of the AI clients (O-1, app/auth.py):
 #                     `uvicorn app.auth:app` on its own port, none
-#                     published; no route yet -- 404 on every path,
-#                     whatever the option `oauth`;
+#                     published; its addresses only with the option
+#                     `oauth` on (O-4: the public signing keys), 404
+#                     elsewhere;
 #   comms-postgres -- dedicated database (never the product's);
 #   comms-redis    -- DURABLE stream backbone (DD-4): AOF + noeviction +
 #                     requirepass. NOT a cache.
@@ -200,11 +201,13 @@ services:
       context: ..
     # ITS OWN KEYS ALONE (O-1b), not the anchor: the process the internet
     # will reach holds no key it does not read -- no service token, no
-    # provider's key, no database or Redis password, no seam of the
-    # product's storage. COMMS_PROCESS=auth, a constant, makes its start
-    # take these and refuse any other given to it (app/core/config.py
-    # PROCESS_KEYS, Settings._validate_auth); tests/test_process_keys.py
-    # holds this list to that table, both ways.
+    # provider's key, no Redis password, no seam of the product's storage.
+    # The database (O-4): its signing keys live there, read with the
+    # option `oauth` on only -- DATABASE_URL built as the anchor builds it.
+    # COMMS_PROCESS=auth, a constant, makes its start take these and refuse
+    # any other given to it (app/core/config.py PROCESS_KEYS,
+    # Settings._validate_auth); tests/test_process_keys.py holds this list
+    # to that table, both ways.
     environment:
       COMMS_PROCESS: auth
       OAUTH_ENABLED: ${OAUTH_ENABLED:?}
@@ -213,8 +216,14 @@ services:
       OAUTH_RESOURCE_URL: ${OAUTH_RESOURCE_URL:?}
       LOGIN_ENABLED: ${LOGIN_ENABLED:?}
       LOGIN_EMAIL_ENABLED: ${LOGIN_EMAIL_ENABLED:?}
+      DATABASE_URL: postgresql+asyncpg://comms:${POSTGRES_PASSWORD:?}@comms-postgres:5432/comms
+    # With the option on it starts on the database's schema and keys: it
+    # waits for the database as the shared processes do.
+    depends_on:
+      comms-postgres: { condition: service_healthy }
     # Its own command and port (app/auth.py); NO ports: the machine's route
-    # leads to it (DM-264). One uvicorn process: it holds no connection.
+    # leads to it (DM-264). One uvicorn process; its pool is its role's
+    # (app/core/database.py POOLS, ProcessRole.AUTH).
     command:
       - uvicorn
       - app.auth:app
@@ -224,8 +233,8 @@ services:
       - "8001"
       - --log-config
       - app/core/log_config.json
-    # No /health of its own (app/auth.py): the process answers 404 on every
-    # path, and that 404 is what alive is -- any other answer, or none,
+    # No /health of its own (app/auth.py): the process answers 404 on `/`,
+    # and that 404 is what alive is -- any other answer, or none,
     # exits 1 (tests/test_comms_auth.py runs this very command).
     healthcheck:
       test:

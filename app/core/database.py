@@ -75,13 +75,22 @@ class ProcessRole(StrEnum):
 
     Set by the process's own entry point before its first engine
     (set_process_role): app/main.py lifespan (each uvicorn worker),
-    app/worker.py main, app/consumer.py main. An engine asked for with
+    app/worker.py main, app/consumer.py main, app/auth.py lifespan
+    (comms-auth, with the option `oauth` on). An engine asked for with
     no role refuses -- a process nobody sized does not get a default.
     """
 
     API = "api"
     WORKER = "worker"
     CONSUMER = "consumer"
+    AUTH = "auth"
+
+
+# The roles whose statements may wait for an attempt's row
+# (wait_for_attempts): their limits are derived from the attempt's hold
+# (set_attempt_hold). comms-auth runs no attempt and waits for none: its
+# limits are its own numbers, and it needs no hold (O-4).
+ATTEMPT_WAITERS = frozenset({ProcessRole.API, ProcessRole.WORKER, ProcessRole.CONSUMER})
 
 
 @dataclass(frozen=True)
@@ -115,6 +124,8 @@ class Pool:
 #   api 10 + 10, per uvicorn worker -- one session per request.
 #   consumer 5 + 5 -- one event at a time in one session, and the push
 #       relay beside it, one session at a time (app/transport): two.
+#   auth 2 + 2 -- comms-auth (O-4), one uvicorn process: its keys' loop
+#       one session at a time, and one session per request of its door.
 #   The worker and the consumer each hold one more, outside their pools,
 #   while they ask whether the database answers (database_answers,
 #   PROBE_CONNECTIONS): one probe in flight per process at a time.
@@ -122,6 +133,7 @@ POOLS: dict[ProcessRole, Pool] = {
     ProcessRole.API: Pool(size=10, overflow=10),
     ProcessRole.WORKER: Pool(size=10, overflow=25),
     ProcessRole.CONSUMER: Pool(size=5, overflow=5),
+    ProcessRole.AUTH: Pool(size=2, overflow=2),
 }
 
 # Connections outside every pool: the migration (alembic, its own engine
@@ -185,6 +197,7 @@ LIMITS: dict[ProcessRole, Limits] = {
     ProcessRole.API: Limits(statement=10.0, lock=5.0, idle=10.0),
     ProcessRole.WORKER: Limits(statement=30.0, lock=10.0, idle=None),
     ProcessRole.CONSUMER: Limits(statement=30.0, lock=10.0, idle=10.0),
+    ProcessRole.AUTH: Limits(statement=10.0, lock=5.0, idle=10.0),
 }
 
 # The longest legitimate work of each process on a volume shaped like
@@ -193,11 +206,14 @@ LIMITS: dict[ProcessRole, Limits] = {
 # runs each, in seconds; measured 13 November 2026 at primer@8946b73,
 # Postgres 16. The worker's is the resolve of a job to everyone (10 000
 # deliveries in one transaction); the API's, the lane depth; the
-# consumer's, the forgetting of a person.
+# consumer's, the forgetting of a person. comms-auth's (O-4): the change of
+# its keys, 4.5 ms, measured 8 December 2026 at primer@c94266e (with O-4's
+# code), Postgres 16 -- the keys' table has a few rows whatever the volume.
 MEASURED_SECONDS: dict[ProcessRole, float] = {
     ProcessRole.API: 0.108,
     ProcessRole.WORKER: 1.656,
     ProcessRole.CONSUMER: 0.040,
+    ProcessRole.AUTH: 0.005,
 }
 MEASURE_MARGIN = 3.0
 
@@ -253,20 +269,25 @@ def waiting_statement_seconds() -> float:
 
 
 def connect_args(role: ProcessRole) -> dict[str, Any]:
-    """The limits of `role` as the driver takes them (the header)."""
+    """The limits of `role` as the driver takes them (the header). A role
+    that waits for no attempt (not in ATTEMPT_WAITERS) needs no hold: its
+    longest statement is its own statement_timeout."""
     limits = LIMITS[role]
-    wait = wait_seconds()
-    idle = wait if limits.idle is None else limits.idle
+    waits = role in ATTEMPT_WAITERS
+    longest = (
+        max(limits.statement, waiting_statement_seconds()) if waits
+        else limits.statement
+    )
+    idle = limits.idle
+    if idle is None:
+        idle = wait_seconds()
     return {
         "server_settings": {
             "statement_timeout": _ms(limits.statement),
             "lock_timeout": _ms(limits.lock),
             "idle_in_transaction_session_timeout": _ms(idle),
         },
-        "command_timeout": (
-            max(limits.statement, waiting_statement_seconds())
-            + CLIENT_MARGIN_SECONDS
-        ),
+        "command_timeout": longest + CLIENT_MARGIN_SECONDS,
     }
 
 

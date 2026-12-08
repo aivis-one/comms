@@ -429,6 +429,18 @@ MIGRATION_OWNED_INDEXES: dict[str, IndexShape] = {
             "WHERE (ip_key IS NOT NULL)"
         ),
     ),
+    # At most one current and one next signing key (O-4, migration 0051):
+    # what keeps two signers apart, whatever the advisory lock of
+    # app/oauth/keys.py ensure_keys does.
+    "uq_oauth_signing_keys_live": IndexShape(
+        unique=True,
+        definition=(
+            "CREATE UNIQUE INDEX uq_oauth_signing_keys_live "
+            "ON public.oauth_signing_keys USING btree (state) "
+            "WHERE ((state)::text = ANY ((ARRAY['current'::character varying, "
+            "'next'::character varying])::text[]))"
+        ),
+    ),
 }
 
 # Migration-owned CHECK constraints. NOT in the filter list above, and
@@ -570,6 +582,11 @@ MIGRATION_OWNED_CHECKS = frozenset({
     # The copy of an AI client's document (O-5, migration 0050): at least
     # one redirect_uri, as a document must have to be kept.
     "ck_oauth_client_documents_redirect_uris",
+    # A signing key (O-4, migration 0051): one of the three states, the
+    # times of its state, a kid and a point of 43 characters.
+    "ck_oauth_signing_keys_state",
+    "ck_oauth_signing_keys_times",
+    "ck_oauth_signing_keys_public",
 })
 
 

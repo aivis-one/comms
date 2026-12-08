@@ -61,7 +61,7 @@ from app.messaging.models import (  # noqa: F401
 )
 
 # v4.6: the copies of the AI clients' documents (O-5)
-from app.oauth.models import ClientDocument  # noqa: F401
+from app.oauth.models import ClientDocument, SigningKey  # noqa: F401
 
 # ---------------------------------------------------------------------------
 #

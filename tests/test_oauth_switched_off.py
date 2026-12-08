@@ -155,17 +155,22 @@ class TestTheRoutes:
         routes = _probe(passport, "false", _LITERAL, _LITERAL)["routes"]
         assert routes == _routes_of(passport)
 
-    def test_with_oauth_on_the_api_has_no_route_more(self) -> None:
+    def test_with_oauth_on_the_api_has_the_keys_route_more(self) -> None:
         """M16b. The twin: the option on (a sign-in on, its keys of the
-        right form) -- comms-app's routes are still v4.5.0's: the door is
-        another process. The pair: the option is on in that process."""
+        right form) -- comms-app's routes are v4.5.0's and exactly one
+        more, the product's signing keys (O-4, GET /api/v1/oauth/keys): the
+        door itself is another process. Was "no route more" until O-4 gave
+        the product its keys through the API. The pair: the option is on
+        in that process."""
         on = _probe(
             "modules", "true", "claude.ai,chatgpt.com", "https://auth.unit.example/",
         )
         assert on["settings"] == _probe(
             "modules", "false", _LITERAL, _LITERAL,
         )["settings"]
-        assert on["routes"] == _routes_of("modules")
+        assert on["routes"] == sorted(
+            [*_routes_of("modules"), ["GET", "/api/v1/oauth/keys"]],
+        )
         done = _run(
             "from app.core.config import settings; print(settings.oauth_enabled)",
             {

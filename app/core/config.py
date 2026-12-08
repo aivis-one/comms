@@ -120,10 +120,12 @@ PROCESSES = (SHARED_PROCESS, AUTH_PROCESS)
 
 # The keys of the instance each process but the shared one takes, and
 # nothing else: comms-auth reads the option `oauth` and, of the sign-ins,
-# whether each is on (app/core/modules.py module_problems_of). Each step
-# of 4.6 that makes it read a key adds it here and to its environment in
-# deploy/docker-compose.yml; tests/test_process_keys.py holds this table
-# to both and to primer.yaml.
+# whether each is on (app/core/modules.py module_problems_of), and -- with
+# the option on -- the database, where its signing keys live (O-4,
+# app/oauth/keys.py). Each step of 4.6 that makes it read a key adds it
+# here and to its environment in deploy/docker-compose.yml;
+# tests/test_process_keys.py holds this table to both and to primer.yaml
+# (DATABASE_URL by the key compose builds it from, POSTGRES_PASSWORD).
 PROCESS_KEYS: dict[str, tuple[str, ...]] = {
     AUTH_PROCESS: (
         "OAUTH_ENABLED",
@@ -132,6 +134,7 @@ PROCESS_KEYS: dict[str, tuple[str, ...]] = {
         "OAUTH_RESOURCE_URL",
         "LOGIN_ENABLED",
         "LOGIN_EMAIL_ENABLED",
+        "DATABASE_URL",
     ),
 }
 
@@ -856,8 +859,9 @@ class Settings(BaseSettings):
 
     def _validate_auth(self) -> "Settings":
         """The start of comms-auth (O-1b): its own keys, by their rules --
-        the option `oauth` and the flags of the sign-ins it needs -- and no
-        key of another process. Every key given to the process is one its
+        the option `oauth` and the flags of the sign-ins it needs, and the
+        database with the option on (O-4) -- and no key of another
+        process. Every key given to the process is one its
         environment names (pydantic reads every variable it has, an empty
         one too), so a key outside PROCESS_KEYS is a key that should not
         have reached it: named, never its value. All of it collected, one
@@ -874,6 +878,10 @@ class Settings(BaseSettings):
                 f"is given keys of other processes too: {', '.join(foreign)}."
             )
         problems.extend(module_problems_of("oauth", module_values(self)))
+        # The database only with the option on (O-4): off, comms-auth opens
+        # none, and the value compose gives is not read.
+        if self.oauth_enabled == "true" and not self.database_url:
+            problems.append("DATABASE_URL is required.")
         if problems:
             raise ValueError("\n".join(problems))
         return self

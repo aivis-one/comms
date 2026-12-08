@@ -152,16 +152,21 @@ async def _shown(engine: Any) -> dict[str, str]:
 
 
 def _expected(role: ProcessRole) -> dict[str, Any]:
+    """A role that waits for an attempt (ATTEMPT_WAITERS): the client's
+    timeout above the longest wait; one that waits for none (comms-auth,
+    O-4): above its own statement -- was "above the longest wait" for
+    every role until O-4 added a role with no hold."""
     limits = LIMITS[role]
     idle = wait_seconds() if limits.idle is None else limits.idle
+    longest = (
+        max(limits.statement, database.waiting_statement_seconds())
+        if role in database.ATTEMPT_WAITERS else limits.statement
+    )
     return {
         "statement_timeout": _in_ms(limits.statement),
         "lock_timeout": _in_ms(limits.lock),
         "idle_in_transaction_session_timeout": _in_ms(idle),
-        "command_timeout": (
-            max(limits.statement, database.waiting_statement_seconds())
-            + database.CLIENT_MARGIN_SECONDS
-        ),
+        "command_timeout": longest + database.CLIENT_MARGIN_SECONDS,
     }
 
 
@@ -269,6 +274,25 @@ class TestEveryConnection:
         monkeypatch.setattr(database, "_attempt_hold", None)
         with pytest.raises(RuntimeError, match="no attempt hold"):
             get_engine()
+
+    async def test_a_role_that_waits_for_none_needs_no_hold(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """comms-auth (O-4) runs no attempt: its engine is built without a
+        hold, its client timeout above its own statement. The pair: the
+        roles that wait are the three of the attempts."""
+        assert set(ProcessRole) - {ProcessRole.AUTH} == database.ATTEMPT_WAITERS
+        await dispose_engine()
+        monkeypatch.setattr(database, "_attempt_hold", None)
+        set_process_role(ProcessRole.AUTH)
+        try:
+            shown = await _shown(get_engine())
+            assert shown["command_timeout"] == (
+                LIMITS[ProcessRole.AUTH].statement + database.CLIENT_MARGIN_SECONDS
+            )
+        finally:
+            await dispose_engine()
+            set_process_role(ProcessRole.WORKER)
 
     @pytest.mark.parametrize("entry", ["app.worker", "app.consumer", "app.main"])
     def test_each_entry_point_names_the_hold_after_its_profile(
