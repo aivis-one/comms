@@ -6,21 +6,24 @@
 # (app/core/channels.py) or a MODULE: a capability of comms that is not
 # a way to send -- the sign-in through Telegram (`login`), the sign-in by
 # a code sent by e-mail (`login_email`), the link "Open" of a letter
-# (`email_open`). Each module is an option of its own: one does not need,
-# imply or exclude another. A module is switched
+# (`email_open`), the door of the AI clients' sign-in (`oauth`, v4.6). Each
+# module is an option of its own and implies or excludes no other; one may
+# need another -- `oauth` needs at least one of the two sign-ins
+# (modules_any), the way a module needs a channel. A module is switched
 # like a channel and by nothing else:
 #
 #     flag `false`     -> the module is off on this deploy; its keys are
 #                         NOT read and NOT checked, whatever they hold
 #     flag `true`      -> every channel the module needs must be switched
-#                         on, every key of the module set (not empty,
-#                         not whitespace alone), and every key of those
-#                         channels the module reads must pass the
-#                         module's own rule (channel_key_checks: `login`
-#                         holds the bot's id in TELEGRAM_BOT_TOKEN to
-#                         what it sends Telegram); otherwise startup is
-#                         REFUSED, naming the option and every such key
-#                         -- never a key's value: keys carry secrets
+#                         on, one of the modules it needs (if it names
+#                         any) switched on, every key of the module set
+#                         (not empty, not whitespace alone), and every key
+#                         the module reads must pass the module's own rule
+#                         (channel_key_checks: `login` holds the bot's id
+#                         in TELEGRAM_BOT_TOKEN to what it sends Telegram);
+#                         otherwise startup is REFUSED, naming the option
+#                         and every such key -- never a key's value: keys
+#                         carry secrets
 #     any other value, or no flag at all
 #                      -> startup is REFUSED, naming the flag: exactly
 #                         `true` or `false` (FLAG_VALUES, the channels'
@@ -71,6 +74,12 @@ class ModuleSpec:
     # every channel of the module is on and the key set: an off channel,
     # or a missing key, is the channel's or the keys' rule to name.
     channel_key_checks: tuple[tuple[str, Callable[[str], str | None]], ...] = ()
+    # Modules a switched-on module needs AT LEAST ONE of switched on
+    # (`oauth`: a person signs in through `login` or `login_email`). Judged
+    # only when no flag of them is true and every one is exactly true or
+    # false: a flag that is neither is that module's own refusal, and
+    # whether it is on is then not known.
+    modules_any: tuple[str, ...] = ()
 
 
 # The characters an address of the link may carry (R-4): the visible
@@ -83,14 +92,14 @@ _VISIBLE_ASCII = re.compile(r"[\x21-\x7e]+")
 _BREAKS_A_LINK = frozenset('\\"<>')
 
 
-def email_open_url_problem(value: str) -> str | None:
-    """The rule of EMAIL_OPEN_URL (H): the address of the product's app a
-    letter's link opens under -- the scheme https, a host, no query, no
-    fragment, no user or password (they would go out in every letter); a
-    path is lawful. Since R-4 also: visible ASCII alone, none of
-    \\ " < >, a port -- if any -- readable and of 1-65535. The problem
-    names the rule, never the value. A value of whitespace alone is the
-    keys' rule to name."""
+def https_address_problem(value: str) -> str | None:
+    """The rule of an https address comms is given: the scheme https, a
+    host, no query, no fragment, no user or password; a path is lawful.
+    Since R-4 also: visible ASCII alone, none of \\ " < >, a port -- if
+    any -- readable and of 1-65535. A trailing slash is neither asked nor
+    refused. The problem names the rule, never the value. A value of
+    whitespace alone is the keys' rule to name. Held by EMAIL_OPEN_URL (H)
+    and by the two seams of `oauth` (OAUTH_ISSUER, OAUTH_RESOURCE_URL)."""
     if not value.strip():
         return None
     if any(character.isspace() for character in value):
@@ -118,6 +127,76 @@ def email_open_url_problem(value: str) -> str | None:
     if "#" in value:
         return "must carry no fragment"
     return None
+
+
+def email_open_url_problem(value: str) -> str | None:
+    """The rule of EMAIL_OPEN_URL (H): the address of the product's app a
+    letter's link opens under -- https_address_problem (no user or
+    password: they would go out in every letter)."""
+    return https_address_problem(value)
+
+
+# A label of a host name: lower-case letters, digits and hyphens, 1-63,
+# no hyphen at either end.
+_HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+_HOST_NAME_MAX = 253
+_HOST_NAME_FORM = (
+    "lower-case letters, digits and hyphens in labels joined by dots; no "
+    "space, scheme, path, port or address"
+)
+
+
+def _is_host_name(item: str) -> bool:
+    """A DNS name of two labels or more, the last not of digits alone (an
+    IPv4 address is no name), at most 253 characters, no trailing dot."""
+    labels = item.split(".")
+    return (
+        len(item) <= _HOST_NAME_MAX
+        and len(labels) >= 2
+        and all(_HOST_LABEL.fullmatch(label) for label in labels)
+        and not labels[-1].isdigit()
+    )
+
+
+def client_hosts_problem(value: str) -> str | None:
+    """The rule of OAUTH_CLIENT_HOSTS (O-1): the hosts an AI client's
+    document (its `client_id`) may live on, names joined by commas -- no
+    space, no scheme, path or port, lower-case, each once (one form, as
+    LANGUAGES). Every broken item is named by its place, never by its
+    value. A value of whitespace alone is the keys' rule to name."""
+    if not value.strip():
+        return None
+    empty: list[int] = []
+    not_names: list[int] = []
+    repeats: list[str] = []
+    seen: dict[str, int] = {}
+    for number, item in enumerate(value.split(","), start=1):
+        if item == "":
+            empty.append(number)
+        elif not _is_host_name(item):
+            not_names.append(number)
+        elif item in seen:
+            repeats.append(f"item {number} repeats item {seen[item]}")
+        else:
+            seen[item] = number
+    found = [
+        *([_items(empty, "is empty", "are empty")] if empty else []),
+        *(
+            [_items(not_names, "is not a host name", "are not host names")
+             + f" ({_HOST_NAME_FORM})"]
+            if not_names else []
+        ),
+        *repeats,
+    ]
+    return "; ".join(found) or None
+
+
+def _items(numbers: list[int], one: str, many: str) -> str:
+    """`item 2 <one>` / `items 2, 4 <many>`: the places of broken items,
+    never their values."""
+    if len(numbers) == 1:
+        return f"item {numbers[0]} {one}"
+    return f"items {', '.join(str(n) for n in numbers)} {many}"
 
 
 MODULE_SPECS: tuple[ModuleSpec, ...] = (
@@ -155,6 +234,24 @@ MODULE_SPECS: tuple[ModuleSpec, ...] = (
         channels=("email",),
         channel_key_checks=(("EMAIL_OPEN_URL", email_open_url_problem),),
     ),
+    # The door of the AI clients (O-1, v4.6): a person signs an AI client
+    # in on comms' own page, by one of the sign-ins -- so it needs one of
+    # them on, and no channel of its own. Its keys: the hosts a client's
+    # document may live on (a parameter of the instance) and the two seams
+    # of the product -- comms' public address and the address of the
+    # product's MCP. Off -- not read, whatever the machine wrote.
+    ModuleSpec(
+        name="oauth",
+        flag="OAUTH_ENABLED",
+        keys=("OAUTH_CLIENT_HOSTS", "OAUTH_ISSUER", "OAUTH_RESOURCE_URL"),
+        channels=(),
+        channel_key_checks=(
+            ("OAUTH_CLIENT_HOSTS", client_hosts_problem),
+            ("OAUTH_ISSUER", https_address_problem),
+            ("OAUTH_RESOURCE_URL", https_address_problem),
+        ),
+        modules_any=("login", "login_email"),
+    ),
 )
 
 
@@ -182,6 +279,31 @@ def _flag_problem(spec: ModuleSpec, value: str | None) -> str:
     )
 
 
+def module_spec(name: str) -> ModuleSpec:
+    """The module of the option `name`."""
+    (spec,) = [spec for spec in MODULE_SPECS if spec.name == name]
+    return spec
+
+
+def _modules_any_problem(
+    spec: ModuleSpec, values: Mapping[str, str | None],
+) -> list[str]:
+    """The line of a switched-on module none of whose needed modules is on
+    (modules_any) -- only when every flag of them is exactly false: one
+    that is neither true nor false is refused by the modules' rule naming
+    it, and whether that module is on is then not known."""
+    if not spec.modules_any:
+        return []
+    flags = [module_spec(name).flag for name in spec.modules_any]
+    if any(values.get(flag) == "true" for flag in flags):
+        return []
+    if not all(values.get(flag) == "false" for flag in flags):
+        return []
+    names = ", ".join(f"'{name}'" for name in spec.modules_any)
+    off = ", ".join(f"{flag}=false" for flag in flags)
+    return [f"  needs one of the options {names}, all switched off ({off})"]
+
+
 def module_problems(values: Mapping[str, str | None]) -> list[str]:
     """Apply the rule to one deploy's flags and keys.
 
@@ -197,7 +319,8 @@ def module_problems(values: Mapping[str, str | None]) -> list[str]:
 
     A channel flag that is not exactly true or false is refused by the
     channels' rule, naming it; whether the channel is on is then not
-    known, so a module's need of it is not judged.
+    known, so a module's need of it is not judged -- nor a module's need
+    of another module whose flag is such (_modules_any_problem).
     """
     problems: list[str] = []
     for spec in MODULE_SPECS:
@@ -220,6 +343,7 @@ def module_problems(values: Mapping[str, str | None]) -> list[str]:
                     f"  needs channel '{channel}', which is switched off "
                     f"({channel_flag}=false)"
                 )
+        lines.extend(_modules_any_problem(spec, values))
         for key, check in spec.channel_key_checks if channels_on else ():
             value = values.get(key) or ""
             problem = check(value) if value else None
@@ -235,13 +359,18 @@ def module_problems(values: Mapping[str, str | None]) -> list[str]:
         )
         if not lines:
             continue
-        channels = ", ".join(
+        needs = ", ".join(
             f"{channel_spec(channel).flag}=true" for channel in spec.channels
         )
+        if spec.modules_any:
+            either = ", ".join(
+                f"{module_spec(name).flag}=true" for name in spec.modules_any
+            )
+            needs = " and ".join(part for part in (needs, f"one of {either}") if part)
         problems.append("\n".join([
             f"option '{spec.name}' is misconfigured:",
             *lines,
-            f"  {spec.flag}=true: set {channels} and every key of "
+            f"  {spec.flag}=true: set {needs} and every key of "
             f"'{spec.name}' ({', '.join(spec.keys)}), or set "
             f"{spec.flag}=false if this deploy has no {spec.name}.",
         ]))

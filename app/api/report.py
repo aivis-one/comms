@@ -105,11 +105,16 @@ PROVIDES: tuple[str, ...] = (
 seam of the product from comms against (`seams_verify`). The runtime image
 does not carry primer.yaml; tests/test_report.py holds the two equal."""
 
-REQUIRES: tuple[str, ...] = ("PRODUCT_STORAGE_ADDRESS",)
-"""`requires` of primer.yaml: the product's storage (W4-2), the one seam
-comms takes from the product, under `when: llm` (S-1). `requires_satisfied`
-is _requires_satisfied below; tests/test_report.py holds this list to the
-file."""
+REQUIRES: tuple[str, ...] = (
+    "PRODUCT_STORAGE_ADDRESS",
+    "OAUTH_ISSUER",
+    "OAUTH_RESOURCE_URL",
+)
+"""`requires` of primer.yaml: the seams comms takes from the product -- the
+product's storage (W4-2), under `when: llm` (S-1), and comms' public address
+and the address of the product's MCP, under `when: oauth` (O-1).
+`requires_satisfied` is _requires_satisfied below; tests/test_report.py
+holds this list to the file."""
 
 MIB = 1024 * 1024
 MAX_UPLOAD_MB = MAX_REQUEST_BODY_BYTES // MIB
@@ -220,7 +225,10 @@ def _requires_satisfied() -> bool:
     an address: off the validated settings, where a malformed one refused
     startup -- so a seam that is written is one comms builds its body
     links on (Settings.body_link_prefix), and an empty one is not
-    satisfied."""
+    satisfied. The two seams of `oauth` (O-1) ask nothing here: off, they
+    are not required; on, a start without either of them, or with one not
+    an https address, is refused (app/core/modules.py) -- a comms that
+    answers has them."""
     if settings.llm_enabled != "true":
         return True
     return settings.body_link_prefix is not None

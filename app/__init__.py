@@ -16,8 +16,9 @@
 #   rank 4  forgetting, notifier,        across engine, audience, messaging
 #           variants
 #   rank 5  api, transport               HTTP in, the stream in and out
-#   rank 6  main, worker, consumer, cli  the processes; the `comms`
-#                                        command (W2-2)
+#   rank 6  main, worker, consumer,      the processes; the `comms`
+#           auth, cli                    command (W2-2); comms-auth, the
+#                                        door of the AI clients (O-1)
 #
 # engine -> audience (3 -> 2), the edge the old headers named apart, is
 # a step down like any other; nothing goes sideways or up.

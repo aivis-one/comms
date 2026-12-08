@@ -2519,19 +2519,21 @@ failure to see on either side.
 `TELEGRAM_BOT_ID` waits for the machine: it refuses a derived value
 shorter than 16 characters, and a bot id is 9-10 digits.
 
-**The seam comms takes from the product.** The product gives it under
+**The seams comms takes from the product.** The product gives each under
 the same name in its `provides`; comms takes it with `source: seam,
 from: product`:
 
 | seam | what it is |
 |---|---|
 | `PRODUCT_STORAGE_ADDRESS` | `<host>:<port>` of the point of the product's object store, no scheme -- the one place an audio link may point (section 11). The product declares it as a point of one of its stacks; the machine puts comms' three processes on that point's network. Under `when: llm`: with the option on, the machine requires it, so a product with no such point is refused by the machine's plan; with the option off, nothing is required of the product -- the machine writes its literal into the seam and makes no network |
+| `OAUTH_ISSUER` | comms' public address, `https://auth.<domain>/` -- the door of the AI clients (the option `oauth`). Under `when: oauth`: with the option off, nothing is required of the product -- the machine writes its literal into the seam and comms does not read it; with the option on, an https address, or comms refuses to start. The door itself comes in the following steps of 4.6 |
+| `OAUTH_RESOURCE_URL` | the address of the product's MCP, `https://...` as the machine renders it. Under `when: oauth`, as `OAUTH_ISSUER` |
 
-With the llm channel on, given in another form than `<host>:<port>` --
-a lower-case name or an IPv4 address without a trailing dot, a port from
-1 to 65535 -- it refuses comms' start; empty, comms starts, and every
-audio link is rejected. With the llm channel off, comms does not read
-it, whatever it holds.
+`PRODUCT_STORAGE_ADDRESS`, with the llm channel on, given in another form
+than `<host>:<port>` -- a lower-case name or an IPv4 address without a
+trailing dot, a port from 1 to 65535 -- refuses comms' start; empty, comms
+starts, and every audio link is rejected. With the llm channel off, comms
+does not read it, whatever it holds.
 
 ## 16. Signing a person in through Telegram
 

@@ -9,18 +9,22 @@
 # to the machine's rules in CI (scripts/check_primer_yaml.py, job
 # `machine`), with no finding allowed.
 #
-# FIVE services, THREE of them from the ONE root Dockerfile (same image,
+# SIX services, FOUR of them from the ONE root Dockerfile (same image,
 # different commands):
 #   comms-app      -- the API: the image's own CMD (Dockerfile), the one
 #                     source of its command; it does NOT migrate. The
 #                     schema is the machine's step `migrate` (primer.yaml
 #                     stacks.comms.migrate), run in a throwaway container
-#                     of this service before `up`, with the three
+#                     of this service before `up`, with the four
 #                     application services stopped (stop_for_migrate);
 #   comms-worker   -- delivery loop (python -m app.worker);
 #   comms-consumer -- product event stream reader (python -m
 #                     app.consumer) and the push relay back to the
 #                     product (P3-1);
+#   comms-auth     -- the door of the AI clients (O-1, app/auth.py):
+#                     `uvicorn app.auth:app` on its own port, none
+#                     published; no route yet -- 404 on every path,
+#                     whatever the option `oauth`;
 #   comms-postgres -- dedicated database (never the product's);
 #   comms-redis    -- DURABLE stream backbone (DD-4): AOF + noeviction +
 #                     requirepass. NOT a cache.
@@ -38,15 +42,19 @@
 # and comms-redis on the network of each pair of the point `events` as
 # `comms-comms-redis` (COMMS_EVENTS_ADDRESS) -- the seams of primer.yaml
 # `provides`. And the other way: with the option llm on, every service
-# whose environment names PRODUCT_STORAGE_ADDRESS -- the three application
-# services, through the anchor below -- is put on the network of the
-# product storage's point (W4-2; comms-app answers for the seam in
-# /health, the consumer checks a body link at intake, the worker fetches
-# it); with it off the seam holds the machine's literal and there is no
-# such network (S-1, the seam under `when: llm`). comms-internal holds all
-# five; the database lives only there.
-# The three application services are also on `default`: they reach the
-# channels' providers (Telegram, Mailgun, the llm gateways).
+# whose environment names PRODUCT_STORAGE_ADDRESS -- comms-app,
+# comms-worker and comms-consumer, each by a line of its own, NOT the
+# anchor below -- is put on the network of the product storage's point
+# (W4-2; comms-app answers for the seam in /health, the consumer checks a
+# body link at intake, the worker fetches it); with it off the seam holds
+# the machine's literal and there is no such network (S-1, the seam under
+# `when: llm`). comms-auth does not name it (O-1): the process the
+# internet will reach is never on the product's storage network. A key in
+# the anchor is a key every process names. comms-internal holds all six;
+# the database lives only there.
+# The four application services are also on `default`: they reach the
+# channels' providers (Telegram, Mailgun, the llm gateways) -- comms-auth,
+# the AI clients' documents and Telegram's sign-in, when its door opens.
 #
 # THE PROFILE is not in this file (W4-1): it is data comms takes from
 # the product (primer.yaml `accepts.profile`, form D of protocol 4.5).
@@ -64,7 +72,9 @@
 # =============================================================================
 
 # What every application process reads from the instance, by the keys of
-# primer.yaml `env` (tests/test_primer_yaml.py holds both ways).
+# primer.yaml `env` (tests/test_primer_yaml.py holds both ways) -- all but
+# PRODUCT_STORAGE_ADDRESS, which each process that reads it names itself
+# (the header, NETWORKS).
 x-comms-env: &comms-env
   DATABASE_URL: postgresql+asyncpg://comms:${POSTGRES_PASSWORD:?}@comms-postgres:5432/comms
   COMMS_SERVICE_TOKEN: ${COMMS_SERVICE_TOKEN:?}
@@ -84,7 +94,10 @@ x-comms-env: &comms-env
   TELEGRAM_LOGIN_CLIENT_SECRET: ${TELEGRAM_LOGIN_CLIENT_SECRET:?}
   LOGIN_CODE_PEPPER: ${LOGIN_CODE_PEPPER:?}
   EMAIL_OPEN_URL: ${EMAIL_OPEN_URL:?}
-  PRODUCT_STORAGE_ADDRESS: ${PRODUCT_STORAGE_ADDRESS:?}
+  OAUTH_ENABLED: ${OAUTH_ENABLED:?}
+  OAUTH_CLIENT_HOSTS: ${OAUTH_CLIENT_HOSTS:?}
+  OAUTH_ISSUER: ${OAUTH_ISSUER:?}
+  OAUTH_RESOURCE_URL: ${OAUTH_RESOURCE_URL:?}
   LANGUAGES: ${LANGUAGES:?}
   DEFAULT_LANGUAGE: ${DEFAULT_LANGUAGE:?}
 
@@ -97,6 +110,7 @@ services:
     # product reaches it through the machine's network.
     environment:
       <<: *comms-env
+      PRODUCT_STORAGE_ADDRESS: ${PRODUCT_STORAGE_ADDRESS:?}
       # Only for the `redis` check of /health and /ready (W3-1,
       # app/main.py): the API reads no stream.
       REDIS_URL: redis://:${COMMS_EVENTS_PASSWORD:?}@comms-redis:6379/0
@@ -121,7 +135,9 @@ services:
   comms-worker:
     build:
       context: ..
-    environment: *comms-env
+    environment:
+      <<: *comms-env
+      PRODUCT_STORAGE_ADDRESS: ${PRODUCT_STORAGE_ADDRESS:?}
     command: ["python", "-m", "app.worker"]
     # A stop cancels every attempt; an answer a channel already gave is
     # written first, within _RECORD_ON_STOP_SECONDS and the unwind after
@@ -159,6 +175,7 @@ services:
       context: ..
     environment:
       <<: *comms-env
+      PRODUCT_STORAGE_ADDRESS: ${PRODUCT_STORAGE_ADDRESS:?}
       # The consumer alone reads Redis (app/transport/connection.py).
       REDIS_URL: redis://:${COMMS_EVENTS_PASSWORD:?}@comms-redis:6379/0
     command: ["python", "-m", "app.consumer"]
@@ -172,6 +189,66 @@ services:
       timeout: 5s
       retries: 3
       start_period: 30s
+    restart: unless-stopped
+    networks:
+      - default
+      - comms-internal
+
+  comms-auth:
+    build:
+      context: ..
+    # KNOWN CEILING (acknowledged by design -- the door holds what it does
+    # not read):
+    #   1. Mechanics: comms-auth, the process the internet will reach,
+    #      carries every key of the anchor -- COMMS_SERVICE_TOKEN,
+    #      DATABASE_URL with its password, the keys of the channels on --
+    #      though it reads none of them: the one Settings
+    #      (app/core/config.py) asks them of every process at its start,
+    #      and a process without them is refused.
+    #   2. Status: acknowledged by design.
+    #   3. Backlog ref: none -- a step of its own, agreed at the gate of O-1
+    #      (08.12), before the step of /authorize; no number yet.
+    #   4. Promotion trigger (observable): app/auth.py gets its first route
+    #      -- before the first address of section 2 of the form of 4.6.
+    #   5. Agreed fix: a role of the process in Settings, under which
+    #      comms-auth starts on its own keys alone; its environment here
+    #      becomes the keys of that role.
+    #   6. Rejected: this environment without those keys now (every start
+    #      refused by the one Settings); comms-auth as the API with a flag
+    #      (the API's routes one condition away from the internet). The
+    #      storage's seam is out already: it would put the process on the
+    #      product's storage network (the header, NETWORKS).
+    environment: *comms-env
+    # Its own command and port (app/auth.py); NO ports: the machine's route
+    # leads to it (DM-264). One uvicorn process: it holds no connection.
+    command:
+      - uvicorn
+      - app.auth:app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8001"
+      - --log-config
+      - app/core/log_config.json
+    # No /health of its own (app/auth.py): the process answers 404 on every
+    # path, and that 404 is what alive is -- any other answer, or none,
+    # exits 1 (tests/test_comms_auth.py runs this very command).
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import sys, urllib.error, urllib.request
+          try:
+              urllib.request.urlopen("http://localhost:8001/", timeout=4)
+          except urllib.error.HTTPError as answer:
+              sys.exit(answer.code != 404)
+          sys.exit(1)
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
     restart: unless-stopped
     networks:
       - default
@@ -264,7 +341,7 @@ services:
       - comms-internal
 
 networks:
-  # comms' own network (TX-4): all five services; internal -- no way out
+  # comms' own network (TX-4): all six services; internal -- no way out
   # of the box from it. Its name is the machine's: <project>_comms-internal.
   comms-internal:
     internal: true

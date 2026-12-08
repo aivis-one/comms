@@ -21,12 +21,12 @@
 #
 # MODULES:
 #   An option that is not a channel -- `login`, `login_email`,
-#   `email_open` -- is switched the same way, by its flag
-#   (LOGIN_ENABLED, LOGIN_EMAIL_ENABLED, EMAIL_OPEN_ENABLED) and by
-#   nothing else; see app/core/modules.py
+#   `email_open`, `oauth` -- is switched the same way, by its flag
+#   (LOGIN_ENABLED, LOGIN_EMAIL_ENABLED, EMAIL_OPEN_ENABLED,
+#   OAUTH_ENABLED) and by nothing else; see app/core/modules.py
 #   for the rule. false: its keys are not read.
-#   true: the channels it needs are on and its keys set, or startup is
-#   refused naming the option and the keys, never their values.
+#   true: the channels and modules it needs are on and its keys set, or
+#   startup is refused naming the option and the keys, never their values.
 #
 # LANGUAGES / DEFAULT_LANGUAGE (W4-1):
 #   The instance's languages and its default, from the passport
@@ -307,6 +307,17 @@ class Settings(BaseSettings):
     # and held to its form (app/core/modules.py email_open_url_problem).
     email_open_enabled: str | None = None
     email_open_url: str = ""
+    # The door of the AI clients (O-1, v4.6), alike: with OAUTH_ENABLED
+    # false none of its three keys is read, whatever the machine wrote into
+    # them; with true each is required and held to its form -- the hosts a
+    # client's document may live on (a parameter of the instance), comms'
+    # public address and the address of the product's MCP (seams from the
+    # product) -- and one of the sign-ins must be on (app/core/modules.py).
+    # Nothing reads them yet but the start's rule.
+    oauth_enabled: str | None = None
+    oauth_client_hosts: str = ""
+    oauth_issuer: str = ""
+    oauth_resource_url: str = ""
 
     # -- Telegram (shared bot with the product, see arch doc §7) --
     # The channel's keys (app/core/channels.py): with TELEGRAM_ENABLED

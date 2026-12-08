@@ -119,10 +119,12 @@ class TestCompose:
         }
 
     def test_no_service_reads_an_env_file(self) -> None:
+        """The pair is every service by name -- five until O-1 added
+        comms-auth."""
         services = _compose()["services"]
         assert sorted(services) == [
-            "comms-app", "comms-consumer", "comms-postgres", "comms-redis",
-            "comms-worker",
+            "comms-app", "comms-auth", "comms-consumer", "comms-postgres",
+            "comms-redis", "comms-worker",
         ]
         assert [name for name, body in services.items() if "env_file" in body] == []
 
@@ -153,12 +155,17 @@ class TestCompose:
     def test_postgres_is_on_comms_network_only(self) -> None:
         """No network towards the product in the file (the machine's
         override adds it to comms-app and comms-redis); the database is
-        on comms-internal alone, which has no way out."""
+        on comms-internal alone, which has no way out. Every process of the
+        image -- comms-auth too since O-1 -- on `default` and comms-internal."""
         data = _compose()
         services = data["services"]
         assert services["comms-postgres"]["networks"] == ["comms-internal"]
         assert services["comms-redis"]["networks"] == ["comms-internal"]
-        for name in ("comms-app", "comms-worker", "comms-consumer"):
+        built = [name for name, body in services.items() if "build" in body]
+        assert sorted(built) == [
+            "comms-app", "comms-auth", "comms-consumer", "comms-worker",
+        ]
+        for name in built:
             assert services[name]["networks"] == ["default", "comms-internal"], name
         assert data["networks"] == {"comms-internal": {"internal": True}}
 

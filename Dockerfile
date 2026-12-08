@@ -20,13 +20,15 @@
 #            pytest, ruff, mypy and fakeredis are the test stage's only
 #            (tests/test_image_stages.py holds both sides).
 #
-# ONE IMAGE, THREE PROCESSES (handoff item 1; deploy/ Phase 5):
+# ONE IMAGE, FOUR PROCESSES (handoff item 1; deploy/ Phase 5; O-1):
 #   API:      default CMD (uvicorn on :8000)
 #   Worker:   same image, different command:
 #               python -m app.worker
 #   Consumer: same image, different command:
 #               python -m app.consumer
-#           (both set via docker-compose `command:` in deploy/)
+#   Auth:     same image, different command (the door of the AI clients):
+#               uvicorn app.auth:app on :8001
+#           (the last three set via docker-compose `command:` in deploy/)
 #
 # PYTHONPATH=/app ensures `from app.core.config import settings` works
 # everywhere: uvicorn, alembic, pytest -- without `pip install -e .`.

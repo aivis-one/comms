@@ -15,9 +15,11 @@ held, each against v4.0.1 frozen in a fixture:
     that reads it (v4.3, S-1, the machine's DM-122) --
     PRODUCT_STORAGE_ADDRESS with `when: llm`, the rest of the key as it
     was --, and the option `login_email` (A-1) -- in `options`, its flag
-    and its pepper in `env`;
+    and its pepper in `env` -- and, since, the options `email_open` (H)
+    and `oauth` (O-1, its own guard: tests/test_oauth_switched_off.py);
   - the environment of a v4.0.1 instance plus both flags false and the
-    machine's literal in both secrets starts, with v4.0.1's routes; the
+    machine's literal in both secrets (and the later options off alike)
+    starts, with v4.0.1's routes; the
     secrets' values change nothing that starts (its routes, the channel
     map of /health, every other setting).
 
@@ -84,8 +86,20 @@ _EMAIL_OPEN_ENV = {
     "EMAIL_OPEN_ENABLED": {"source": "passport", "key": "options.email_open"},
     "EMAIL_OPEN_URL": {"source": "param", "when": "email_open"},
 }
+# The option `oauth` and what it adds (O-1, v4.6, the form of 4.6 section
+# 9): one name, four keys -- the flag, the hosts of the AI clients'
+# documents and the two seams of the product, both in `requires` -- and
+# the process comms-auth stopped for a migration.
+_OAUTH_ENV = {
+    "OAUTH_ENABLED": {"source": "passport", "key": "options.oauth"},
+    "OAUTH_CLIENT_HOSTS": {"source": "param", "when": "oauth"},
+    "OAUTH_ISSUER": {"source": "seam", "from": "product", "when": "oauth"},
+    "OAUTH_RESOURCE_URL": {"source": "seam", "from": "product", "when": "oauth"},
+}
+_OAUTH_REQUIRES = ["OAUTH_ISSUER", "OAUTH_RESOURCE_URL"]
 _NEW_SETTINGS = {
-    key.lower() for key in (*_LOGIN_ENV, *_LOGIN_EMAIL_ENV, *_EMAIL_OPEN_ENV)
+    key.lower()
+    for key in (*_LOGIN_ENV, *_LOGIN_EMAIL_ENV, *_EMAIL_OPEN_ENV, *_OAUTH_ENV)
 }
 
 # The one change to a key of v4.0.1's `env` (v4.3.0, S-1, the machine's
@@ -105,6 +119,12 @@ _TEXTS_ACCEPTED = {
 # What the machine writes into a key of a switched-off option (the
 # machine v0.1.8, pridem/stacks/options.py off() and LITERAL).
 _LITERAL = "primer-switched-off"
+# The option `oauth` off as the machine renders it: the flag false, its
+# literal in the three keys (O-1).
+_OAUTH_OFF = {
+    "OAUTH_ENABLED": "false",
+    **dict.fromkeys(("OAUTH_CLIENT_HOSTS", *_OAUTH_REQUIRES), _LITERAL),
+}
 # Assembled at run time (§0 §10): a value the test can find.
 _TOKEN = "123456" + ":" + "unit-test-login-guard"
 _MARK = "unit" + "-guard-" + "secret-mark"
@@ -220,6 +240,7 @@ def _probe(
         "LOGIN_CODE_PEPPER": pepper,
         "EMAIL_OPEN_ENABLED": email_open,
         "EMAIL_OPEN_URL": open_url,
+        **_OAUTH_OFF,
     }
     done = _run(_PROBE.replace("EXCLUDE", repr(_NEW_SETTINGS)), env)
     assert done.returncode == 0, done.stderr
@@ -287,6 +308,7 @@ class TestTheRoutesWithLoginEmailOn:
                 "LOGIN_CODE_PEPPER": _PEPPER,
                 "EMAIL_OPEN_ENABLED": "false",
                 "EMAIL_OPEN_URL": _LITERAL,
+                **_OAUTH_OFF,
             },
         )
         assert (done.returncode, done.stdout.strip()) == (0, "true"), done.stderr
@@ -330,19 +352,24 @@ class TestTheStart:
         assert "LOGIN_ENABLED is not set" in done.stderr
         assert "LOGIN_EMAIL_ENABLED is not set" in done.stderr
         assert "EMAIL_OPEN_ENABLED is not set" in done.stderr
+        assert "OAUTH_ENABLED is not set" in done.stderr
         assert "Traceback" not in done.stderr
 
 
 class TestThePrimerYaml:
-    def test_it_is_v401s_three_options_the_seam_and_the_texts(self) -> None:
-        """Data against data, five changes and nothing else: the option
+    def test_it_is_v401s_four_options_the_seam_and_the_texts(self) -> None:
+        """Data against data, six changes and nothing else: the option
         `login` and its two keys (v4.2), the seam of the product's
         storage under `when: llm` (v4.3, S-1, the machine's DM-122), the
         option `login_email` and its two keys (A-1), the kind of data
-        `texts` beside `profile` (D), and the option `email_open` and its
-        two keys (H) -- no other key, no other option, no other change to
-        the seam, `provides`, `requires`, the profile's kind, the stack
-        and the report as they were. Was
+        `texts` beside `profile` (D), the option `email_open` and its
+        two keys (H), and the option `oauth` -- its four keys, its two
+        seams in `requires`, comms-auth stopped for a migration (O-1) --
+        no other key, no other option, no other change to the seam,
+        `provides`, `requires`, the profile's kind, the stack and the
+        report as they were. Was
+        test_it_is_v401s_three_options_the_seam_and_the_texts, with five
+        changes, until O-1 added the sixth; before it
         test_it_is_v401s_the_two_options_the_seam_and_the_texts, with four
         changes, until H added the fifth; before it
         test_it_is_v401s_the_two_options_and_the_seam_under_llm, with
@@ -366,13 +393,18 @@ class TestThePrimerYaml:
         )
         assert "llm" in _PRIMER_V401["options"]
         expected = copy.deepcopy(_PRIMER_V401)
+        assert "oauth" not in _PRIMER_V401["options"]
+        assert set(_OAUTH_ENV).isdisjoint(_PRIMER_V401["env"])
         expected["options"] = [
-            *expected["options"], "login", "login_email", "email_open",
+            *expected["options"], "login", "login_email", "email_open", "oauth",
         ]
         expected["env"] = {
             **expected["env"], **_LOGIN_ENV, **_LOGIN_EMAIL_ENV,
-            **_EMAIL_OPEN_ENV,
+            **_EMAIL_OPEN_ENV, **_OAUTH_ENV,
         }
+        expected["requires"] = [*expected["requires"], *_OAUTH_REQUIRES]
+        stage = expected["stacks"]["comms"]
+        stage["stop_for_migrate"] = [*stage["stop_for_migrate"], "comms-auth"]
         for key, change in _STORAGE_UNDER_LLM.items():
             expected["env"][key] = {**expected["env"][key], **change}
         assert set(_TEXTS_ACCEPTED).isdisjoint(_PRIMER_V401["accepts"])

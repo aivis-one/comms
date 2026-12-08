@@ -13,6 +13,8 @@
 #   + RESERVED_CONNECTIONS (the machine's migration, psql / pg_dump, one
 #     spare)
 #   <= max_connections - superuser_reserved_connections
+# comms-auth (O-1) adds nothing: it opens no database -- held by a fresh
+# process that imports it as its own does (_NO_DATABASE).
 # max_connections is the number written in the compose file -- never a
 # default assumed here. superuser_reserved_connections is Postgres'
 # default (3): comms connects as POSTGRES_USER, a superuser, who may use
@@ -27,6 +29,8 @@
 
 import inspect
 import re
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -64,7 +68,14 @@ def _command(service: dict[str, Any]) -> str:
     return " ".join(service_command(service))
 
 
-def _role_of(command: str) -> ProcessRole:
+# The processes of the image that open no database, by their command:
+# none of their connections is in the sum (O-1).
+_NO_DATABASE = {"uvicorn app.auth:app": "app.auth"}
+
+
+def _role_of(command: str) -> ProcessRole | None:
+    if any(command.startswith(opening) for opening in _NO_DATABASE):
+        return None
     if "uvicorn app.main:app" in command:
         return ProcessRole.API
     if "app.worker" in command:
@@ -89,6 +100,9 @@ def _budget() -> dict[str, int]:
             continue
         command = _command(service)
         role = _role_of(command)
+        if role is None:
+            held[name] = 0
+            continue
         processes = 1
         if role is ProcessRole.API:
             workers = re.search(r"--workers (\d+)", command)
@@ -112,6 +126,7 @@ class TestTheSum:
         held = _budget()
         assert held == {
             "comms-app": 2 * 20,
+            "comms-auth": 0,
             "comms-worker": 35,
             "comms-worker listener": 1,
             "comms-worker probe": 1,
@@ -131,12 +146,29 @@ class TestTheSum:
 
     def test_every_process_of_the_image_has_a_role(self) -> None:
         """SHORTAGE: a new service built from the image and not mapped to
-        a role fails here, not silently outside the sum."""
+        a role fails here, not silently outside the sum -- or it opens no
+        database, and its module, imported as its process imports it,
+        loads nothing of the database (app/core/database.py), so it can
+        open no engine. Was "three processes, each a role": right until
+        O-1 added comms-auth."""
         built = [n for n, s in _services().items() if "build" in s]
-        assert sorted(built) == ["comms-app", "comms-consumer", "comms-worker"]
-        assert {_role_of(_command(_services()[n])) for n in built} == set(
+        assert sorted(built) == [
+            "comms-app", "comms-auth", "comms-consumer", "comms-worker",
+        ]
+        roles = {n: _role_of(_command(_services()[n])) for n in built}
+        assert {role for role in roles.values() if role is not None} == set(
             ProcessRole,
         )
+        assert [n for n, role in roles.items() if role is None] == ["comms-auth"]
+        for module in _NO_DATABASE.values():
+            done = subprocess.run(
+                [sys.executable, "-c",
+                 f"import sys, {module}; "
+                 f"print('app.core.database' in sys.modules)"],
+                cwd=_COMPOSE.parents[1], capture_output=True, text=True,
+                timeout=120, check=False,
+            )
+            assert (done.returncode, done.stdout.strip()) == (0, "False"), done.stderr
 
 
 class TestTheRole:

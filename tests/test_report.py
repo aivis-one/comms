@@ -212,9 +212,14 @@ class TestTheSeams:
 
     def test_requires_is_primer_yamls(self) -> None:
         """The code's list is the file's -- since W4-2 the product's
-        storage, the one seam whose satisfaction the answer computes.
-        Was "none until W4-2", over an empty list."""
-        assert list(REQUIRES) == _PRIMER["requires"] == ["PRODUCT_STORAGE_ADDRESS"]
+        storage, the one seam whose satisfaction the answer computes; since
+        O-1 also the two seams of `oauth`, which a comms that answers has
+        whenever the option is on (the start refuses it without them).
+        Was "none until W4-2", over an empty list; the storage alone until
+        O-1."""
+        assert list(REQUIRES) == _PRIMER["requires"] == [
+            "PRODUCT_STORAGE_ADDRESS", "OAUTH_ISSUER", "OAUTH_RESOURCE_URL",
+        ]
 
     @pytest.mark.parametrize(
         ("address", "satisfied"),

@@ -59,6 +59,8 @@ _RANKS: dict[str, int] = {
     "forgetting": 4, "notifier": 4, "variants": 4,
     "api": 5, "transport": 5,
     "main": 6, "worker": 6, "consumer": 6, "cli": 6,
+    # O-1: comms-auth, a process of its own (app/auth.py).
+    "auth": 6,
 }
 
 

@@ -47,7 +47,7 @@
 #      degradation.
 # AND TWO THINGS THE MACHINE DOES NOT CHECK. `accepts.<kind>.services`
 # present (W7-1): without it the machine gives the data to `app` alone,
-# which it allows -- every process of comms reads the profile, so its
+# which it allows -- comms' API, worker and consumer read the profile, so its
 # absence is a finding here, on the machine's own model of the file.
 # `persistent: true`. No rule of
 # the machine refuses a service without it -- the machine only reads it
@@ -200,7 +200,7 @@ def check(root: Path = REPO_ROOT) -> tuple[list[str], list[str]]:
         if accepted.services is None:
             found.append(
                 f"accepts.{kind}.services is absent: the machine gives the "
-                f"data to the app alone, and every process of comms reads it"
+                f"data to the app alone, and the worker and the consumer read it too"
             )
         else:
             checked.append(

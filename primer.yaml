@@ -29,7 +29,7 @@
 schema: 1
 name: comms
 kind: service
-options: [telegram, email, llm, login, login_email, email_open]
+options: [telegram, email, llm, login, login_email, email_open, oauth]
 
 stacks:
   comms:
@@ -39,8 +39,10 @@ stacks:
     test: { run: python -m pytest tests/ --junitxml=/tmp/junit.xml, target: test }
     # People's conversations: destroy and reinstall keep the volumes.
     persistent: true
-    # Nothing of comms runs on a schema being migrated (owner, 10.11).
-    stop_for_migrate: [comms-app, comms-worker, comms-consumer]
+    # Nothing of comms runs on a schema being migrated (owner, 10.11) --
+    # comms-auth among them: the door of the AI clients will read the
+    # database (O-1).
+    stop_for_migrate: [comms-app, comms-worker, comms-consumer, comms-auth]
     expose:
       events: { service: comms-redis, port: 6379, scheme: redis }
 
@@ -101,6 +103,18 @@ env:
   # literal into it and makes no pair (the machine v0.1.11, DM-122); comms
   # does not read it, and /health says its seams are satisfied.
   PRODUCT_STORAGE_ADDRESS: { source: seam, from: product, when: llm }
+  # The door of the AI clients (O-1, v4.6), a module alike
+  # (app/core/modules.py): it needs one of the sign-ins. Off -- the
+  # machine writes its literal into the three keys under `when: oauth`,
+  # requires nothing of the product for the two seams, and comms reads
+  # none of them. On -- the hosts an AI client's document may live on
+  # (names joined by commas, the instance's, changed in the Panel), comms'
+  # public address and the address of the product's MCP (https, as the
+  # machine renders a seam: with its trailing slash).
+  OAUTH_ENABLED: { source: passport, key: options.oauth }
+  OAUTH_CLIENT_HOSTS: { source: param, when: oauth }
+  OAUTH_ISSUER: { source: seam, from: product, when: oauth }
+  OAUTH_RESOURCE_URL: { source: seam, from: product, when: oauth }
 
 # The data comms takes from the product (W4-1, form D of protocol 4.5):
 # the product's profile -- its directory named in the product's
@@ -110,13 +124,14 @@ env:
 # the migration, and gives the path under `env` -- TEMPLATES_DIR, the
 # variable comms reads; it is not a key of `env` above (S.accepts-env).
 # The validator is the loader of comms' start (app/cli.py validate).
-# `services` (W7-1, the machine's DM-100): every process reads the profile
-# at its start (install_profile_from_settings), so each gets the same
-# read-only bind and the same variable -- without the field the machine
-# gives it to `app` alone, and the worker and the consumer refuse to
-# start. tests/test_primer_yaml.py holds the list to the processes of
-# deploy/docker-compose.yml; a name compose does not have is a finding of
-# `pridem check` (scripts/check_primer_yaml.py).
+# `services` (W7-1, the machine's DM-100): every process that reads the
+# profile at its start (install_profile_from_settings) -- the API, the
+# worker and the consumer -- gets the same read-only bind and the same
+# variable; without the field the machine gives it to `app` alone, and the
+# worker and the consumer refuse to start. comms-auth (O-1) reads no
+# profile yet. tests/test_primer_yaml.py holds the list to the processes
+# of deploy/docker-compose.yml that read it; a name compose does not have
+# is a finding of `pridem check` (scripts/check_primer_yaml.py).
 #
 # The set of texts (D, the contract's form 4.4, part D): the comms/
 # directory of the product's package of texts, given by the product's
@@ -139,9 +154,12 @@ accepts:
 
 # What comms takes from the product (W4-2): /health says whether the seams
 # of the options switched on were given (`seams.requires_satisfied`,
-# app/api/report.py) -- the storage's with llm on, none with it off.
+# app/api/report.py) -- the storage's with llm on, none with it off; the
+# two of the door of the AI clients with oauth on (O-1).
 requires:
   - PRODUCT_STORAGE_ADDRESS
+  - OAUTH_ISSUER
+  - OAUTH_RESOURCE_URL
 
 provides:
   - COMMS_API_URL

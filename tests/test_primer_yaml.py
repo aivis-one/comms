@@ -63,6 +63,25 @@ NOT_IN_ENV: dict[str, str] = {
     "COMMS_WORKER_LANES": "unset is every lane: a default, not an absence",
 }
 
+# The processes of the image that read no profile, and why
+# (TestTheProfileIsData).
+READS_NO_PROFILE: dict[str, str] = {
+    "comms-auth": (
+        "the door of the AI clients has no address yet (O-1): nothing of the "
+        "profile is read by it"
+    ),
+}
+
+# A setting of `env` a process does NOT get, and why (TestTheHandOver).
+NOT_PASSED: dict[tuple[str, str], str] = {
+    ("comms-auth", "PRODUCT_STORAGE_ADDRESS"): (
+        "the machine puts every service that names the seam on the product's "
+        "storage network; the process the internet will reach reads no body "
+        "link and stays off it (O-1). Settings starts without it: empty is "
+        "no storage"
+    ),
+}
+
 # The two values comms reads that compose builds from keys of `env`: the
 # key each is built from (tests/test_primer_yaml.py TestTheHandOver).
 COMPOSED: dict[str, str] = {
@@ -100,13 +119,17 @@ class TestEnvIsWhatCommsReads:
             if key in _DEFAULTS and not _unset_default(_DEFAULTS[key])
         }
         assert defaulted == set(DEFAULTED_IN_ENV)
-        # The pair: the rule sees defaults -- most settings have one. Held
-        # as a share, not a count: until LEG-1 it was `> 30`, and taking
-        # one defaulted setting out (app_env) made it 30 -- a count breaks
-        # on every subtraction, the claim "most" does not.
-        assert len(_DEFAULTS) > 0
-        defaults = sum(not _unset_default(v) for v in _DEFAULTS.values())
-        assert defaults * 2 > len(_DEFAULTS), (defaults, len(_DEFAULTS))
+        # The pair: the rule sees defaults -- it found the one key of `env`
+        # with a default (above, not empty), and it sees the defaults of
+        # settings that are no key of `env`, named here. Was a share, "most
+        # settings have one" (until LEG-1 a count, `> 30`, which taking
+        # app_env out broke): right while they were most; O-1 added the
+        # four settings of `oauth`, none with a default, and made it half
+        # (30 of 60) -- the pair never meant "most", only "seen".
+        assert DEFAULTED_IN_ENV
+        seen = {key for key, value in _DEFAULTS.items() if not _unset_default(value)}
+        assert {"LOG_LEVEL", "NOTIFICATION_POLL_INTERVAL_SECONDS",
+                "DEFAULT_TIMEZONE"} <= seen - set(_ENV)
 
     def test_every_value_comms_needs_is_in_env_or_said_why(self) -> None:
         needed = {key for key, value in _DEFAULTS.items() if _unset_default(value)}
@@ -163,16 +186,23 @@ class TestTheProfileIsData:
         assert _unset_default(_DEFAULTS["TEMPLATES_TEXTS_DIR"])
 
     def test_every_process_takes_the_profile(self) -> None:
-        """W7-1: each process of the image reads the profile at its start
-        (install_profile_from_settings), so `services` names every one --
-        the processes of deploy/docker-compose.yml, three, each a service
-        of it. Without the field the machine binds it on `app` alone and
-        the worker and the consumer refuse to start. Mutations: the field
-        removed, a process left out, a name compose does not have."""
-        assert sorted(_PROCESSES) == ["comms-app", "comms-consumer", "comms-worker"]
+        """W7-1: each process of the image that reads the profile at its
+        start (install_profile_from_settings) is named by `services` --
+        the processes of deploy/docker-compose.yml but those of
+        READS_NO_PROFILE. Without the field the machine binds it on `app`
+        alone and the worker and the consumer refuse to start. Was "every
+        process of the image, three": right until O-1 added comms-auth,
+        which reads no profile yet. Mutations: the field removed, a process
+        left out, a name compose does not have, comms-auth given it."""
+        assert sorted(_PROCESSES) == [
+            "comms-app", "comms-auth", "comms-consumer", "comms-worker",
+        ]
+        assert set(READS_NO_PROFILE) < set(_PROCESSES)
+        readers = sorted(set(_PROCESSES) - set(READS_NO_PROFILE))
+        assert readers == ["comms-app", "comms-consumer", "comms-worker"]
         for kind in ("profile", "texts"):  # D: the set is read where the profile is
             services = _ACCEPTS[kind]["services"]
-            assert sorted(services) == sorted(_PROCESSES), kind
+            assert sorted(services) == readers, kind
             assert len(services) == len(set(services)), kind
 
     def test_the_path_is_not_a_key_of_env(self) -> None:
@@ -307,7 +337,8 @@ def _seam_rows(text: str) -> list[str]:
 
 
 _GIVES = "**The seams: what comms gives the product.**"
-_TAKES = "**The seam comms takes from the product.**"
+# Was "**The seam comms takes from the product.**": one seam until O-1.
+_TAKES = "**The seams comms takes from the product.**"
 
 
 class TestTheContract:
@@ -321,8 +352,12 @@ class TestTheContract:
         assert sorted(rows) == sorted(_PROVIDES)
 
     def test_the_seam_described_is_the_seam_taken(self) -> None:
+        """Was the storage alone; O-1 added the two seams of the door of
+        the AI clients."""
         rows = _seam_rows(_block(_section("15"), _TAKES))
-        assert rows == _REQUIRES == ["PRODUCT_STORAGE_ADDRESS"]
+        assert rows == _REQUIRES == [
+            "PRODUCT_STORAGE_ADDRESS", "OAUTH_ISSUER", "OAUTH_RESOURCE_URL",
+        ]
 
     def test_the_seam_taken_is_a_seam_from_the_product(self) -> None:
         """W4-2, both ways: every name of `requires` is a key of `env` from
@@ -397,7 +432,8 @@ _PROCESSES = {
 # API's for the `redis` check of /health and /ready (W3-1, app/main.py);
 # never the worker's.
 _READS_COMPOSED = {
-    "DATABASE_URL": {"comms-app", "comms-worker", "comms-consumer"},
+    # comms-auth too (O-1): the one Settings asks every process for it.
+    "DATABASE_URL": {"comms-app", "comms-worker", "comms-consumer", "comms-auth"},
     "REDIS_URL": {"comms-app", "comms-consumer"},
 }
 
@@ -405,15 +441,27 @@ _READS_COMPOSED = {
 class TestTheHandOver:
     def test_every_setting_of_env_reaches_every_process(self) -> None:
         """A key of `env` that is a setting, passed as itself, `:?`, to
-        each process built from the image. The pair: there are three
-        processes and settings among the keys."""
-        assert sorted(_PROCESSES) == ["comms-app", "comms-consumer", "comms-worker"]
+        each process built from the image -- but the pairs of NOT_PASSED,
+        each with its reason, and to none of them at all. The pair: there
+        are four processes and settings among the keys. Was "three
+        processes, every setting to each": right until O-1 added
+        comms-auth, which does not take the storage's seam."""
+        assert sorted(_PROCESSES) == [
+            "comms-app", "comms-auth", "comms-consumer", "comms-worker",
+        ]
         settings = [key for key in _ENV if key in _DEFAULTS]
         assert "COMMS_SERVICE_TOKEN" in settings and "TELEGRAM_ENABLED" in settings
         for name, service in _PROCESSES.items():
             environment = service["environment"]
-            missing = [k for k in settings if environment.get(k) != f"${{{k}:?}}"]
+            missing = [
+                k for k in settings
+                if environment.get(k) != f"${{{k}:?}}" and (name, k) not in NOT_PASSED
+            ]
             assert missing == [], name
+            withheld = [k for k in environment if (name, k) in NOT_PASSED]
+            assert withheld == [], name
+        for name, key in NOT_PASSED:
+            assert name in _PROCESSES and key in settings, (name, key)
 
     def test_nothing_else_of_env_is_passed(self) -> None:
         """The other way: a key of `env` that is no setting (a seam comms
