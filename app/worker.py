@@ -18,8 +18,9 @@
 #     (engine.worker.run_engine_maintenance), the close-notify
 #     consumer, and -- each behind its own cadence gate -- the
 #     notification retention pass (engine.processor), the thread
-#     auto-close pass (messaging.processor) and the purges of the sign-in
-#     attempts (login.attempts, login.codes).
+#     auto-close pass (messaging.processor), the purges of the sign-in
+#     attempts (login.attempts, login.codes) and of the copies of the AI
+#     clients' documents (oauth.copies).
 # Keeping the loops and both cadence gates here is what lets `engine`
 # stay MESSAGING-FREE (Phase 4b, edit 3 / the DAG hygiene of 3b): the
 # only place that imports both engine and messaging is this entrypoint.
@@ -121,6 +122,8 @@ from app.login.attempts import PURGE_INTERVAL_SECONDS, purge_login_attempts
 from app.login.codes import purge_login_codes
 from app.messaging.processor import AutoClosePassError, auto_close_idle_threads
 from app.notifier import consume_close_notifications
+from app.oauth.copies import PURGE_INTERVAL_SECONDS as DOCUMENT_PURGE_SECONDS
+from app.oauth.copies import purge_client_documents
 from app.profile.loader import (
     install_profile_from_settings,
     lanes_mixing_llm,
@@ -140,6 +143,7 @@ _last_retention_at: float | None = None
 _last_auto_close_at: float | None = None
 _last_login_purge_at: float | None = None
 _last_login_code_purge_at: float | None = None
+_last_document_purge_at: float | None = None
 
 
 def reset_retention_gate() -> None:
@@ -167,10 +171,18 @@ def reset_login_code_purge_gate() -> None:
     _last_login_code_purge_at = None
 
 
+def reset_document_purge_gate() -> None:
+    """Reset the cadence gate of the purge of the clients' documents
+    (tests)."""
+    global _last_document_purge_at
+    _last_document_purge_at = None
+
+
 # Sessions the maintenance loop holds at once: its passes run one after
 # another, each in one session at a time (the expiry sweep, the purge
 # of answers, the close-notify consumer, retention, auto-close, the purges
-# of the sign-in attempts and of the codes' attempts). Counted
+# of the sign-in attempts, of the codes' attempts and of the clients'
+# documents). Counted
 # with the lanes' against the pool (app/engine/service.py
 # LANE_CONCURRENCY, LANE_JOBS; tests/test_lanes.py holds the sum).
 MAINTENANCE_SESSIONS = 1
@@ -194,7 +206,7 @@ async def run_maintenance_pass() -> int:
         keep their own cadence whatever the loop's interval.
     """
     global _last_retention_at, _last_auto_close_at, _last_login_purge_at
-    global _last_login_code_purge_at
+    global _last_login_code_purge_at, _last_document_purge_at
 
     # EACH PASS ON ITS OWN (TX-3): a pass that fails is logged with its
     # class and place and the others still run in this cycle -- before,
@@ -261,6 +273,19 @@ async def run_maintenance_pass() -> int:
         "login_code_purge", purge_login_codes,
     ) is not None:
         _last_login_code_purge_at = now
+
+    # The purge of the copies of the AI clients' documents (O-5), alike
+    # and on its own: ALWAYS, whatever `oauth` -- the copies of a time the
+    # option was on go after it is switched off.
+    now = time.monotonic()
+    due = (
+        _last_document_purge_at is None
+        or now - _last_document_purge_at >= DOCUMENT_PURGE_SECONDS
+    )
+    if due and await _isolated(
+        "document_purge", purge_client_documents,
+    ) is not None:
+        _last_document_purge_at = now
 
     return done
 

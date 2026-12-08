@@ -131,6 +131,7 @@ from app.engine.models import IntakeOutcome, Notification, NotificationDelivery
 from app.engine.service import longest_attempt_hold
 from app.login.models import LoginAttempt, LoginCode
 from app.messaging.models import Message, Section, Thread, ThreadReadState
+from app.oauth.models import ClientDocument
 from app.profile.loader import FileProfileSource, install_profile, load_profile
 from app.profile.registry import registry
 from tests.helpers import sql_shape
@@ -305,6 +306,8 @@ async def clean_db(
         # tables of their own, no FK.
         await session.execute(delete(LoginAttempt))
         await session.execute(delete(LoginCode))
+        # The copies of the AI clients' documents (O-5): no FK either.
+        await session.execute(delete(ClientDocument))
         await session.commit()
     yield
 

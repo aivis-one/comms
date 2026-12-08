@@ -567,6 +567,9 @@ MIGRATION_OWNED_CHECKS = frozenset({
     "ck_address_letters_address",
     # The HTML of a letter's content (M-3, migration 0049): not empty.
     "ck_email_contents_html",
+    # The copy of an AI client's document (O-5, migration 0050): at least
+    # one redirect_uri, as a document must have to be kept.
+    "ck_oauth_client_documents_redirect_uris",
 })
 
 
