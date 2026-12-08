@@ -218,7 +218,7 @@ class TestTheDocument:
         )
 
     def test_the_least_one(self) -> None:
-        """No name, no logo, no method: a public client all the same."""
+        """No name, no logo, no method: a client all the same."""
         client = read_document(CLIENT_ID, {
             "client_id": CLIENT_ID, "redirect_uris": ["http://localhost/cb"],
         })
@@ -235,17 +235,44 @@ class TestTheDocument:
         ) is NotAClient.CLIENT_ID
 
     @pytest.mark.parametrize("value", [
-        "client_secret_basic", "private_key_jwt", None, "", "None",
-    ])
-    def test_only_a_public_client(self, value: Any) -> None:
+        "none", "private_key_jwt", "client_secret_basic", "", "None",
+        None, 5, [], {}, ["none", "private_key_jwt"],
+    ], ids=repr)
+    def test_the_method_is_not_read(self, value: Any) -> None:
+        """O-5b (A1-A3): what the document says of its way into /token is
+        no reason to refuse it -- any value, of any type, gives the very
+        Client of the document without the field. Was "a public client
+        only" (O-5) until the form's ed. 7, section 3: comms lets only
+        `none` with PKCE in at /token, the client chooses."""
+        without = read_document(
+            CLIENT_ID, _document(token_endpoint_auth_method=...),
+        )
+        assert isinstance(without, Client)
         assert read_document(
             CLIENT_ID, _document(token_endpoint_auth_method=value),
-        ) is NotAClient.AUTH_METHOD
+        ) == without
 
-    def test_no_method_is_public(self) -> None:
-        assert isinstance(
-            read_document(CLIENT_ID, _document(token_endpoint_auth_method=...)),
-            Client,
+    def test_chatgpts_document_is_read(self) -> None:
+        """O-5b: a document of ChatGPT's form -- `private_key_jwt`, `none`
+        among its methods, its own keys and grants -- read on its host;
+        what comms does not read stays out of the Client."""
+        client_id = "https://chatgpt.com/oauth/o5b7f3c2a9d14e/client.json"
+        callback = "https://chatgpt.com/connector/oauth/o5b7f3c2a9d14e"
+        url = check_client_id(client_id, ["chatgpt.com"])
+        assert isinstance(url, httpx.URL)
+        assert read_document(client_id, {
+            "client_id": client_id,
+            "client_uri": "https://chatgpt.com/",
+            "redirect_uris": [callback],
+            "token_endpoint_auth_method": "private_key_jwt",
+            "token_endpoint_auth_methods_supported": ["none", "private_key_jwt"],
+            "token_endpoint_auth_signing_alg": "RS256",
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"],
+            "jwks_uri": "https://chatgpt.com/oauth/jwks.json",
+        }) == Client(
+            client_id=client_id, redirect_uris=(callback,),
+            client_name=None, logo_uri=None,
         )
 
     @pytest.mark.parametrize("value", [

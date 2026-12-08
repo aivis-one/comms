@@ -15,8 +15,14 @@
 #                    the whole of it, BODY_MAX_BYTES read at most, 200, a
 #                    JSON object -- from a PUBLIC address only;
 #   read_document    the document: its client_id the address byte for
-#                    byte, a public client, its redirect_uris, the two
-#                    optional fields.
+#                    byte, its redirect_uris, the two optional fields.
+#                    What it says of its way into /token
+#                    (token_endpoint_auth_method) is no reason to refuse
+#                    it, and comms does not read it (the form of 4.6, ed.
+#                    7, section 3): comms lets only `none` with PKCE in at
+#                    /token and declares only `none`, and the client
+#                    chooses from what both name -- as ChatGPT's document,
+#                    `private_key_jwt` with `none` among its methods, does.
 # redirect_uri_allowed checks a requested redirect_uri against the
 # document. The copy kept for a day is app/oauth/copies.py.
 #
@@ -127,7 +133,6 @@ class NotAClient(StrEnum):
     NOT_OBJECT = "not_object"
     # The document (read_document).
     CLIENT_ID = "client_id"
-    AUTH_METHOD = "auth_method"
     REDIRECT_URIS = "redirect_uris"
     CLIENT_NAME = "client_name"
     LOGO_URI = "logo_uri"
@@ -291,8 +296,6 @@ def read_document(client_id: str, document: dict[str, Any]) -> Client | NotAClie
     """A fetched document, checked against its address -- or why not."""
     if document.get("client_id") != client_id:
         return NotAClient.CLIENT_ID
-    if document.get("token_endpoint_auth_method", "none") != "none":
-        return NotAClient.AUTH_METHOD
     uris = document.get("redirect_uris")
     if (
         not isinstance(uris, list) or not uris

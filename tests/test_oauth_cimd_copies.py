@@ -191,8 +191,6 @@ class TestTheCopy:
         (NotAClient.INTERNAL_ADDRESS, NotAClient.INTERNAL_ADDRESS),
         (_document(client_id="https://client.test/other"), NotAClient.CLIENT_ID),
         (_document(redirect_uris=[]), NotAClient.REDIRECT_URIS),
-        (_document(token_endpoint_auth_method="client_secret_basic"),
-         NotAClient.AUTH_METHOD),
     ])
     async def test_crooked_the_copy_does_not_serve_and_goes(
         self, fetch: Any, outcome: Any, word: NotAClient,
@@ -204,6 +202,21 @@ class TestTheCopy:
         assert await client_of(CLIENT_ID, HOSTS) is word
         assert await _rows() == {}
         assert await client_of(CLIENT_ID, HOSTS) is NotAClient.UNREACHABLE
+
+    @pytest.mark.parametrize("method", ["private_key_jwt", "client_secret_basic"])
+    async def test_a_method_other_than_none_is_kept_and_serves(
+        self, fetch: Any, method: str,
+    ) -> None:
+        """O-5b: a document naming another way into /token is a document --
+        kept over the stale copy, and served from it the next time without
+        a fetch. Was "crooked: refused, the copy deleted" (O-5) until the
+        form's ed. 7, section 3."""
+        await _keep(_OLD, FRESH + timedelta(hours=1))
+        fetched = fetch(_document(token_endpoint_auth_method=method))
+        assert await client_of(CLIENT_ID, HOSTS) == _NEW
+        assert (await _rows())[CLIENT_ID][1] == "New"
+        assert await client_of(CLIENT_ID, HOSTS) == _NEW
+        assert fetched.calls == 1
 
     async def test_crooked_does_not_delete_a_newer_copy(
         self, monkeypatch: pytest.MonkeyPatch,
