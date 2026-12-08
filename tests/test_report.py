@@ -191,7 +191,7 @@ class TestTheSeams:
         _storage_given(monkeypatch)
         seams = (await client.get("/health")).json()["seams"]
         assert seams["provides"] == _PRIMER["provides"] == list(PROVIDES)
-        assert len(PROVIDES) == 6
+        assert len(PROVIDES) == 7  # was 6: O-1c added TELEGRAM_BOT_ID
         assert seams["requires_satisfied"] is True
 
     async def test_a_seam_is_a_name_never_its_value(

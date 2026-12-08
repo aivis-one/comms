@@ -42,6 +42,10 @@ _ACCEPTS: dict[str, dict[str, Any]] = _PRIMER["accepts"]
 # The variable of each kind of data comms takes: the machine's, never a
 # key of `env` (S.accepts-env, W4-1).
 _ACCEPTED_ENV: set[str] = {kind["env"] for kind in _ACCEPTS.values()}
+# The values the `comms` command derives (TestDerived).
+_DERIVED: dict[str, dict[str, Any]] = {
+    key: source for key, source in _ENV.items() if source["source"] == "derived"
+}
 
 # Every setting by its variable, with its default in code.
 _DEFAULTS: dict[str, Any] = {
@@ -265,39 +269,86 @@ class TestChannels:
     def test_every_key_under_an_option_is_its_channels(self) -> None:
         """The other way: a key under `when: <option>` is a key of that
         channel or module, a variable of the command that derives for a
-        channel, or a seam comms takes from the product (`requires`) --
-        the third since S-1, the product's storage under `when: llm` (the
+        channel, a seam comms takes from the product (`requires`) -- the
+        third since S-1, the product's storage under `when: llm` (the
         machine's DM-122): not a key of the channel, which is live without
-        it; its option is held by TestTheContract. The pair: a module's
-        key and the seam are among them (L-1, S-1)."""
+        it; its option is held by TestTheContract -- or a value the
+        command derives (O-1c: TELEGRAM_BOT_ID, no key comms reads), its
+        option held by TestDerived. The pair: a module's key, the seam and
+        the derived id are among them (L-1, S-1, O-1c)."""
         under = {key for key, source in _ENV.items() if source.get("when")}
         assert "TELEGRAM_LOGIN_CLIENT_SECRET" in under
         assert "PRODUCT_STORAGE_ADDRESS" in under
+        assert "TELEGRAM_BOT_ID" in under
         for key in sorted(under):
             when = _ENV[key]["when"]
             (spec,) = [spec for spec in _OPTIONS if spec.name == when]
-            assert key in (*_option_keys(spec), *cli.READS, *_REQUIRES), key
+            assert key in (
+                *_option_keys(spec), *cli.READS, *_REQUIRES, *_DERIVED,
+            ), key
+
+
+# The keys of a derived value: the machine's `Derived` (pridem 0.1.21),
+# `secret` its one optional field -- a secret without it.
+_DERIVED_FIELDS = {"source", "run", "when", "secret"}
+# The derived values that are no secret, and why: each one's `secret: false`
+# drops the machine's bound of 16 characters and its scrubbing.
+NOT_SECRET: dict[str, str] = {
+    "TELEGRAM_BOT_ID": "the bot's public id, 9-10 digits (O-1c, the machine 0.1.21)",
+}
 
 
 class TestDerived:
     def test_every_derived_value_has_its_command(self) -> None:
-        derived = {k: v for k, v in _ENV.items() if v["source"] == "derived"}
-        assert derived == {
+        """Was the bot's URL alone: O-1c added the bot's id."""
+        assert _DERIVED == {
             "TELEGRAM_BOT_URL": {
                 "source": "derived", "run": "comms derive bot-url", "when": "telegram",
             },
+            "TELEGRAM_BOT_ID": {
+                "source": "derived", "run": "comms derive bot-id",
+                "secret": False, "when": "telegram",
+            },
         }
-        for source in derived.values():
+        for source in _DERIVED.values():
             program, verb, name = source["run"].split()
             assert (program, verb) == ("comms", "derive")
             assert name in cli._VALUES
 
-    def test_the_bot_id_waits_for_the_machine(self) -> None:
-        """The machine refuses a derived value shorter than 16 characters;
-        a bot id is 9-10 digits. The command exists, the key does not."""
+    def test_every_derived_value_is_telegrams(self) -> None:
+        """The command derives from the bot's token and the link host
+        alone (cli.READS, test_the_commands_variables_are_telegrams): a
+        derived value lives under that option -- off, the machine runs no
+        command that would find no token."""
+        assert _DERIVED  # the pair
+        assert {k: v.get("when") for k, v in _DERIVED.items()} == dict.fromkeys(
+            _DERIVED, "telegram",
+        )
+
+    def test_secret_is_said_only_of_what_is_no_secret(self) -> None:
+        """O-1c: a derived value is a secret unless it says `secret:
+        false`, and says it only when it is one of NOT_SECRET -- a bool,
+        never a word the loader would read otherwise; no field the
+        machine's Derived lacks. The pair: one says it, one does not."""
+        for key, source in _DERIVED.items():
+            assert set(source) <= _DERIVED_FIELDS, key
+            if key in NOT_SECRET:
+                assert source["secret"] is False, key
+            else:
+                assert "secret" not in source, key
+        assert set(NOT_SECRET) < set(_DERIVED)
+
+    def test_the_bot_id_is_given_to_the_product(self) -> None:
+        """Was test_the_bot_id_waits_for_the_machine: the machine refused
+        a derived value shorter than 16 characters until 0.1.21 took
+        `secret: false` (O-1c). Now the key is in `env`, its command
+        exists, and it is a seam comms gives -- the last of `provides`.
+        comms itself does not read it: no setting
+        (test_nothing_else_of_env_is_passed keeps it out of compose)."""
         assert "bot-id" in cli._VALUES
-        assert "TELEGRAM_BOT_ID" not in _ENV
-        assert "TELEGRAM_BOT_ID" not in _PROVIDES
+        assert "TELEGRAM_BOT_ID" in _ENV
+        assert _PROVIDES[-1] == "TELEGRAM_BOT_ID"
+        assert "TELEGRAM_BOT_ID" not in _DEFAULTS
 
 
 # ---------------------------------------------------------------------------
@@ -397,10 +448,14 @@ class TestTheContract:
         assert raw.index("provides:") < marker < name
         assert raw.count("KNOWN CEILING") == 1
 
-    def test_the_reader_sees_why_the_bot_id_waits(self) -> None:
+    def test_the_reader_sees_the_machine_it_needs(self) -> None:
+        """Was test_the_reader_sees_why_the_bot_id_waits: O-1c gave the
+        key back with `secret: false`, which the machine takes from 0.1.21
+        on -- the section names it, and the wait is gone."""
         section = _section("15")
-        assert "`TELEGRAM_BOT_ID` waits for the machine" in section
-        assert "shorter than 16 characters" in section
+        assert "0.1.21 or newer" in section
+        assert "`TELEGRAM_BOT_ID` is a derived value with `secret: false`" in section
+        assert "waits for the machine" not in section
 
     def test_the_rows_reader_sees_every_form(self) -> None:
         text = "| `A_B` | x |\n|---|---|\n| `C` | y |\n| not `D` | z |\n"

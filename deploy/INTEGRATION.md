@@ -2512,6 +2512,7 @@ the same name, as a seam from comms (`source: seam, from: comms`):
 | `COMMS_EVENTS_PASSWORD` | the password of that Redis; minted |
 | `TELEGRAM_BOT_URL` | `https://<host>/<bot username>` of the bot comms sends through, derived by comms from the bot's token and the instance's link host; only with the `telegram` option |
 | `TELEGRAM_BOT_TOKEN` | the token of the bot comms sends through, asked of the operator once; only with the `telegram` option. For the transition: the product checks Mini App sign-in with it until it checks it by Telegram's public key, and then the seam is removed (the KNOWN CEILING at this name in `primer.yaml`) |
+| `TELEGRAM_BOT_ID` | the numeric id of the bot comms sends through, 9-10 digits, derived by comms from the bot's token; only with the `telegram` option (`when: telegram`). No secret: the machine keeps it in its journal and out of the box's secrets |
 
 **The stream names are fixed.** The relay XADDs into the stream
 `comms:events`; comms reads it as its consumer group `comms`. A relay
@@ -2519,8 +2520,9 @@ pointing at another stream is not an error anywhere: it writes where
 nobody reads, and the notifications simply never arrive, with no
 failure to see on either side.
 
-`TELEGRAM_BOT_ID` waits for the machine: it refuses a derived value
-shorter than 16 characters, and a bot id is 9-10 digits.
+**The machine.** comms from 4.6 on is installed by Primer's machine
+0.1.21 or newer: an older one refuses its `primer.yaml`, whose
+`TELEGRAM_BOT_ID` is a derived value with `secret: false`.
 
 **The seams comms takes from the product.** The product gives each under
 the same name in its `provides`; comms takes it with `source: seam,

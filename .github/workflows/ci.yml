@@ -236,6 +236,8 @@ jobs:
   # its pydantic is not comms' (requirements-dev.lock), and comms' locks
   # cannot carry it (a git dependency is not hash-checked). Nothing else
   # runs in this venv. A new commit of the machine: the `ref` below, alone.
+  # Not older than v0.1.21: its loader is the first to take `secret` of a
+  # derived value (primer.yaml TELEGRAM_BOT_ID, O-1c).
   machine:
     runs-on: ubuntu-latest
     # Two checkouts, a venv from local wheels, one script: ~1 min.
@@ -253,7 +255,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           repository: inzoddwetrust/primer
-          ref: 7429a3f9d5ea794a7afc4d98d55d15018e50417f  # v0.1.13
+          ref: 5fe03bf5c5ddeb1e6d5c7d1e3f48e57136a747f5  # v0.1.21
           path: .primer
           persist-credentials: false
 

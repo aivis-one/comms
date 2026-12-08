@@ -1,5 +1,5 @@
 # =============================================================================
-# COMMS -- primer.yaml: the delivery under Primer's machine (contract 3 v1.30)
+# COMMS -- primer.yaml: the delivery under Primer's machine (contract 3 v1.44)
 # =============================================================================
 #
 # What the machine reads to install comms beside a product: the stack, where
@@ -14,16 +14,17 @@
 # from keys of this file by compose (W1-2): DATABASE_URL from
 # POSTGRES_PASSWORD, REDIS_URL from COMMS_EVENTS_PASSWORD.
 #
-# Not here, on purpose:
-#   - COMMS_SERVICE_TOKEN_NEXT -- the machine has no change of key yet
-#     (Primer's letter of 12.11); comms accepts it when set, nothing sets it;
-#   - TELEGRAM_BOT_ID -- the machine refuses a derived value shorter than 16
-#     characters and a bot id is 9-10 digits: declared, it would make every
-#     instance with telegram red. `comms derive bot-id` exists; the key comes
-#     back when the machine takes a short derived value.
+# Not here, on purpose: COMMS_SERVICE_TOKEN_NEXT -- the machine has no
+# change of key yet (Primer's letter of 12.11); comms accepts it when set,
+# nothing sets it.
+#
+# The machine this file needs: 0.1.21 or newer -- the first whose loader
+# takes `secret` of a derived value (TELEGRAM_BOT_ID below); an older one
+# refuses the file. The schema has no field for it: the contract says so
+# (deploy/INTEGRATION.md section 15).
 #
 # The machine's loader accepts this file without a finding:
-# scripts/check_primer_yaml.py, run by CI (job `machine`).
+# scripts/check_primer_yaml.py, run by CI (job `machine`, pinned to it).
 # =============================================================================
 
 schema: 1
@@ -78,6 +79,11 @@ env:
   # environment, never in code); read by `comms derive bot-url` only.
   TELEGRAM_LINK_HOST: { source: param, when: telegram }
   TELEGRAM_BOT_URL: { source: derived, run: comms derive bot-url, when: telegram }
+  # The bot's id, 9-10 digits, for the product (`provides`): no secret --
+  # `secret: false` (the machine 0.1.21), so no bound of length, kept in
+  # the journal and out of the box's secrets. comms itself does not read
+  # it: no setting, no process gets it (deploy/docker-compose.yml).
+  TELEGRAM_BOT_ID: { source: derived, run: comms derive bot-id, secret: false, when: telegram }
   EMAIL_MAILGUN_API_KEY: { source: asked, when: email }
   EMAIL_MAILGUN_DOMAIN: { source: param, when: email }
   EMAIL_FROM_ADDRESS: { source: param, when: email }
@@ -187,5 +193,6 @@ provides:
   #      (app/core/modules.py) -- and with it, as without it, comms does
   #      not decide whom the product lets in.
   - TELEGRAM_BOT_TOKEN
+  - TELEGRAM_BOT_ID
 
 report: { health: /health, ready: /ready, logs: json, junit: true }

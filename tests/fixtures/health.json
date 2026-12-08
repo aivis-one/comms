@@ -13,7 +13,8 @@
       "COMMS_EVENTS_ADDRESS",
       "COMMS_EVENTS_PASSWORD",
       "TELEGRAM_BOT_URL",
-      "TELEGRAM_BOT_TOKEN"
+      "TELEGRAM_BOT_TOKEN",
+      "TELEGRAM_BOT_ID"
     ],
     "requires_satisfied": true
   },
