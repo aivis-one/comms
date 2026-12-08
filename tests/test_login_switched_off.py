@@ -16,7 +16,9 @@ held, each against v4.0.1 frozen in a fixture:
     PRODUCT_STORAGE_ADDRESS with `when: llm`, the rest of the key as it
     was --, and the option `login_email` (A-1) -- in `options`, its flag
     and its pepper in `env` -- and, since, the options `email_open` (H)
-    and `oauth` (O-1, its own guard: tests/test_oauth_switched_off.py);
+    and `oauth` (O-1, its own guard: tests/test_oauth_switched_off.py),
+    and the bot's id (O-1c) -- its key in `env`, its name the last of
+    `provides`;
   - the environment of a v4.0.1 instance plus both flags false and the
     machine's literal in both secrets (and the later options off alike)
     starts, with v4.0.1's routes; the
@@ -101,6 +103,17 @@ _NEW_SETTINGS = {
     key.lower()
     for key in (*_LOGIN_ENV, *_LOGIN_EMAIL_ENV, *_EMAIL_OPEN_ENV, *_OAUTH_ENV)
 }
+# The bot's id (O-1c, v4.6, the machine 0.1.21): a value comms derives for
+# the product, no secret, under `telegram` -- its key in `env` and its name
+# the last of `provides`; no setting, no option. One copy: the guard of
+# v4.5.0 (tests/test_oauth_switched_off.py) takes it from here.
+_BOT_ID_ENV = {
+    "TELEGRAM_BOT_ID": {
+        "source": "derived", "run": "comms derive bot-id",
+        "secret": False, "when": "telegram",
+    },
+}
+_BOT_ID_PROVIDES = ["TELEGRAM_BOT_ID"]
 
 # The one change to a key of v4.0.1's `env` (v4.3.0, S-1, the machine's
 # DM-122): the seam of the product's storage is under the option that
@@ -357,17 +370,22 @@ class TestTheStart:
 
 
 class TestThePrimerYaml:
-    def test_it_is_v401s_four_options_the_seam_and_the_texts(self) -> None:
-        """Data against data, six changes and nothing else: the option
+    def test_it_is_v401s_four_options_the_seam_the_texts_and_the_bot_id(
+        self,
+    ) -> None:
+        """Data against data, seven changes and nothing else: the option
         `login` and its two keys (v4.2), the seam of the product's
         storage under `when: llm` (v4.3, S-1, the machine's DM-122), the
         option `login_email` and its two keys (A-1), the kind of data
         `texts` beside `profile` (D), the option `email_open` and its
         two keys (H), and the option `oauth` -- its four keys, its two
         seams in `requires`, comms-auth stopped for a migration (O-1) --
-        no other key, no other option, no other change to the seam,
-        `provides`, `requires`, the profile's kind, the stack and the
-        report as they were. Was
+        and the bot's id, its key in `env` and its name the last of
+        `provides` (O-1c) -- no other key, no other option, no other
+        change to the seam, `provides` but its last name, `requires`, the
+        profile's kind, the stack and the report as they were. Was
+        test_it_is_v401s_four_options_the_seam_and_the_texts, with six
+        changes, until O-1c added the seventh; before it
         test_it_is_v401s_three_options_the_seam_and_the_texts, with five
         changes, until O-1 added the sixth; before it
         test_it_is_v401s_the_two_options_the_seam_and_the_texts, with four
@@ -378,8 +396,9 @@ class TestThePrimerYaml:
         two changes, until A-1 added the third; before it
         test_it_is_v401s_and_the_option, with the first alone, until S-1
         put the seam under its option. The pairs: each change is one --
-        the keys of both options are new, and the seam is v4.0.1's, under
-        no option, while `llm` is an option of v4.0.1."""
+        the keys of both options are new, the bot's id is neither in
+        v4.0.1's `env` nor in its `provides`, and the seam is v4.0.1's,
+        under no option, while `llm` is an option of v4.0.1."""
         assert _PRIMER_V401["options"] and _PRIMER_V401["env"]  # the pair
         assert "login" not in _PRIMER_V401["options"]
         assert "login_email" not in _PRIMER_V401["options"]
@@ -395,14 +414,17 @@ class TestThePrimerYaml:
         expected = copy.deepcopy(_PRIMER_V401)
         assert "oauth" not in _PRIMER_V401["options"]
         assert set(_OAUTH_ENV).isdisjoint(_PRIMER_V401["env"])
+        assert set(_BOT_ID_ENV).isdisjoint(_PRIMER_V401["env"])
+        assert set(_BOT_ID_PROVIDES).isdisjoint(_PRIMER_V401["provides"])
         expected["options"] = [
             *expected["options"], "login", "login_email", "email_open", "oauth",
         ]
         expected["env"] = {
             **expected["env"], **_LOGIN_ENV, **_LOGIN_EMAIL_ENV,
-            **_EMAIL_OPEN_ENV, **_OAUTH_ENV,
+            **_EMAIL_OPEN_ENV, **_OAUTH_ENV, **_BOT_ID_ENV,
         }
         expected["requires"] = [*expected["requires"], *_OAUTH_REQUIRES]
+        expected["provides"] = [*expected["provides"], *_BOT_ID_PROVIDES]
         stage = expected["stacks"]["comms"]
         stage["stop_for_migrate"] = [*stage["stop_for_migrate"], "comms-auth"]
         for key, change in _STORAGE_UNDER_LLM.items():
