@@ -67,15 +67,6 @@ NOT_IN_ENV: dict[str, str] = {
     "COMMS_WORKER_LANES": "unset is every lane: a default, not an absence",
 }
 
-# The processes of the image that read no profile, and why
-# (TestTheProfileIsData).
-READS_NO_PROFILE: dict[str, str] = {
-    "comms-auth": (
-        "the door of the AI clients has no address yet (O-1): nothing of the "
-        "profile is read by it"
-    ),
-}
-
 # The two values comms reads that compose builds from keys of `env`: the
 # key each is built from (tests/test_primer_yaml.py TestTheHandOver).
 COMPOSED: dict[str, str] = {
@@ -180,20 +171,19 @@ class TestTheProfileIsData:
         assert _unset_default(_DEFAULTS["TEMPLATES_TEXTS_DIR"])
 
     def test_every_process_takes_the_profile(self) -> None:
-        """W7-1: each process of the image that reads the profile at its
-        start (install_profile_from_settings) is named by `services` --
-        the processes of deploy/docker-compose.yml but those of
-        READS_NO_PROFILE. Without the field the machine binds it on `app`
-        alone and the worker and the consumer refuse to start. Was "every
-        process of the image, three": right until O-1 added comms-auth,
-        which reads no profile yet. Mutations: the field removed, a process
-        left out, a name compose does not have, comms-auth given it."""
-        assert sorted(_PROCESSES) == [
+        """W7-1: each process of the image reads the profile at its start
+        (install_profile_from_settings) and is named by `services` -- the
+        processes of deploy/docker-compose.yml, four. Without the field the
+        machine binds it on `app` alone and the others refuse to start. Was
+        "every process but those of READS_NO_PROFILE" -- comms-auth, which
+        read none -- until O-6 made it draw its pages from the profile's
+        texts (app/auth.py); before O-1 "every process of the image,
+        three". Mutations: the field removed, a process left out
+        (comms-auth among them, Mq15), a name compose does not have."""
+        readers = sorted(_PROCESSES)
+        assert readers == [
             "comms-app", "comms-auth", "comms-consumer", "comms-worker",
         ]
-        assert set(READS_NO_PROFILE) < set(_PROCESSES)
-        readers = sorted(set(_PROCESSES) - set(READS_NO_PROFILE))
-        assert readers == ["comms-app", "comms-consumer", "comms-worker"]
         for kind in ("profile", "texts"):  # D: the set is read where the profile is
             services = _ACCEPTS[kind]["services"]
             assert sorted(services) == readers, kind
@@ -514,9 +504,13 @@ class TestTheHandOver:
         built = _PROCESSES["comms-app"]["environment"]
         for name, service in _PROCESSES.items():
             environment = service["environment"]
+            # The variable of a kind of data is the machine's to give, to
+            # the services of `accepts` -- compose sets it for none (O-6:
+            # comms-auth's profile and texts; was "every key of its role"
+            # until then).
             expected = (
                 settings if roles[name] == SHARED_PROCESS
-                else list(PROCESS_KEYS[roles[name]])
+                else [k for k in PROCESS_KEYS[roles[name]] if k not in _ACCEPTED_ENV]
             )
             missing = [
                 k for k in expected
@@ -528,6 +522,8 @@ class TestTheHandOver:
             if roles[name] != SHARED_PROCESS:
                 assert sorted(environment) == sorted([*expected, "COMMS_PROCESS"]), name
         assert "DATABASE_URL" in PROCESS_KEYS[AUTH_PROCESS]  # the pair of COMPOSED
+        # The pair of the kinds of data: comms-auth's keys name them.
+        assert set(PROCESS_KEYS[AUTH_PROCESS]) > _ACCEPTED_ENV
 
     def test_nothing_else_of_env_is_passed(self) -> None:
         """The other way: a key of `env` that is no setting (a seam comms

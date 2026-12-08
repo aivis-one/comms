@@ -18,7 +18,8 @@ held, each against v4.0.1 frozen in a fixture:
     and its pepper in `env` -- and, since, the options `email_open` (H)
     and `oauth` (O-1, its own guard: tests/test_oauth_switched_off.py),
     and the bot's id (O-1c) -- its key in `env`, its name the last of
-    `provides`;
+    `provides` --, and comms-auth among the services of both kinds of
+    data (O-6);
   - the environment of a v4.0.1 instance plus both flags false and the
     machine's literal in both secrets (and the later options off alike)
     starts, with v4.0.1's routes; the
@@ -114,6 +115,9 @@ _BOT_ID_ENV = {
     },
 }
 _BOT_ID_PROVIDES = ["TELEGRAM_BOT_ID"]
+# The door reads the profile and its texts (O-6): comms-auth, the last of
+# the services of every kind of data. One copy, as the bot's id's.
+_DOOR_READER = "comms-auth"
 
 # The one change to a key of v4.0.1's `env` (v4.3.0, S-1, the machine's
 # DM-122): the seam of the product's storage is under the option that
@@ -370,10 +374,10 @@ class TestTheStart:
 
 
 class TestThePrimerYaml:
-    def test_it_is_v401s_four_options_the_seam_the_texts_and_the_bot_id(
+    def test_it_is_v401s_four_options_the_seam_the_texts_the_bot_id_and_the_door(
         self,
     ) -> None:
-        """Data against data, seven changes and nothing else: the option
+        """Data against data, eight changes and nothing else: the option
         `login` and its two keys (v4.2), the seam of the product's
         storage under `when: llm` (v4.3, S-1, the machine's DM-122), the
         option `login_email` and its two keys (A-1), the kind of data
@@ -381,9 +385,13 @@ class TestThePrimerYaml:
         two keys (H), and the option `oauth` -- its four keys, its two
         seams in `requires`, comms-auth stopped for a migration (O-1) --
         and the bot's id, its key in `env` and its name the last of
-        `provides` (O-1c) -- no other key, no other option, no other
-        change to the seam, `provides` but its last name, `requires`, the
-        profile's kind, the stack and the report as they were. Was
+        `provides` (O-1c) -- and comms-auth the last of the services of
+        both kinds of data (O-6) -- no other key, no other option, no
+        other change to the seam, `provides` but its last name,
+        `requires`, the profile's kind but its services, the stack and the
+        report as they were. Was
+        test_it_is_v401s_four_options_the_seam_the_texts_and_the_bot_id,
+        with seven changes, until O-6 added the eighth; before it
         test_it_is_v401s_four_options_the_seam_and_the_texts, with six
         changes, until O-1c added the seventh; before it
         test_it_is_v401s_three_options_the_seam_and_the_texts, with five
@@ -397,8 +405,9 @@ class TestThePrimerYaml:
         test_it_is_v401s_and_the_option, with the first alone, until S-1
         put the seam under its option. The pairs: each change is one --
         the keys of both options are new, the bot's id is neither in
-        v4.0.1's `env` nor in its `provides`, and the seam is v4.0.1's,
-        under no option, while `llm` is an option of v4.0.1."""
+        v4.0.1's `env` nor in its `provides`, comms-auth reads none of
+        v4.0.1's kinds, and the seam is v4.0.1's, under no option, while
+        `llm` is an option of v4.0.1."""
         assert _PRIMER_V401["options"] and _PRIMER_V401["env"]  # the pair
         assert "login" not in _PRIMER_V401["options"]
         assert "login_email" not in _PRIMER_V401["options"]
@@ -430,5 +439,10 @@ class TestThePrimerYaml:
         for key, change in _STORAGE_UNDER_LLM.items():
             expected["env"][key] = {**expected["env"][key], **change}
         assert set(_TEXTS_ACCEPTED).isdisjoint(_PRIMER_V401["accepts"])
-        expected["accepts"] = {**expected["accepts"], **_TEXTS_ACCEPTED}
+        expected["accepts"] = copy.deepcopy(
+            {**expected["accepts"], **_TEXTS_ACCEPTED},
+        )
+        for kind in expected["accepts"].values():
+            assert _DOOR_READER not in kind["services"]
+            kind["services"] = [*kind["services"], _DOOR_READER]
         assert expected == _PRIMER

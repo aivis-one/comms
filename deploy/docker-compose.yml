@@ -204,6 +204,11 @@ services:
     # provider's key, no Redis password, no seam of the product's storage.
     # The database (O-4): its signing keys live there, read with the
     # option `oauth` on only -- DATABASE_URL built as the anchor builds it.
+    # The languages (O-6): its pages are drawn in one of them, and the
+    # brand's texts of the pages are held to them. The profile and its texts
+    # (TEMPLATES_DIR, TEMPLATES_TEXTS_DIR) are not set here, as for no
+    # process: the machine gives them to the services of primer.yaml
+    # `accepts`, comms-auth among them since O-6.
     # COMMS_PROCESS=auth, a constant, makes its start take these and refuse
     # any other given to it (app/core/config.py PROCESS_KEYS,
     # Settings._validate_auth); tests/test_process_keys.py holds this list
@@ -217,13 +222,22 @@ services:
       LOGIN_ENABLED: ${LOGIN_ENABLED:?}
       LOGIN_EMAIL_ENABLED: ${LOGIN_EMAIL_ENABLED:?}
       DATABASE_URL: postgresql+asyncpg://comms:${POSTGRES_PASSWORD:?}@comms-postgres:5432/comms
+      LANGUAGES: ${LANGUAGES:?}
+      DEFAULT_LANGUAGE: ${DEFAULT_LANGUAGE:?}
     # With the option on it starts on the database's schema and keys: it
     # waits for the database as the shared processes do.
     depends_on:
       comms-postgres: { condition: service_healthy }
     # Its own command and port (app/auth.py); NO ports: the machine's route
-    # leads to it (DM-264). One uvicorn process; its pool is its role's
-    # (app/core/database.py POOLS, ProcessRole.AUTH).
+    # leads to it (DM-264). One uvicorn process -- its limit by the
+    # client's address is in its memory (app/oauth/limits.py); its pool is
+    # its role's (app/core/database.py POOLS, ProcessRole.AUTH).
+    # THE CLIENT'S ADDRESS (O-6): the machine's nginx, the only way to it
+    # from outside, sets X-Forwarded-For to the address it was called from
+    # and to nothing else (the machine 0.1.21, pridem/stacks/routes.py);
+    # its own address on the machine's network is not fixed, so every
+    # sender's header is taken -- only a container of the same box could
+    # send another, and it spends its own limit.
     command:
       - uvicorn
       - app.auth:app
@@ -231,6 +245,9 @@ services:
       - 0.0.0.0
       - --port
       - "8001"
+      - --proxy-headers
+      - --forwarded-allow-ips
+      - "*"
       - --log-config
       - app/core/log_config.json
     # No /health of its own (app/auth.py): the process answers 404 on `/`,

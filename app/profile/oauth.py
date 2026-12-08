@@ -29,8 +29,8 @@
 # -- right -> the text of what it opens. A text is a string with words in
 # it; the texts of the page may name {client} -- the name of the AI client,
 # from its document -- with no format; the text of a right names nothing.
-# The texts are text: comms escapes them when it draws the page (the next
-# steps). The page is in the person's language, so with the option on
+# The texts are text: comms escapes them when it draws the page
+# (app/oauth/page.py, O-6). The page is in the person's language, so with the option on
 # every key and the text of every right the profile declares are in every
 # language of LANGUAGES (oauth_texts_problems) -- comms has no texts of its
 # own to fall back on.

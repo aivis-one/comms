@@ -13,9 +13,10 @@ Three things are held, each against v4.5.0 frozen in a fixture:
   - primer.yaml is v4.5.0's (tests/fixtures/primer_v4.5.0.json: the tag's
     file parsed -- data, comments do not count) with the option --
     `oauth` in `options`, its four keys in `env`, its two seams in
-    `requires`, comms-auth in `stop_for_migrate` -- and the bot's id of
-    O-1c, its key in `env` and its name the last of `provides`; nothing
-    else;
+    `requires`, comms-auth in `stop_for_migrate` -- the bot's id of
+    O-1c, its key in `env` and its name the last of `provides`, and
+    comms-auth the last of the services of both kinds of data (O-6);
+    nothing else;
   - the environment of a v4.5.0 instance plus OAUTH_ENABLED false and the
     machine's literal in its three keys starts, with v4.5.0's routes; what
     the keys hold changes nothing that starts (the routes, the channel map
@@ -39,6 +40,7 @@ from app.core.config import Settings
 from tests.test_login_switched_off import (
     _BOT_ID_ENV,
     _BOT_ID_PROVIDES,
+    _DOOR_READER,
     _PROBE,
     _VALUES,
     _run,
@@ -223,12 +225,14 @@ class TestThePrimerYaml:
         """M17, M18. Data against data: v4.5.0's file and the option --
         `oauth` in `options`, its four keys in `env`, its two seams in
         `requires`, comms-auth in `stop_for_migrate` -- and the bot's id
-        (O-1c): its key in `env`, its name the last of `provides`; nothing
-        else: no other key, option, seam or service; `provides` but its
-        last name, `accepts`, the stack and the report as they were. The
-        pairs: each change is new to v4.5.0 -- the bot's id neither in its
-        `env` nor in its `provides` -- and v4.5.0's file has what it
-        changes."""
+        (O-1c): its key in `env`, its name the last of `provides` -- and
+        comms-auth the last of the services of both kinds of data (O-6);
+        nothing else: no other key, option, seam or service; `provides`
+        but its last name, `accepts` but its services, the stack and the
+        report as they were. The pairs: each change is new to v4.5.0 --
+        the bot's id neither in its `env` nor in its `provides`, comms-auth
+        among the services of none of its kinds -- and v4.5.0's file has
+        what it changes."""
         assert _PRIMER_V450["options"] and _PRIMER_V450["env"]
         assert "oauth" not in _PRIMER_V450["options"]
         assert set(_OAUTH_ENV).isdisjoint(_PRIMER_V450["env"])
@@ -243,6 +247,10 @@ class TestThePrimerYaml:
         expected["requires"] = [*expected["requires"], *_OAUTH_REQUIRES]
         expected["provides"] = [*expected["provides"], *_BOT_ID_PROVIDES]
         expected["stacks"]["comms"]["stop_for_migrate"] = [*stop, "comms-auth"]
+        assert set(expected["accepts"]) == {"profile", "texts"}
+        for kind in expected["accepts"].values():
+            assert _DOOR_READER not in kind["services"]
+            kind["services"] = [*kind["services"], _DOOR_READER]
         assert expected == _PRIMER
 
     def test_every_key_of_the_option_is_under_it(self) -> None:

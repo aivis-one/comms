@@ -200,6 +200,16 @@ _OWN = PROCESS_KEYS[AUTH_PROCESS]
 # What compose builds from a key of `env` and comms-auth reads (O-4): the
 # database, from POSTGRES_PASSWORD (tests/test_primer_yaml.py COMPOSED).
 _OWN_COMPOSED = {"DATABASE_URL": "POSTGRES_PASSWORD"}
+# What the machine itself gives the services of a kind of data (O-6):
+# the variable of each kind of primer.yaml `accepts` that names comms-auth
+# among its services -- no key of `env`, and set by no compose.
+_OWN_ACCEPTED = {
+    kind["env"] for kind in _PRIMER["accepts"].values()
+    if "comms-auth" in kind["services"]
+}
+# The languages its pages are drawn in (O-6): the shared processes' keys.
+_OWN_LANGUAGES = ("LANGUAGES", "DEFAULT_LANGUAGE")
+_PROFILE = "/primer/data/profile"
 _DATABASE_URL = "postgresql+asyncpg://u:p@db/comms_unit"
 _LITERAL = "primer-switched-off"
 # A value the test looks for: assembled at run time (§0 §10).
@@ -213,6 +223,10 @@ _AUTH_OFF: dict[str, Any] = {
     "login_enabled": "false",
     "login_email_enabled": "false",
     "database_url": _DATABASE_URL,
+    "templates_dir": _PROFILE,
+    "templates_texts_dir": "",
+    "languages": "en,ru",
+    "default_language": "en",
 }
 _AUTH_ON: dict[str, Any] = {
     "oauth_enabled": "true",
@@ -222,6 +236,10 @@ _AUTH_ON: dict[str, Any] = {
     "login_enabled": "true",
     "login_email_enabled": "false",
     "database_url": _DATABASE_URL,
+    "templates_dir": _PROFILE,
+    "templates_texts_dir": "",
+    "languages": "en,ru",
+    "default_language": "en",
 }
 # Every key of another process: each key of primer.yaml `env` that is a
 # setting and not comms-auth's, and what compose builds but comms-auth's
@@ -257,18 +275,28 @@ class TestTheTable:
         """Mb11. comms-auth's keys are the option `oauth` -- its flag and
         its keys --, the flags of the sign-ins it needs -- what
         module_problems_of("oauth") reads -- and the database its keys
-        live in (O-4), no more, no less; each a setting, and a key of
+        live in (O-4), the profile, its texts and the languages its pages
+        are drawn in (O-6), no more, no less; each a setting, and a key of
         primer.yaml `env` the machine gives -- the database by the key
-        compose builds it from. Was "what module_problems_of reads, each a
-        key of `env`" until O-4 gave it the database."""
+        compose builds it from -- or the variable of a kind of data the
+        machine gives comms-auth itself (`accepts`, comms-auth among its
+        services). Was "and the database, each a key of `env`" until O-6;
+        before it "what module_problems_of reads, each a key of `env`"
+        until O-4 gave it the database. The pair: the two kinds are given
+        to it, and they are no key of `env`."""
         oauth = module_spec("oauth")
         needed = [module_spec(name).flag for name in oauth.modules_any]
-        assert sorted(_OWN) == sorted(
-            [oauth.flag, *oauth.keys, *needed, *_OWN_COMPOSED],
-        )
+        assert sorted(_OWN) == sorted([
+            oauth.flag, *oauth.keys, *needed, *_OWN_COMPOSED, *_OWN_ACCEPTED,
+            *_OWN_LANGUAGES,
+        ])
         assert len(_OWN) == len(set(_OWN))
+        assert {"TEMPLATES_DIR", "TEMPLATES_TEXTS_DIR"} == _OWN_ACCEPTED
+        assert _OWN_ACCEPTED.isdisjoint(_PRIMER["env"])
         for key in _OWN:
-            assert _OWN_COMPOSED.get(key, key) in _PRIMER["env"], key
+            assert (
+                key in _OWN_ACCEPTED or _OWN_COMPOSED.get(key, key) in _PRIMER["env"]
+            ), key
             assert key.lower() in Settings.model_fields, key
 
     def test_the_foreign_keys_are_the_secrets_of_the_others(self) -> None:
@@ -308,9 +336,18 @@ class TestTheStartOfAuth:
     def test_without_its_key(self, keys: dict[str, Any], key: str) -> None:
         """Mb8. LACK: every key of its own, absent. A flag is refused by
         its name; a key of `oauth` -- `missing` with the option on, not
-        read with it off."""
+        read with it off; a language alike, by the shared rule (O-6); the
+        profile and its texts are not the settings' but the start's (the
+        loader, app/auth.py lifespan): the settings take them absent."""
         given = {name: value for name, value in keys.items() if name != key.lower()}
-        if key.endswith("_ENABLED"):
+        if key in _OWN_ACCEPTED:
+            assert _auth(**given)
+        elif key in _OWN_LANGUAGES:
+            if keys["oauth_enabled"] == "true":
+                assert f"{key} is not set" in _auth_refusal(**given)
+            else:
+                assert _auth(**given).oauth_enabled == "false"
+        elif key.endswith("_ENABLED"):
             assert f"{key} is not set" in _auth_refusal(**given)
         elif key == "DATABASE_URL":
             # O-4: required with the option on, not read with it off.
@@ -357,14 +394,17 @@ class TestTheStartOfAuth:
     def test_a_shared_process_in_its_role_is_refused(self) -> None:
         """Mb4. A process of the shared role given COMMS_PROCESS=auth -- its
         whole environment -- is refused by the keys that are not
-        comms-auth's, the service token and the languages among them (the
-        database was among them until O-4 made it comms-auth's)."""
+        comms-auth's, the service token and the channels' flags among them
+        (the database was among them until O-4 made it comms-auth's, the
+        languages until O-6)."""
         text = _auth_refusal(**{
             key: value for key, value in _SHARED_BASE.items()
             if key != "comms_process"
         })
-        assert "COMMS_SERVICE_TOKEN" in text and "LANGUAGES" in text
-        assert "DATABASE_URL," not in text and "DATABASE_URL." not in text
+        foreign = text.split("keys of other processes too: ")[1].split(".")[0]
+        named = foreign.split(", ")
+        assert "COMMS_SERVICE_TOKEN" in named and "TELEGRAM_ENABLED" in named
+        assert "DATABASE_URL" not in named and "LANGUAGES" not in named
 
     def test_its_rule_is_not_the_shared_one(self) -> None:
         """Mb7. Twins: the same keys in the shared role are refused by the

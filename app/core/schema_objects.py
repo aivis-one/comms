@@ -590,6 +590,13 @@ MIGRATION_OWNED_CHECKS = frozenset({
     # A role of a recipient (O-3, migration 0052): the form of a name of
     # the AI clients' door.
     "ck_recipient_roles_role",
+    # A request of /authorize kept (O-6, migration 0053): its key, its code
+    # challenge, its state when given, and a time it expires after it was
+    # made.
+    "ck_oauth_authorization_requests_key",
+    "ck_oauth_authorization_requests_challenge",
+    "ck_oauth_authorization_requests_state",
+    "ck_oauth_authorization_requests_times",
 })
 
 

@@ -1,6 +1,6 @@
 # =============================================================================
 # COMMS Service -- the models of the door: a client's document kept (O-5),
-# the signing keys (O-4)
+# the signing keys (O-4), a request of /authorize kept (O-6)
 # =============================================================================
 #
 # ClientDocument -- the copy of an AI client's document, by its address:
@@ -18,6 +18,13 @@
 # at most one current and one next -- are the migration's
 # (migrations/versions/2026_12_08_0051_oauth_signing_keys.py,
 # app/core/schema_objects.py). Its writers are in app/oauth/keys.py.
+#
+# AuthorizationRequest -- a request of GET /authorize that passed every
+# check, kept while the person signs in (O-6b) and consents (O-7): by the
+# SHA-256 of the token its sign-in address carries, never the token
+# itself; for 30 minutes, the life of the sign-in's session. Its CHECKs are
+# the migration's (migrations/versions/2026_12_08_0053_oauth_auth_requests.py,
+# app/core/schema_objects.py); its writers are in app/oauth/authorize.py.
 # =============================================================================
 
 from datetime import datetime
@@ -73,4 +80,34 @@ class SigningKey(Base):
     # When it stopped being current; NULL until it is the previous one.
     retired_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True,
+    )
+
+
+class AuthorizationRequest(Base):
+    """A request of /authorize kept (app/oauth/authorize.py): what the
+    sign-in and the consent need of it, and how long it serves."""
+
+    __tablename__ = "oauth_authorization_requests"
+
+    # SHA-256, hex, of the token of the sign-in's address.
+    key_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    # The address of the client's document (CLIENT_ID_MAX of
+    # app/oauth/cimd.py).
+    client_id: Mapped[str] = mapped_column(String(2048), nullable=False)
+    redirect_uri: Mapped[str] = mapped_column(Text, nullable=False)
+    # BASE64URL(SHA256(code_verifier)): 43 characters (RFC 7636 4.2).
+    code_challenge: Mapped[str] = mapped_column(String(43), nullable=False)
+    # The rights asked for, each once, sorted -- every right of the
+    # profile when the client asked for none.
+    scopes: Mapped[list[str]] = mapped_column(ARRAY(Text), nullable=False)
+    # The address of the product's MCP the client asked a token for, as
+    # it came.
+    resource: Mapped[str] = mapped_column(Text, nullable=False)
+    # The client's state, to give back as it came; NULL when it sent none.
+    state: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False,
+    )
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False,
     )

@@ -122,10 +122,16 @@ PROCESSES = (SHARED_PROCESS, AUTH_PROCESS)
 # nothing else: comms-auth reads the option `oauth` and, of the sign-ins,
 # whether each is on (app/core/modules.py module_problems_of), and -- with
 # the option on -- the database, where its signing keys live (O-4,
-# app/oauth/keys.py). Each step of 4.6 that makes it read a key adds it
-# here and to its environment in deploy/docker-compose.yml;
-# tests/test_process_keys.py holds this table to both and to primer.yaml
-# (DATABASE_URL by the key compose builds it from, POSTGRES_PASSWORD).
+# app/oauth/keys.py), and the profile and the brand's texts with the
+# languages they are held to: its pages are drawn from them (O-6,
+# app/oauth/page.py). Each step of 4.6 that makes it read a key adds it
+# here and to its environment in deploy/docker-compose.yml -- but the
+# variable of a kind of data (`accepts.<kind>.env` of primer.yaml:
+# TEMPLATES_DIR, TEMPLATES_TEXTS_DIR), which the machine itself gives to
+# the services the kind names, comms-auth among them since O-6, and compose
+# sets for none; tests/test_process_keys.py holds this table to both and
+# to primer.yaml (DATABASE_URL by the key compose builds it from,
+# POSTGRES_PASSWORD).
 PROCESS_KEYS: dict[str, tuple[str, ...]] = {
     AUTH_PROCESS: (
         "OAUTH_ENABLED",
@@ -135,6 +141,10 @@ PROCESS_KEYS: dict[str, tuple[str, ...]] = {
         "LOGIN_ENABLED",
         "LOGIN_EMAIL_ENABLED",
         "DATABASE_URL",
+        "TEMPLATES_DIR",
+        "TEMPLATES_TEXTS_DIR",
+        "LANGUAGES",
+        "DEFAULT_LANGUAGE",
     ),
 }
 
@@ -359,7 +369,9 @@ class Settings(BaseSettings):
     # client's document may live on (a parameter of the instance), comms'
     # public address and the address of the product's MCP (seams from the
     # product) -- and one of the sign-ins must be on (app/core/modules.py).
-    # Nothing reads them yet but the start's rule.
+    # comms-auth reads them since O-6 (app/auth.py): the hosts when it
+    # knows a client, the address as its `issuer` and the root of its
+    # addresses, the MCP's as the `resource` a request must name.
     oauth_enabled: str | None = None
     oauth_client_hosts: str = ""
     oauth_issuer: str = ""
@@ -860,7 +872,9 @@ class Settings(BaseSettings):
     def _validate_auth(self) -> "Settings":
         """The start of comms-auth (O-1b): its own keys, by their rules --
         the option `oauth` and the flags of the sign-ins it needs, and the
-        database with the option on (O-4) -- and no key of another
+        database and the languages with the option on (O-4, O-6; the
+        profile and its texts are held by the loader at the start,
+        app/auth.py) -- and no key of another
         process. Every key given to the process is one its
         environment names (pydantic reads every variable it has, an empty
         one too), so a key outside PROCESS_KEYS is a key that should not
@@ -882,6 +896,11 @@ class Settings(BaseSettings):
         # none, and the value compose gives is not read.
         if self.oauth_enabled == "true" and not self.database_url:
             problems.append("DATABASE_URL is required.")
+        # The languages by the shared rule, with the option on (O-6): the
+        # texts of the pages are held to them and a page is drawn in one;
+        # off, they are not read.
+        if self.oauth_enabled == "true":
+            problems.extend(language_problems(self.languages, self.default_language))
         if problems:
             raise ValueError("\n".join(problems))
         return self

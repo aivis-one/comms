@@ -134,10 +134,11 @@ env:
 # profile at its start (install_profile_from_settings) -- the API, the
 # worker and the consumer -- gets the same read-only bind and the same
 # variable; without the field the machine gives it to `app` alone, and the
-# worker and the consumer refuse to start. comms-auth (O-1) reads no
-# profile yet. tests/test_primer_yaml.py holds the list to the processes
-# of deploy/docker-compose.yml that read it; a name compose does not have
-# is a finding of `pridem check` (scripts/check_primer_yaml.py).
+# worker and the consumer refuse to start; comms-auth since O-6, which draws
+# its pages from the profile's texts and frame (with the option `oauth` on;
+# off, it does not read them). tests/test_primer_yaml.py holds the list to
+# the processes of deploy/docker-compose.yml that read it; a name compose
+# does not have is a finding of `pridem check` (scripts/check_primer_yaml.py).
 #
 # The set of texts (D, the contract's form 4.4, part D): the comms/
 # directory of the product's package of texts, given by the product's
@@ -152,11 +153,11 @@ accepts:
   profile:
     validate: "comms validate --profile <dir>"
     env: TEMPLATES_DIR
-    services: [comms-app, comms-worker, comms-consumer]
+    services: [comms-app, comms-worker, comms-consumer, comms-auth]
   texts:
     validate: "comms validate --texts <dir>"
     env: TEMPLATES_TEXTS_DIR
-    services: [comms-app, comms-worker, comms-consumer]
+    services: [comms-app, comms-worker, comms-consumer, comms-auth]
 
 # What comms takes from the product (W4-2): /health says whether the seams
 # of the options switched on were given (`seams.requires_satisfied`,

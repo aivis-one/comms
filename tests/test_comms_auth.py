@@ -25,7 +25,18 @@ Mutations (one run, each red here): a router of the API in app/auth.py
 (M12), a healthcheck that always exits 0 (M13), the storage's seam in its
 environment (M14), a port published (M15); O-1b: comms-auth back on the
 anchor (Mb1), its role dropped from compose (Mb3), the lifespan's check of
-the role removed (Mb3b).
+the role removed (Mb3b); O-6: a route of the door with the option off
+(Mq8), comms-auth out of `accepts` (Mq15), LANGUAGES out of its keys
+(Mq16), the client's address of the proxy's header not taken (Mq21:
+--no-proxy-headers -- uvicorn takes the header by default, the flag is
+written so that it is said; --forwarded-allow-ips '*' is held by the
+command as written, Mq21b: from the suite's loopback uvicorn trusts the
+header by default, so the live probe cannot tell '*' from its default).
+
+O-6: with the option on it installs the profile at its start -- its pages
+are drawn from its texts -- and answers its metadata and /authorize; the
+live run gives it a profile with the door, as the machine gives it the
+kind of data (`accepts`), and its languages.
 """
 
 import json
@@ -47,7 +58,9 @@ from sqlalchemy import text
 from app.core.config import AUTH_PROCESS, PROCESS_KEYS
 from app.core.database import get_session_factory
 from app.core.logging import LOG_CTX, LOG_FIELDS, RELEASE_VARIABLE
-from tests.conftest import REPO_ROOT
+from app.oauth.limits import REQUESTS
+from tests.conftest import FIXTURE_PROFILE_DIR, REPO_ROOT
+from tests.test_oauth_profile import VELO, make_profile, page_texts
 
 _COMPOSE: dict[str, Any] = yaml.safe_load(
     (REPO_ROOT / "deploy" / "docker-compose.yml").read_text(encoding="utf-8"),
@@ -109,17 +122,31 @@ _METHODS = ["GET", "POST", "HEAD"]
 # Its routes by the option (O-4), and what each method on its keys'
 # address answers with the option on; every other answer is 404.
 _JWKS = "/.well-known/jwks.json"
-_AUTH_ROUTES = {"off": [], "on": [["GET", _JWKS]]}
-_ON_ANSWERS = {f"GET {_JWKS}": 200, f"POST {_JWKS}": 405, f"HEAD {_JWKS}": 405}
+_METADATA = "/.well-known/oauth-authorization-server"
+_AUTHORIZE = "/authorize"
+# Was [["GET", _JWKS]] for "on" until O-6 added its metadata and the start
+# of a request.
+_AUTH_ROUTES = {
+    "off": [],
+    "on": [["GET", _JWKS], ["GET", _METADATA], ["GET", _AUTHORIZE]],
+}
+# /authorize with no query: comms' page, 400 (invalid_request).
+_ON_ANSWERS = {
+    **{f"{method} {path}": 405 for method in ("POST", "HEAD")
+       for path in (_JWKS, _METADATA, _AUTHORIZE)},
+    f"GET {_JWKS}": 200, f"GET {_METADATA}": 200, f"GET {_AUTHORIZE}": 400,
+}
 
 
 class TestTheService:
     def test_the_command_is_its_own(self) -> None:
         """The image of the API, built alike; uvicorn on the door's own
-        module and port, the machine's form of every line."""
+        module and port, the client's address from the proxy's header (O-6,
+        Mq21), the machine's form of every line."""
         assert _AUTH["build"] == _SERVICES["comms-app"]["build"]
         assert _AUTH["command"] == [
             "uvicorn", "app.auth:app", "--host", "0.0.0.0", "--port", _PORT,
+            "--proxy-headers", "--forwarded-allow-ips", "*",
             "--log-config", "app/core/log_config.json",
         ]
 
@@ -137,13 +164,21 @@ class TestTheService:
     def test_its_environment_is_its_own(self) -> None:
         """M14, Mb1. Its role and the keys of its role, each from the key of
         `env` of its name -- not the anchor (was "the anchor without the
-        storage's seam", O-1, until O-1b gave it its own keys). The pair:
-        the three shared processes name the storage's seam, and the
-        anchor's service token, which comms-auth does not."""
+        storage's seam", O-1, until O-1b gave it its own keys) -- but the
+        variables of the kinds of data, which the machine gives it itself
+        (O-6, `accepts`; set here for no process). The pair: the three
+        shared processes name the storage's seam, and the anchor's service
+        token, which comms-auth does not."""
         built = _SERVICES["comms-app"]["environment"]["DATABASE_URL"]
+        accepted = {kind["env"] for kind in _PRIMER["accepts"].values()}
+        assert accepted == {"TEMPLATES_DIR", "TEMPLATES_TEXTS_DIR"}
+        assert accepted < set(PROCESS_KEYS[AUTH_PROCESS])
         assert _AUTH["environment"] == {
             "COMMS_PROCESS": AUTH_PROCESS,
-            **{key: f"${{{key}:?}}" for key in PROCESS_KEYS[AUTH_PROCESS]},
+            **{
+                key: f"${{{key}:?}}" for key in PROCESS_KEYS[AUTH_PROCESS]
+                if key not in accepted
+            },
             # O-4: the database, built as the anchor builds it.
             "DATABASE_URL": built,
         }
@@ -153,12 +188,23 @@ class TestTheService:
             assert "COMMS_SERVICE_TOKEN" in environment
 
     def test_it_is_stopped_for_a_migration(self) -> None:
-        """M12. And it is no reader of the profile yet: no kind of data
-        goes to it."""
+        """M12. And it reads the profile and its texts (O-6, Mq15): both
+        kinds of data go to it -- was "no reader of the profile yet, no
+        kind goes to it" until then."""
         stage = _PRIMER["stacks"]["comms"]
         assert "comms-auth" in stage["stop_for_migrate"]
         for kind, accepted in _PRIMER["accepts"].items():
-            assert "comms-auth" not in accepted["services"], kind
+            assert "comms-auth" in accepted["services"], kind
+
+    def test_the_address_is_the_proxys_header(self) -> None:
+        """Mq21. The client's address is the one the machine's nginx puts
+        in X-Forwarded-For (app/oauth/limits.py): every sender's header
+        taken -- nginx's address on the machine's network is not fixed.
+        The live probe (TestTheProcess) shows the header taken; this holds
+        the flag it cannot tell from uvicorn's default on a loopback."""
+        command = _AUTH["command"]
+        assert "--proxy-headers" in command
+        assert command[command.index("--forwarded-allow-ips") + 1] == "*"
 
     def test_the_healthcheck_asks_the_port_of_the_command(self) -> None:
         test = _AUTH["healthcheck"]["test"]
@@ -198,16 +244,25 @@ print(json.dumps({
 """
 
 
-def _env(option: str) -> dict[str, str]:
+def _env(option: str, profile: Path = FIXTURE_PROFILE_DIR) -> dict[str, str]:
     """What compose gives comms-auth (O-1b), and what the image does: its
-    role, its keys -- the database the suite's (O-4), given whatever the
-    option, as compose gives it --, the release; nothing else of the
-    suite's environment."""
+    role, its keys -- the database the suite's (O-4), the languages (O-6),
+    given whatever the option, as compose gives them --, the release, and
+    what the machine gives it of the kinds of data (O-6): the profile at
+    `profile`, no set of texts; nothing else of the suite's environment.
+    With the option on its sign-in is Telegram's: the profile carries no
+    letter of a code (app/profile/loader.py login_letter_problems)."""
+    sign_in = (
+        {"LOGIN_ENABLED": "true", "LOGIN_EMAIL_ENABLED": "false"}
+        if option == "on" else {}
+    )
     return {
         "PATH": os.environ["PATH"], "PYTHONPATH": str(REPO_ROOT),
         RELEASE_VARIABLE: _RELEASE, "COMMS_PROCESS": AUTH_PROCESS,
         "DATABASE_URL": os.environ["DATABASE_URL"],
-        **_OPTIONS[option],
+        "LANGUAGES": "en,ru", "DEFAULT_LANGUAGE": "en",
+        "TEMPLATES_DIR": str(profile), "TEMPLATES_TEXTS_DIR": "",
+        **_OPTIONS[option], **sign_in,
     }
 
 
@@ -246,17 +301,41 @@ def _free_port() -> int:
         return port
 
 
-def _status(port: int, method: str, path: str) -> int:
+def _status(
+    port: int, method: str, path: str, headers: dict[str, str] | None = None,
+) -> int:
+    return _answer(port, method, path, headers)[0]
+
+
+def _answer(
+    port: int, method: str, path: str, headers: dict[str, str] | None = None,
+) -> tuple[int, dict[str, str], bytes]:
     request = urllib.request.Request(
         f"http://127.0.0.1:{port}{path}", method=method,
-        data=b"{}" if method == "POST" else None,
+        data=b"{}" if method == "POST" else None, headers=headers or {},
     )
     try:
         with urllib.request.urlopen(request, timeout=10) as answer:
-            status: int = answer.status
-            return status
+            found = answer.status, answer.headers, answer.read()
     except urllib.error.HTTPError as answer:
-        return answer.code
+        found = answer.code, answer.headers, answer.read()
+    status, headers, body = found
+    return status, {key.lower(): value for key, value in headers.items()}, body
+
+
+def _probe(port: int) -> dict[str, Any]:
+    """With the option on (O-6): its metadata, and the limit of /authorize
+    by the address of X-Forwarded-For -- REQUESTS calls from one address,
+    one more from it, one from another."""
+    status, _, body = _answer(port, "GET", _METADATA)
+    one = {"X-Forwarded-For": "198.51.100.9"}
+    calls = [_status(port, "GET", _AUTHORIZE, one) for _ in range(REQUESTS)]
+    over, headers, _ = _answer(port, "GET", _AUTHORIZE, one)
+    other = _status(port, "GET", _AUTHORIZE, {"X-Forwarded-For": "198.51.100.10"})
+    return {
+        "metadata": (status, json.loads(body)),
+        "calls": calls, "over": (over, headers.get("retry-after")), "other": other,
+    }
 
 
 def _healthcheck(port: int) -> int:
@@ -295,10 +374,17 @@ def _keys_of(port: int) -> Any:
 
 def _run(
     option: str, tmp_path: Path,
-) -> tuple[dict[str, int], int, int, str, Any]:
+) -> tuple[dict[str, int], int, int, str, Any, dict[str, Any] | None]:
     """The compose command as it is but its host and port: what every
     method on every path answers, the healthcheck live and stopped, the
-    output, and the body of its keys' address."""
+    output, the body of its keys' address, and with the option on its
+    probe (O-6) -- on a profile with the door."""
+    profile = FIXTURE_PROFILE_DIR
+    if option == "on":
+        profile = make_profile(
+            tmp_path / "profile", VELO,
+            {language: page_texts(language) for language in ("en", "ru")},
+        )
     command = list(_AUTH["command"])
     port = _free_port()
     command[command.index("--host") + 1] = "127.0.0.1"
@@ -306,7 +392,8 @@ def _run(
     out = tmp_path / f"out-{option}"
     with out.open("w") as sink:
         process = subprocess.Popen(
-            [sys.executable, "-m", *command], cwd=REPO_ROOT, env=_env(option),
+            [sys.executable, "-m", *command], cwd=REPO_ROOT,
+            env=_env(option, profile),
             stdout=sink, stderr=subprocess.STDOUT, text=True,
         )
         try:
@@ -317,6 +404,7 @@ def _run(
             }
             answers["GET / again"] = _status(port, "GET", "/")
             published = _keys_of(port)
+            probe = _probe(port) if option == "on" else None
             live = _healthcheck(port)
             process.send_signal(signal.SIGTERM)
             process.wait(timeout=30)
@@ -325,7 +413,7 @@ def _run(
                 process.kill()
                 process.wait()
     stopped = _healthcheck(port)
-    return answers, live, stopped, out.read_text(), published
+    return answers, live, stopped, out.read_text(), published, probe
 
 
 class TestTheProcess:
@@ -341,7 +429,7 @@ class TestTheProcess:
         private part nowhere; off, it made none (K5). The healthcheck is 0
         on the live process and 1 on the stopped one. Every line it writes
         is the machine's, with the release."""
-        answers, live, stopped, output, published = _run(option, tmp_path)
+        answers, live, stopped, output, published, probe = _run(option, tmp_path)
         expected = {
             asked: (_ON_ANSWERS.get(asked, 404) if option == "on" else 404)
             for asked in answers
@@ -358,6 +446,20 @@ class TestTheProcess:
             assert all("d" not in key for key in published["keys"])
         else:
             assert published is None and kids == set()
+        if option == "on":
+            # O-6, Mq21: its metadata from the profile it installed; the
+            # limit counts the address of X-Forwarded-For, not the proxy's.
+            assert probe is not None
+            status, metadata = probe["metadata"]
+            assert status == 200
+            assert metadata["issuer"] == "https://auth.unit.example"
+            assert metadata["scopes_supported"] == VELO["scopes"]
+            assert probe["calls"] == [400] * REQUESTS
+            over, retry_after = probe["over"]
+            assert over == 429 and int(retry_after) >= 1
+            assert probe["other"] == 400
+        else:
+            assert probe is None
         assert (live, stopped) == (0, 1)
         lines = [json.loads(line) for line in output.splitlines() if line.strip()]
         assert lines, "the pair: the process wrote lines"
