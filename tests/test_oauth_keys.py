@@ -17,6 +17,8 @@ Mutations of the gate, each red here:
   K9  no change at the key's age                   -> TestTheChange
   K10 no kid in the header                         -> TestTheSignature
   K12 an exp past the token's lifetime signed      -> TestTheSignature
+  K12b the edge refused (>= for >)                 -> TestTheSignature
+  K12c the limit off another clock than the call's -> TestTheSignature
   K13 the CHECK of the times gone                  -> TestTheTable
   K14 a previous key published past its time       -> TestThePublication
 (K5, K11: tests/test_comms_auth.py; K15: tests/test_connection_budget.py.)
@@ -313,16 +315,57 @@ class TestTheSignature:
         token = await sign_access_token(_claims())
         assert jwt.get_unverified_header(token)["kid"] == states["current"][0]
 
-    @pytest.mark.parametrize("exp", [
-        "later", None, 1.5, True,
-        int(time.time() + ACCESS_TOKEN_LIFETIME.total_seconds()) + 120,
-    ], ids=repr)
-    async def test_an_exp_past_the_lifetime_is_refused(self, exp: Any) -> None:
-        """K12: a token lives at most ACCESS_TOKEN_LIFETIME -- what keeps
-        every token inside its key's life."""
+    @pytest.mark.parametrize("exp", ["later", None, 1.5, True], ids=repr)
+    async def test_an_exp_not_of_seconds_is_refused(self, exp: Any) -> None:
+        """An exp that is no integer number of seconds. The values hold no
+        time: the parametrization is read at collection."""
         await ensure_keys()
         with pytest.raises(ValueError, match="ACCESS_TOKEN_LIFETIME"):
             await sign_access_token(_claims(exp=exp))
+
+    @pytest.mark.parametrize(
+        "past", [60, 86_400], ids=["a-minute-past", "a-day-past"],
+    )
+    async def test_an_exp_past_the_lifetime_is_refused(self, past: int) -> None:
+        """K12, on the real clock: a token lives at most
+        ACCESS_TOKEN_LIFETIME -- what keeps every token inside its key's
+        life. The exp is read off the clock HERE, at the call: the
+        parametrization holds only how far past (FIX: an exp computed in
+        the parametrization was read at collection, 15-17 minutes before
+        this test ran on the stand, and was no longer past the lifetime)."""
+        await ensure_keys()
+        exp = int(time.time() + ACCESS_TOKEN_LIFETIME.total_seconds()) + past
+        with pytest.raises(ValueError, match="ACCESS_TOKEN_LIFETIME"):
+            await sign_access_token(_claims(exp=exp))
+
+    async def test_the_edge_of_the_lifetime_on_a_still_clock(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """K12b, K12c: the clock of app/oauth/keys.py stopped at T, an hour
+        from now -- an exp at T + ACCESS_TOKEN_LIFETIME exactly is signed
+        and verified by the published key; one second more is refused.
+        Only a stopped clock reaches the edge: on the real one an exp is
+        always a little before it. T lies ahead, so a limit taken off any
+        other clock than the call's refuses the edge."""
+        await ensure_keys()
+        still = int(time.time()) + 3600
+
+        class _Clock:
+            @staticmethod
+            def time() -> float:
+                return float(still)
+        monkeypatch.setattr(keys, "time", _Clock)
+        edge = still + int(ACCESS_TOKEN_LIFETIME.total_seconds())
+        token = await sign_access_token(_claims(iat=still, exp=edge))
+        kid = jwt.get_unverified_header(token)["kid"]
+        verified = jwt.decode(
+            token, jwt.PyJWK(_jwk_of(await _published(), kid)).key,
+            algorithms=["ES256"], audience=_AUDIENCE, issuer=_ISSUER,
+            options={"verify_exp": False, "verify_iat": False},
+        )
+        assert verified["exp"] == edge
+        with pytest.raises(ValueError, match="ACCESS_TOKEN_LIFETIME"):
+            await sign_access_token(_claims(iat=still, exp=edge + 1))
 
     async def test_no_exp_is_refused(self) -> None:
         claims = _claims()
