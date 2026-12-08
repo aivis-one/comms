@@ -587,6 +587,9 @@ MIGRATION_OWNED_CHECKS = frozenset({
     "ck_oauth_signing_keys_state",
     "ck_oauth_signing_keys_times",
     "ck_oauth_signing_keys_public",
+    # A role of a recipient (O-3, migration 0052): the form of a name of
+    # the AI clients' door.
+    "ck_recipient_roles_role",
 })
 
 

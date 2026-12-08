@@ -43,7 +43,8 @@
 # and a mute was STORED -- data about a person the product told comms to
 # forget.
 #
-# THE ORDER OF ROW LOCKS (recipients, category_mutes, channel_opt_outs).
+# THE ORDER OF ROW LOCKS (recipients, category_mutes, channel_opt_outs,
+# recipient_roles).
 # A write takes the recipient's row FOR NO KEY UPDATE, then writes its
 # category_mutes or channel_opt_outs rows or its schedule column -- the
 # order forgetting keeps (app/forgetting.py: the tombstone takes the row
@@ -57,6 +58,10 @@
 # NO KEY UPDATE behind a queued FOR UPDATE (the tombstone) is the
 # upgrade that deadlocks. The price: two PATCHes of one recipient
 # run one after the other. A read (get_preferences) takes nothing.
+# The roles of a snapshot (recipient_roles, O-3) keep the same order: the
+# snapshot takes the recipient's row FOR NO KEY UPDATE, then replaces
+# them (app/audience/sync.py _replace_roles); forgetting deletes them
+# after the tombstone's FOR UPDATE.
 # =============================================================================
 
 from dataclasses import dataclass

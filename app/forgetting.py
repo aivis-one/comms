@@ -12,7 +12,8 @@
 #     locale, timezone and the delivery schedule NULL, active false,
 #     deleted_at set -- CHECK ck_recipients_tombstone holds it;
 #   - group memberships, category mutes, channel switch-offs (G1),
-#     section roles, thread read pointers -- deleted;
+#     section roles, thread read pointers, the roles of the AI clients'
+#     door (O-3) -- deleted;
 #   - deliveries still waiting -> RECIPIENT_INACTIVE (SENT when the
 #     channel already accepted them), their jobs folded; error_message
 #     cleared on every delivery of theirs, and provider_text on every
@@ -69,7 +70,12 @@ import structlog
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.audience.models import CategoryMute, ChannelOptOut, GroupMembership
+from app.audience.models import (
+    CategoryMute,
+    ChannelOptOut,
+    GroupMembership,
+    RecipientRole,
+)
 from app.audience.sync import tombstone
 from app.engine.service import withdraw_recipient
 from app.messaging.models import SectionMember, ThreadReadState
@@ -99,6 +105,7 @@ async def forget_recipient(
         delete(GroupMembership).where(GroupMembership.recipient_id == recipient_id),
         delete(CategoryMute).where(CategoryMute.recipient_id == recipient_id),
         delete(ChannelOptOut).where(ChannelOptOut.recipient_id == recipient_id),
+        delete(RecipientRole).where(RecipientRole.recipient_id == recipient_id),
         delete(SectionMember).where(SectionMember.operator_id == recipient_id),
         delete(ThreadReadState).where(ThreadReadState.participant == recipient_id),
     ):

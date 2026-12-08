@@ -807,9 +807,11 @@ def next_snapshot_version() -> int:
 
 
 async def upsert_snapshot(session: AsyncSession, **fields: Any) -> Recipient:
-    """apply_snapshot with the next version (see above)."""
+    """apply_snapshot with the next version (see above) -- and no role
+    unless the test names its roles (O-3: a required parameter of
+    apply_snapshot, as every field of the snapshot)."""
     return await apply_snapshot(
-        session, version=next_snapshot_version(), **fields,
+        session, version=next_snapshot_version(), **{"roles": (), **fields},
     )
 
 

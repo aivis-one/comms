@@ -23,8 +23,21 @@
 # IDEMPOTENCY: both receivers are safe to replay (at-least-once
 # transports re-deliver). Re-applying the same event is a no-op.
 #
+# THE ROLES (O-3, the form of 4.6 section 4): a snapshot may carry
+# `roles`, the person's roles of the AI clients' door -- the one field it
+# may leave out, and leaving it out (or []) is no role: the snapshot is
+# whole, so an applied one REPLACES the stored roles (recipient_roles,
+# under the recipient's row lock, the order of app/audience/prefs.py). A
+# role is kept as sent, by the form of a name alone (roles_of_snapshot):
+# one the profile's door does not know gives no right
+# (app/profile/oauth.py rights_of) and is said in one line of the log --
+# the product may have taken it out of its profile while its people
+# still have it, and refusing the snapshot would lose with the role the
+# person's address and their `active: false`. As an unknown timezone is
+# kept (THE POISON-PILL RULE, below).
+#
 # OWNERSHIP BOUNDARY: user_upserted writes ONLY the six identity
-# fields above. Snapshot semantics apply to all of them: timezone=None
+# fields above (and the roles). Snapshot semantics apply to all of them: timezone=None
 # in the event OVERWRITES a previously synced value with NULL ("None
 # means keep" would be a partial patch smuggled into a snapshot
 # contract). The comms-owned preference fields on Recipient
@@ -60,16 +73,19 @@
 
 import hashlib
 import json
+from collections.abc import Sequence
 from datetime import UTC, datetime
+from typing import Any
 from uuid import UUID
 
 import structlog
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.audience.models import GroupMembership, Recipient
+from app.audience.models import GroupMembership, Recipient, RecipientRole
 from app.audience.schedule import open_zone
 from app.core.config import settings
+from app.core.constants import MAX_OAUTH_NAME_LEN, MAX_RECIPIENT_ROLES
 from app.core.database import once_more_on_insert_race, wait_for_attempts
 from app.core.exceptions import (
     NotFoundError,
@@ -78,6 +94,8 @@ from app.core.exceptions import (
     StaleSnapshotError,
     ValidationError,
 )
+from app.profile.oauth import NAME
+from app.profile.registry import registry
 
 logger = structlog.get_logger()
 
@@ -137,21 +155,53 @@ def snapshot_fingerprint(
     locale: str | None,
     timezone: str | None,
     active: bool,
+    roles: Sequence[str] = (),
 ) -> str:
-    """Digest of the snapshot's fields, canonically encoded."""
+    """Digest of the snapshot's fields, canonically encoded. The roles
+    (O-3) only when there are any, sorted: a snapshot with no role digests
+    as every snapshot before roles did, so a replay of one stored before
+    them is a replay still, never a conflict -- and no role is the digest's
+    default, the one of every row written before O-3."""
+    fields: dict[str, Any] = {
+        "telegram_id": telegram_id,
+        "email": email,
+        "locale": locale,
+        "timezone": timezone,
+        "active": active,
+    }
+    if roles:
+        fields["roles"] = sorted(roles)
     encoded = json.dumps(
-        {
-            "telegram_id": telegram_id,
-            "email": email,
-            "locale": locale,
-            "timezone": timezone,
-            "active": active,
-        },
+        fields,
         sort_keys=True,
         separators=(",", ":"),
         ensure_ascii=False,
     )
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def roles_of_snapshot(value: Any, where: str) -> tuple[str, ...]:
+    """`roles` of a recipient's snapshot (O-3) -- the event's and PUT
+    /api/v1/recipients/{id}'s alike: a list of at most MAX_RECIPIENT_ROLES
+    names of the AI clients' door (app/profile/oauth.py NAME), each once.
+    The set, sorted. Whether the profile knows a role is not asked here:
+    a role is kept as sent, and one the door does not know gives no
+    right (THE ROLES, the header)."""
+    if not isinstance(value, list):
+        raise ValidationError(f"{where}: field 'roles' must be a list")
+    if len(value) > MAX_RECIPIENT_ROLES:
+        raise ValidationError(
+            f"{where}: field 'roles' holds more than {MAX_RECIPIENT_ROLES} roles"
+        )
+    for role in value:
+        if not isinstance(role, str) or not NAME.fullmatch(role):
+            raise ValidationError(
+                f"{where}: field 'roles[]' is no name of a role -- lower-case "
+                f"letters, digits and _ . : -, 1..{MAX_OAUTH_NAME_LEN}"
+            )
+    if len(set(value)) != len(value):
+        raise ValidationError(f"{where}: field 'roles' names a role twice")
+    return tuple(sorted(value))
 
 
 def _refuse_sentinels(
@@ -208,6 +258,7 @@ async def _apply_snapshot_once(
     locale: str | None,
     timezone: str | None,
     active: bool,
+    roles: tuple[str, ...],
 ) -> Recipient:
     """Apply one recipient snapshot by THE SNAPSHOT RULE (above).
 
@@ -231,7 +282,7 @@ async def _apply_snapshot_once(
     _warn_if_unknown_timezone(recipient_id, timezone)
     fingerprint = snapshot_fingerprint(
         telegram_id=telegram_id, email=email, locale=locale,
-        timezone=timezone, active=active,
+        timezone=timezone, active=active, roles=roles,
     )
 
     recipient = await session.get(
@@ -250,6 +301,7 @@ async def _apply_snapshot_once(
         )
         session.add(recipient)
         await session.flush()
+        await _replace_roles(session, recipient_id, roles, created=True)
         logger.info(
             "recipient_created",
             recipient_id=str(recipient_id),
@@ -276,6 +328,7 @@ async def _apply_snapshot_once(
     recipient.timezone = timezone
     recipient.active = active
     await session.flush()
+    await _replace_roles(session, recipient_id, roles, created=False)
     logger.info(
         "recipient_updated",
         recipient_id=str(recipient_id),
@@ -283,6 +336,48 @@ async def _apply_snapshot_once(
         active=active,
     )
     return recipient
+
+
+async def _replace_roles(
+    session: AsyncSession,
+    recipient_id: UUID,
+    roles: tuple[str, ...],
+    *,
+    created: bool,
+) -> None:
+    """The recipient's roles become the snapshot's (THE ROLES, the header):
+    under the recipient's row, which the caller holds -- created by it, or
+    taken FOR NO KEY UPDATE. A role the profile's door does not know is
+    kept, and said in one line, with no right (app/profile/oauth.py
+    rights_of); with no door nothing is asked."""
+    if not created:
+        await session.execute(
+            delete(RecipientRole).where(RecipientRole.recipient_id == recipient_id),
+        )
+    session.add_all(
+        RecipientRole(recipient_id=recipient_id, role=role) for role in roles
+    )
+    await session.flush()
+    door = registry.oauth_door()
+    unknown = [role for role in roles if door and role not in door.grants.roles]
+    if unknown:
+        logger.warning(
+            "recipient_role_unknown",
+            recipient_id=str(recipient_id),
+            roles=unknown,
+        )
+
+
+async def recipient_roles(
+    session: AsyncSession, recipient_id: UUID,
+) -> tuple[str, ...]:
+    """The roles the stored snapshot names, sorted; () for none, an
+    unknown recipient and a tombstone. A read: it takes no lock."""
+    found = await session.scalars(
+        select(RecipientRole.role).where(RecipientRole.recipient_id == recipient_id),
+    )
+    # Sorted here, not by the database: its collation is not Python's.
+    return tuple(sorted(found))
 
 
 async def _tombstone_once(
@@ -435,9 +530,10 @@ async def apply_snapshot(
     locale: str | None,
     timezone: str | None,
     active: bool,
+    roles: tuple[str, ...],
 ) -> Recipient:
     """Apply one recipient snapshot (_apply_snapshot_once), surviving
-    the insert race."""
+    the insert race -- its roles with it, in the same SAVEPOINT."""
     return await once_more_on_insert_race(
         session,
         lambda: _apply_snapshot_once(
@@ -449,6 +545,7 @@ async def apply_snapshot(
             locale=locale,
             timezone=timezone,
             active=active,
+            roles=roles,
         ),
         # The event name the PUT route logged before D1: kept, it is an
         # operational contract.

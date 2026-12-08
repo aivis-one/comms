@@ -1015,7 +1015,9 @@ with other content is a conflict. "No value" is an explicit `null` for
 telegram id of 0 is refused on both paths. Both paths take the bounds
 of the `user_upserted` table (section 7): past one, `PUT` answers 422
 `validation` naming the field. A `timezone` that opens no zone is
-stored as sent on both paths, as that table says.
+stored as sent on both paths, as that table says. Both paths carry
+`roles` too, by that table's rule: the one field a snapshot may leave out,
+and leaving it out is no role.
 
 **Deleting a person.** `DELETE /api/v1/recipients/{id}` with
 `{"version": N}`, or the `user_deleted` event `{v, recipient_id,
@@ -1457,9 +1459,9 @@ delivered at that moment is cancelled after the attempt finishes.
 
 ### `user_upserted` -- the address book
 
-comms keeps the product's recipients as **snapshots**. Every field is
-required; "no value" is an explicit `null`, never an empty string and
-never a telegram id of `0`.
+comms keeps the product's recipients as **snapshots**. Every field but
+`roles` is required; "no value" is an explicit `null`, never an empty
+string and never a telegram id of `0`.
 
 | field | rule |
 |---|---|
@@ -1471,6 +1473,7 @@ never a telegram id of `0`.
 | `locale` | non-blank string, 1..8, or `null` |
 | `timezone` | IANA zone name, 1..64, or `null`; a name that opens no zone -- unknown, or a directory of the zone database such as `America` -- is stored as sent and said in comms' log, and the person's schedule is then read in the deploy's default zone |
 | `active` | boolean |
+| `roles` | the person's roles of the AI clients' door: a list of at most 16 names of roles of the profile's `oauth`, each 1..64 lower-case letters, digits and `_ . : -`, each once; absent or `[]` is no role, and the snapshot replaces the roles stored before. A role the profile does not declare is stored as sent and gives no right, said in comms' log |
 
 ### `user_deleted` -- forgetting
 

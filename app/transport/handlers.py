@@ -114,6 +114,7 @@ async def handle_event(
             locale=event.locale,
             timezone=event.timezone,
             active=event.active,
+            roles=event.roles,
         )
         return HandleResult.PROCESSED
     if isinstance(event, UserDeleted):

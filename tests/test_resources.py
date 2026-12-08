@@ -58,6 +58,8 @@ def _fields(**overrides: Any) -> dict[str, Any]:
         "locale": "en",
         "timezone": "Europe/Berlin",
         "active": True,
+        # O-3: a required parameter of apply_snapshot; no role here.
+        "roles": (),
     }
     base.update(overrides)
     return base

@@ -58,6 +58,8 @@ from app.core.constants import (
     MAX_GROUP_KEY_LEN,
     MAX_IDEMPOTENCY_KEY_LEN,
     MAX_LOCALE_LEN,
+    MAX_OAUTH_NAME_LEN,
+    MAX_RECIPIENT_ROLES,
     MAX_SNAPSHOT_VERSION,
     MAX_TARGET_VALUE_LEN,
     MAX_TELEGRAM_ID,
@@ -122,6 +124,9 @@ BOUNDS: dict[tuple[str, str], set[Bound]] = {
     ("user_upserted", "email"): {_range(1, MAX_EMAIL_LEN)},
     ("user_upserted", "locale"): {_range(1, MAX_LOCALE_LEN)},
     ("user_upserted", "timezone"): {_range(1, MAX_TIMEZONE_LEN)},
+    # The roles (O-3): how many, and each name.
+    ("user_upserted", "roles"): {
+        _at_most(MAX_RECIPIENT_ROLES), _range(1, MAX_OAUTH_NAME_LEN)},
     ("user_deleted", "version"): {_range(1, MAX_SNAPSHOT_VERSION)},
     ("group_changed", "group_key"): {_range(1, MAX_GROUP_KEY_LEN)},
     ("section_membership_changed", "section_key"): {
@@ -292,6 +297,10 @@ _EDGES: list[tuple[str, str, int, Callable[[int], dict[str, Any]]]] = [
      lambda n: _snapshot(locale="l" * n)),
     ("user_upserted", "timezone", MAX_TIMEZONE_LEN,
      lambda n: _snapshot(timezone="z" * n)),
+    ("user_upserted", "roles", MAX_RECIPIENT_ROLES,
+     lambda n: _snapshot(roles=[f"role{i}" for i in range(n)])),
+    ("user_upserted", "roles[]", MAX_OAUTH_NAME_LEN,
+     lambda n: _snapshot(roles=["r" * n])),
     ("user_deleted", "version", MAX_SNAPSHOT_VERSION,
      lambda n: {"v": 1, "recipient_id": str(uuid4()), "version": n}),
     ("group_changed", "group_key", MAX_GROUP_KEY_LEN,

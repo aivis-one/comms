@@ -21,6 +21,10 @@
 #   role master -> "role_master") and syncs membership. The core only
 #   knows the string key.
 #
+# RecipientRole (O-3):
+#   The roles of a recipient the product's snapshot names -- what the AI
+#   clients' door gives rights by. Replaced whole by every snapshot.
+#
 # CategoryMute (Phase 2):
 #   Per-recipient mutes of profile-declared preference categories.
 #   Presence of a row = muted. See app/audience/prefs.py.
@@ -45,6 +49,7 @@ from app.core.constants import (
     MAX_EMAIL_LEN,
     MAX_GROUP_KEY_LEN,
     MAX_LOCALE_LEN,
+    MAX_OAUTH_NAME_LEN,
     MAX_TIMEZONE_LEN,
 )
 from app.core.database import JSON_VALUE, Base
@@ -274,3 +279,32 @@ class ChannelOptOut(Base):
             f"<ChannelOptOut recipient={self.recipient_id} "
             f"channel={self.channel}>"
         )
+
+
+class RecipientRole(Base):
+    """One role of a recipient, as the product's snapshot names it (O-3,
+    the form of 4.6 section 4): the roles the AI clients' door gives
+    rights by (app/profile/oauth.py rights_of).
+
+    The SNAPSHOT owns these rows: every applied snapshot replaces them
+    whole -- none, or `[]`, is no role (app/audience/sync.py
+    apply_snapshot) --, under the recipient's row lock, as every write of
+    the audience rows (app/audience/prefs.py THE ORDER OF ROW LOCKS). A
+    role is kept as sent, by the form of a name alone -- CHECK
+    ck_recipient_roles_role of migration 0052; whether the profile knows
+    it is asked when rights are read. Forgetting deletes them itself
+    (app/forgetting.py): a tombstone is no deleted row, the cascade does
+    not reach them. PK order (recipient_id, role): "the roles of THIS
+    recipient".
+    """
+
+    __tablename__ = "recipient_roles"
+
+    recipient_id: Mapped[UUID] = mapped_column(
+        ForeignKey("recipients.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    role: Mapped[str] = mapped_column(String(MAX_OAUTH_NAME_LEN), primary_key=True)
+
+    def __repr__(self) -> str:
+        return f"<RecipientRole recipient={self.recipient_id} role={self.role}>"

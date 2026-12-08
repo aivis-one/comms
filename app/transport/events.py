@@ -63,6 +63,7 @@ from typing import Any
 from urllib.parse import urlsplit
 from uuid import UUID
 
+from app.audience.sync import roles_of_snapshot
 from app.core.constants import (
     MAX_ACTION_DATA_BYTES,
     MAX_BODY_LEN,
@@ -206,6 +207,9 @@ class UserUpserted:
     locale: str | None
     timezone: str | None
     active: bool
+    # The roles of the person (O-3, the form of 4.6 section 4): a set,
+    # sorted; none -- the field absent, or [] -- is no role.
+    roles: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1263,7 +1267,7 @@ def _parse_notification_request(
 
 _USER_UPSERTED_FIELDS = frozenset({
     "v", "recipient_id", "version", "telegram_id", "email", "locale",
-    "timezone", "active",
+    "timezone", "active", "roles",
 })
 _USER_DELETED_FIELDS = frozenset({"v", "recipient_id", "version"})
 # The membership events are closed like every other (D1 / R4): an
@@ -1336,7 +1340,11 @@ def _parse_user_upserted(data: dict[str, Any]) -> UserUpserted:
         locale=locale,
         timezone=timezone,
         active=active,
+        # The one field of the snapshot that may be absent (the form of
+        # 4.6, section 4): absent is no role, mapped here explicitly.
+        roles=roles_of_snapshot(data.get("roles", []), event),
     )
+
 
 
 def _parse_user_deleted(data: dict[str, Any]) -> UserDeleted:

@@ -258,6 +258,14 @@ MAX_LOCALE_LEN = 8
 # recipients.timezone -- an IANA zone name ("Europe/Berlin").
 MAX_TIMEZONE_LEN = 64
 
+# A name of the AI clients' door (O-2, O-3): a right or a role of the
+# profile's `oauth` (app/profile/oauth.py NAME), recipient_roles.role,
+# an item of `roles` of a recipient's snapshot -- one width.
+MAX_OAUTH_NAME_LEN = 64
+
+# The roles one recipient's snapshot may carry (O-3): velo sends one.
+MAX_RECIPIENT_ROLES = 16
+
 # group_memberships.group_key -- opaque product-facing audience key
 # ("masters", "admins"). Same width class as sections.key.
 MAX_GROUP_KEY_LEN = 100

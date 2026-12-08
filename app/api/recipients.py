@@ -34,7 +34,10 @@
 # while an ABSENT key is a 422, because "absent" would otherwise be
 # silently read as "keep what you had", which is a partial patch
 # wearing a snapshot's clothes. extra="forbid" makes a typo a 422 for
-# the same reason.
+# the same reason. One field may be left out: `roles` (O-3), the person's
+# roles of the AI clients' door -- absent is no role, as [] is, and the
+# snapshot is whole all the same: an applied one replaces the stored
+# roles.
 #
 # THE LISTING (P2-4, spec §10.5): GET /api/v1/recipients pages through
 # the book as comms holds it -- id, version, active, deleted, no address
@@ -53,7 +56,7 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Body, Depends, Query
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -71,6 +74,7 @@ from app.core.constants import (
     MIN_TELEGRAM_ID,
 )
 from app.core.database import get_db_reader
+from app.core.exceptions import ValidationError as ServiceValidationError
 from app.forgetting import forget_recipient
 
 router = APIRouter(
@@ -106,6 +110,19 @@ class RecipientSnapshot(BaseModel):
     locale: str | None = Field(max_length=MAX_LOCALE_LEN)
     timezone: str | None = Field(max_length=MAX_TIMEZONE_LEN)
     active: bool = Field(strict=True)
+    # The person's roles of the AI clients' door (O-3): the one field the
+    # snapshot may leave out -- absent or [] is no role, and an applied
+    # snapshot replaces the stored ones, as the event's does. Held by the
+    # rule of both paths, app/audience/sync.py roles_of_snapshot.
+    roles: tuple[str, ...] = ()
+
+    @field_validator("roles", mode="before")
+    @classmethod
+    def _the_roles(cls, value: Any) -> tuple[str, ...]:
+        try:
+            return sync.roles_of_snapshot(value, "PUT /api/v1/recipients")
+        except ServiceValidationError as refused:
+            raise ValueError(str(refused)) from None
 
 
 class RecipientDeletion(BaseModel):
@@ -181,6 +198,7 @@ async def upsert_recipient(
         locale=snapshot.locale,
         timezone=snapshot.timezone,
         active=snapshot.active,
+        roles=snapshot.roles,
     )
 
     return _wire(recipient)

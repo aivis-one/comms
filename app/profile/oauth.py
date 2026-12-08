@@ -44,10 +44,11 @@
 # =============================================================================
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from app.core.constants import MAX_OAUTH_NAME_LEN
 from app.profile.email_html import CONTENT, email_html_problem, placeholders
 
 # The section's name: of types.yaml, of a sheet -- no type takes it.
@@ -56,8 +57,9 @@ SCOPES = "scopes"
 ROLES = "roles"
 # The frame of the page, beside the sheets.
 PAGE_FILE = "oauth_page.html"
-# A name of a right or of a role.
-NAME = re.compile(r"[a-z0-9_.:-]{1,64}")
+# A name of a right or of a role -- in the profile, and of a role in a
+# recipient's snapshot (O-3, app/transport/events.py).
+NAME = re.compile(rf"[a-z0-9_.:-]{{1,{MAX_OAUTH_NAME_LEN}}}")
 # The texts of the page, each required with the option on, in every
 # language: its title; signing in (Telegram, the code by a letter); the
 # consent; the pages that give nothing.
@@ -286,3 +288,16 @@ def oauth_texts_problems(
             for key in missing
         ]
     return problems
+
+
+def rights_of(roles: Iterable[str], door: OAuthDoor | None) -> frozenset[str]:
+    """The rights a person may give (O-3, the form of 4.6 section 4): the
+    union of the rights of their roles, by the door the profile declares.
+    A role the door does not know gives nothing (it may be one the
+    product has taken out of its profile: the person's roles are kept as
+    sent, app/audience/sync.py); no door, nothing."""
+    if door is None:
+        return frozenset()
+    return frozenset(
+        right for role in roles for right in door.grants.roles.get(role, ())
+    )
