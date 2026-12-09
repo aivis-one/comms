@@ -79,7 +79,12 @@ from app.core.channels import (
     storage_address_problem,
 )
 from app.core.lanes import Lane
-from app.core.languages import LANGUAGE_CODE, languages_problems
+from app.core.languages import (
+    LANGUAGE_CODE,
+    is_instance_language,
+    language_list,
+    languages_problems,
+)
 from app.core.modules import (
     module_env_keys,
     module_flag_keys,
@@ -452,6 +457,14 @@ class Settings(BaseSettings):
             return {}
         sets, _ = parse_llm_key_sets(self.llm_key_sets)
         return sets
+
+    @property
+    def language_codes(self) -> tuple[str, ...]:
+        """The instance's languages, LANGUAGES read by the one rule
+        (app/core/languages.py language_list) -- every reader of them asks
+        here. Read on validated settings: a list of another form refused
+        the start."""
+        return language_list(self.languages)
 
     @property
     def channel_states(self) -> dict[str, ChannelState]:
@@ -968,12 +981,10 @@ def language_problems(languages: str, default: str) -> list[str]:
     LANGUAGES: codes joined by commas, no spaces, at least one, each
     once -- app/core/languages.py languages_problems, the one rule the
     CLI holds too (`comms validate --languages`, M-4). DEFAULT_LANGUAGE:
-    one code, among LANGUAGES. A recipient's language is not held to
-    either: it is looked up in the profile as written
-    (app/engine/template_engine.py).
+    one code, among LANGUAGES (is_instance_language).
     """
     problems = languages_problems(languages)
-    codes = languages.split(",") if languages else []
+    codes = language_list(languages)
     bad = [code for code in codes if not LANGUAGE_CODE.fullmatch(code)]
     if not default:
         problems.append(
@@ -985,7 +996,7 @@ def language_problems(languages: str, default: str) -> list[str]:
             f"DEFAULT_LANGUAGE={default!r} is not a language code -- two or "
             f"three lower-case letters, no region."
         )
-    elif codes and not bad and default not in codes:
+    elif codes and not bad and not is_instance_language(default, codes):
         problems.append(
             f"DEFAULT_LANGUAGE={default!r} is not among LANGUAGES={languages!r}."
         )

@@ -61,6 +61,7 @@ from typing import Any
 import structlog
 
 from app.core.config import settings
+from app.core.languages import chain, is_instance_language
 from app.profile.registry import TextDecided, registry
 from app.profile.template_fields import (
     MASK_EMAIL_SPEC,
@@ -152,15 +153,16 @@ class _LetterFormatter(Formatter):
 
 
 def _locale_chain(locale: str | None) -> tuple[str, ...]:
-    """The locales a field is looked up in, in order: the requested
-    one, exactly as written, then the instance's default language. One
-    copy for render, resolve_flag and explain_texts, so the explanation
-    cannot walk another chain than the delivery does."""
-    default = settings.default_language
-    requested = locale or default
-    if requested == default:
-        return (requested,)
-    return (requested, default)
+    """The locales a field is looked up in, in order: the requested one
+    when it is one of the instance's LANGUAGES, exactly as written, then
+    the instance's default language (app/core/languages.py chain) -- a
+    language not of the instance (`uk` of `en,ru`, `ru-RU`, `RU`) is the
+    default's. One copy for render, resolve_flag and explain_texts, so
+    the explanation cannot walk another chain than the delivery does."""
+    asked = (
+        locale if is_instance_language(locale, settings.language_codes) else None
+    )
+    return chain(asked, settings.default_language)
 
 
 def template_locale(

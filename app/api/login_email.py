@@ -69,6 +69,7 @@ from app.api.login import STATE_PATTERN
 from app.core.config import settings
 from app.core.constants import MAX_EMAIL_LEN
 from app.core.email_address import EmailFlaw, email_address
+from app.core.languages import is_instance_language
 from app.engine.login_letter import start_code_with_letter
 from app.login.codes import (
     LINK_KEY_MAX,
@@ -147,7 +148,9 @@ class EmailStartIn(BaseModel):
     @field_validator("language")
     @classmethod
     def _a_language_of_the_instance(cls, value: str | None) -> str | None:
-        if value is not None and value not in settings.languages.split(","):
+        if value is not None and not is_instance_language(
+            value, settings.language_codes,
+        ):
             raise ValueError("must be one of the instance's languages")
         return value
 

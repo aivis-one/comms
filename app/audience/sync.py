@@ -94,6 +94,7 @@ from app.core.exceptions import (
     StaleSnapshotError,
     ValidationError,
 )
+from app.core.languages import LANGUAGE_CODE
 from app.profile.oauth import NAME
 from app.profile.registry import registry
 
@@ -146,6 +147,13 @@ def _warn_if_unknown_timezone(
 # to say "no value" -- accepted on one path, refused on the other, read
 # as absence by the renderers. The database holds the same rule
 # (CHECK ck_recipients_*_not_blank / _telegram_id_not_zero, 0014).
+#
+# A LOCALE IS A LANGUAGE CODE (app/core/languages.py LANGUAGE_CODE, the
+# form of LANGUAGES): `ru`, never `ru-RU` or `RU` -- another form refuses
+# the snapshot, here, for both paths; nothing of it is kept or corrected.
+# A code that is no language of the instance (`uk` of `en,ru`) is kept as
+# sent and gets the default language's texts (app/engine/template_engine.py
+# _locale_chain).
 
 
 def snapshot_fingerprint(
@@ -220,6 +228,11 @@ def _refuse_sentinels(
             raise ValidationError(
                 f"{name} is blank: send null for no {name}"
             )
+    if locale is not None and not LANGUAGE_CODE.fullmatch(locale):
+        raise ValidationError(
+            "locale is not a language code: two or three lower-case letters, "
+            "the form of LANGUAGES -- `ru`, never a region or another case"
+        )
 
 
 def _order(recipient: Recipient, version: int, fingerprint: str) -> bool:

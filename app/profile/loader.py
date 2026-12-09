@@ -259,6 +259,7 @@ from app.core.constants import (
 )
 from app.core.exceptions import ProfileError
 from app.core.lanes import Lane
+from app.core.languages import chain
 from app.core.sanitize import exception_text
 from app.profile.email_html import (
     FRAME_FILE,
@@ -1600,13 +1601,13 @@ def _telegram_markup_problems(
     problems: list[tuple[str, str, str, str]] = []
     for default in _defaults(templates):
         for locale in sorted(templates):
-            chain = [locale] if locale == default else [locale, default]
+            steps = chain(locale, default)
             type_keys = sorted({
-                type_key for step in chain for type_key in templates.get(step, {})
+                type_key for step in steps for type_key in templates.get(step, {})
             })
             for type_key in type_keys:
                 title, body = (
-                    _first_text(templates, chain, type_key, field)
+                    _first_text(templates, steps, type_key, field)
                     for field in ("title", "body")
                 )
                 if title is None and body is None:
@@ -1635,12 +1636,13 @@ def _recipient(locale: str, default: str) -> str:
 
 def _first_text(
     templates: Mapping[str, TemplateTree],
-    chain: Sequence[str],
+    steps: Sequence[str],
     type_key: str,
     field: str,
 ) -> str | None:
-    """The telegram text of `field` the send would take, or None."""
-    for step in chain:
+    """The telegram text of `field` the send would take -- the first of
+    the chain `steps` that has it -- or None."""
+    for step in steps:
         value = (
             templates.get(step, {}).get(type_key, {}).get("telegram", {})
         ).get(field)
@@ -2977,7 +2979,7 @@ def install_profile_from_settings() -> bool:
         raise ProfileError(oauth_problem, (oauth_problem,))
     if texts is not None:
         coverage = texts_coverage_problems(
-            profile.templates, settings.languages.split(","),
+            profile.templates, settings.language_codes,
             frame=profile.email_frame,
             frame_strings=profile.email_frame_strings,
             oauth_texts=profile.oauth_texts if door else None,
@@ -2993,7 +2995,7 @@ def install_profile_from_settings() -> bool:
         # The page in every language from the profile's templates/ too:
         # the same rule as a set's (texts_coverage_problems).
         coverage = oauth_texts_problems(
-            profile.oauth_texts, settings.languages.split(","),
+            profile.oauth_texts, settings.language_codes,
             profile.oauth.scopes, profile.templates_label,
         )
         if coverage:
@@ -3007,7 +3009,7 @@ def install_profile_from_settings() -> bool:
         # -- the profile's, or the set of texts (D) --; an overlay
         # replaces texts and never removes one.
         problems = login_letter_problems(
-            profile, settings.languages.split(","),
+            profile, settings.language_codes,
         )
         if problems:
             raise ProfileError(

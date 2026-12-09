@@ -228,12 +228,13 @@ instance by its passport -- the instance's languages and, among them,
 its default language.
 
 **Which language a letter is in.** The recipient's `locale` (section 7,
-`user_upserted`) as you wrote it, compared byte for byte with the
-languages of the profile -- `en-GB` and `EN` are no `en`. Each field is
-looked up in that language, then in the instance's default language,
-then the stored `title`/`body` you sent. A recipient with no `locale`,
-or one the profile has no texts in -- `uk` of a profile in `en` and
-`ru` -- gets the default's. The instance's other languages decide nothing of it.
+`user_upserted`) when it is one of the instance's `LANGUAGES` -- a code,
+compared exactly: a `locale` of another form (`en-GB`, `EN`) is refused
+with the snapshot. Each field is looked up in that language, then in the
+instance's default language, then the stored `title`/`body` you sent. A
+recipient with no `locale`, or with a language that is not one of
+`LANGUAGES` -- `uk` of an instance in `en` and `ru` -- gets the
+default's, whatever texts the profile has in that language.
 
 ### The type record -- every field
 
@@ -1471,7 +1472,7 @@ string and never a telegram id of `0`.
 | `version` | integer 1..9223372036854775807, monotonic per user |
 | `telegram_id` | integer -9223372036854775808..9223372036854775807, non-zero, or `null` |
 | `email` | non-blank string, 1..320, or `null` |
-| `locale` | non-blank string, 1..8, or `null` |
+| `locale` | a language code -- two or three lower-case letters, the form of `LANGUAGES` (`ru`, never `ru-RU` or `RU`) -- or `null`; another form refuses the snapshot, naming the field and never its value. A code that is not one of the instance's `LANGUAGES` is kept as sent and gets the default language's texts |
 | `timezone` | IANA zone name, 1..64, or `null`; a name that opens no zone -- unknown, or a directory of the zone database such as `America` -- is stored as sent and said in comms' log, and the person's schedule is then read in the deploy's default zone |
 | `active` | boolean |
 | `roles` | the person's roles of the AI clients' door: a list of at most 16 names of roles of the profile's `oauth`, each 1..64 lower-case letters, digits and `_ . : -`, each once; absent or `[]` is no role, and the snapshot replaces the roles stored before. A role the profile does not declare is stored as sent and gives no right, said in comms' log |

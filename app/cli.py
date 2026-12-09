@@ -398,7 +398,7 @@ def main(
     if args.command == "validate":
         if args.profile is None and args.texts is None:
             parser.error("validate takes --profile, --texts or both")
-        languages: list[str] | None = None
+        languages: tuple[str, ...] | None = None
         if args.languages is not None:
             if args.texts is None:
                 parser.error(
@@ -406,12 +406,12 @@ def main(
                     "is a set of texts'"
                 )
             # The start's own rule of LANGUAGES, read without settings.
-            from app.core.languages import languages_problems
+            from app.core.languages import language_list, languages_problems
 
             problems = languages_problems(args.languages)
             if problems:
                 parser.error(" ".join(problems))
-            languages = args.languages.split(",")
+            languages = language_list(args.languages)
         return _validate(args.profile, args.texts, languages)
     source = os.environ if environ is None else environ
     produce: Callable[[Mapping[str, str]], str]

@@ -29,6 +29,7 @@ import html
 import re
 from collections.abc import Mapping, Sequence
 
+from app.core.languages import is_instance_language
 from app.profile.email_html import CONTENT
 from app.profile.oauth import CLIENT, OAuthDoor
 
@@ -70,7 +71,7 @@ def page_language(
                 break
             weight = float(match.group(1))
         language = tag.split("-")[0].lower()
-        if weight <= 0 or language not in languages:
+        if weight <= 0 or not is_instance_language(language, languages):
             continue
         if best is None or weight > best[0]:
             best = (weight, index, language)

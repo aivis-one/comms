@@ -89,6 +89,7 @@ from app.core.constants import LOGIN_LETTER_TYPE, MAX_LLM_LETTER_CHARS
 from app.core.database import is_unique_violation_of, wait_for_attempts
 from app.core.exceptions import NotFoundError, ValidationError
 from app.core.lanes import Lane
+from app.core.languages import is_instance_language
 from app.core.sanitize import exception_text, sanitize_text, sanitized_traceback
 from app.engine import journal
 from app.engine.constants import (
@@ -1003,8 +1004,8 @@ async def create_notification(
                 f"{ADDRESS_TARGET}: that letter is composed from the "
                 f"type's templates"
             )
-        languages = settings.languages.split(",")
-        if language is not None and language not in languages:
+        languages = settings.language_codes
+        if language is not None and not is_instance_language(language, languages):
             raise ValidationError(
                 f"field 'language' must be one of the instance's "
                 f"languages: {', '.join(languages)}"

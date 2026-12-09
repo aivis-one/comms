@@ -202,7 +202,7 @@ def _page(
     """comms' error page, in the browser's language."""
     language = page_language(
         request.headers.get("accept-language"),
-        settings.languages.split(","), settings.default_language,
+        settings.language_codes, settings.default_language,
     )
     body = draw_page(door, language, error_content(door, language, error, client))
     return HTMLResponse(

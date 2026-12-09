@@ -358,7 +358,6 @@ class TestSnapshotBounds:
         ("field", "at"),
         [
             ("email", "a" * (MAX_EMAIL_LEN - 13) + "@example.test"),
-            ("locale", "x" * MAX_LOCALE_LEN),
             ("timezone", "z" * MAX_TIMEZONE_LEN),
         ],
     )
@@ -368,7 +367,10 @@ class TestSnapshotBounds:
         """The pair to the refusals above.
 
         Without it, a model that rejected EVERYTHING would pass the
-        test above and look correct.
+        test above and look correct. The locale is not here: its value
+        is a language code, three letters at most, and its bound is the
+        form's (tests/test_language_rule.py) -- eight letters of the
+        column are no code and are refused.
         """
         recipient_id = uuid4()
         response = await client.put(
@@ -380,7 +382,6 @@ class TestSnapshotBounds:
         assert getattr(stored, field) == at
         assert len(at) == {
             "email": MAX_EMAIL_LEN,
-            "locale": MAX_LOCALE_LEN,
             "timezone": MAX_TIMEZONE_LEN,
         }[field]
 
@@ -423,8 +424,9 @@ class TestSnapshotBounds:
 
 class TestOneWidthPerField:
     """The places that must not drift: column, route, envelope. The route
-    and the column of email, locale and timezone are held by writing at
-    the bound (TestSnapshotBounds); here the group key's column and the
+    and the column of email and timezone are held by writing at the
+    bound (TestSnapshotBounds) -- the locale's value is bounded by its
+    form, below the column; here the group key's column and the
     envelope.
 
     This is the actual claim of R-2 item 1 -- not "there is a bound"
