@@ -46,6 +46,15 @@
 # are; the letter of a code is a job the worker sends (no key of the mail
 # here).
 #
+# THE CONSENT (O-7, app/oauth/consent.py): GET /consent -- the session
+# alive, its request alive, the person active -- shows the client by its
+# document's name and logo and the rights to grant, in the person's
+# language; none, the brand's word that there is nothing, and Deny. POST
+# /consent, held to the session's form token, decides in one transaction:
+# the request taken once, the session ended, and a code of authorization
+# with the rights granted -- or access_denied -- to the client's
+# redirect_uri. Each step is held to the sign-in's limit.
+#
 # ONE HANDLER OF ITS ERRORS (O-6b): every exception of any address is
 # logged by its class and place and answered by FALLBACK_PAGE, 500 -- a
 # constant, no text of the brand's, nothing that can fail to be drawn.
@@ -82,7 +91,7 @@ import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from typing import Any
-from urllib.parse import parse_qsl
+from urllib.parse import parse_qsl, urlsplit
 
 import structlog
 from fastapi import FastAPI, Request
@@ -119,14 +128,30 @@ from app.oauth.authorize import (
     RequestNotKept,
     authorize,
 )
+from app.oauth.cimd import Client
+from app.oauth.consent import (
+    asked,
+    decide,
+    form_token,
+    holds_form,
+    live_session,
+    person_rights,
+    to_grant,
+)
+from app.oauth.copies import client_of
 from app.oauth.keys import CHECK_INTERVAL_SECONDS, ensure_keys, public_jwks
 from app.oauth.limits import SIGNIN_STEPS, AddressLimit
 from app.oauth.page import (
+    ALLOW,
+    DECISION_FIELD,
+    DENY,
     FORM_FIELD,
     FORM_PAGE_HEADERS,
     PAGE_HEADERS,
+    RIGHT_FIELD,
     choose_content,
     code_content,
+    consent_content,
     draw_page,
     error_content,
     page_language,
@@ -617,6 +642,73 @@ async def signin_code_route(request: Request) -> Response:
     return await _signed_in(request, door, cookie, found, "email")
 
 
+# ---------------------------------------------------------------------------
+# the consent (O-7, the header; app/oauth/consent.py)
+# ---------------------------------------------------------------------------
+
+
+async def consent_route(request: Request) -> Response:
+    """GET /consent: the client and the rights to grant, or a page."""
+    door = _door()
+    held = _held(request, door)
+    if held is not None:
+        return held
+    token = request.cookies.get(SESSION_COOKIE)
+    live = await live_session(token)
+    request_asked = None if live is None else await asked(live.request_key_hash)
+    if live is None or request_asked is None:
+        return _page(request, door, 400, _REFUSED, "")
+    assert token is not None
+    rights = await person_rights(live.recipient_id, door)
+    if rights is None:
+        return _drawn(
+            door, live.language, 403,
+            text_content(door, live.language, "not_in_product"),
+        )
+    client = await client_of(
+        request_asked.client_id, settings.oauth_client_hosts.split(","),
+    )
+    if not isinstance(client, Client):
+        return _drawn(
+            door, live.language, 400,
+            error_content(door, live.language, "invalid_client", ""),
+        )
+    name = client.client_name or urlsplit(client.client_id).hostname or ""
+    granted = to_grant(request_asked.scopes, rights)
+    return _drawn(door, live.language, 200 if granted else 403, consent_content(
+        door, live.language, form_token(token), client=name,
+        logo=client.logo_uri, rights=granted,
+    ), FORM_PAGE_HEADERS)
+
+
+async def consent_decided_route(request: Request) -> Response:
+    """POST /consent: the decision, in one transaction -- the code or
+    access_denied to the client."""
+    door = _door()
+    held = _held(request, door)
+    if held is not None:
+        return held
+    token = request.cookies.get(SESSION_COOKIE)
+    fields = await _form_fields(request)
+    decision = None if fields is None else _single(fields, DECISION_FIELD)
+    live = await live_session(token)
+    if (
+        fields is None or live is None or token is None
+        or not holds_form(token, _single(fields, FORM_FIELD))
+        or decision not in (ALLOW, DENY)
+    ):
+        return _page(request, door, 400, _REFUSED, "")
+    shown = [value for key, value in fields if key == RIGHT_FIELD]
+    decided = await decide(live, allow=decision == ALLOW, shown=shown, door=door)
+    if decided is None:
+        logger.info("oauth_consent_refused", reason="request_taken")
+        return _page(request, door, 400, _REFUSED, "")
+    logger.info("oauth_consent_decided", granted=decided.granted)
+    sent = _redirect(decided.location)
+    _no_cookie(sent, SESSION_COOKIE)
+    return sent
+
+
 # Its addresses exist only with the option on (the header).
 if settings.oauth_enabled == "true":
     app.add_api_route("/.well-known/jwks.json", jwks, methods=["GET"])
@@ -625,6 +717,8 @@ if settings.oauth_enabled == "true":
     )
     app.add_api_route("/authorize", authorize_route, methods=["GET"])
     app.add_api_route("/signin", signin_route, methods=["GET"])
+    app.add_api_route(CONSENT_PATH, consent_route, methods=["GET"])
+    app.add_api_route(CONSENT_PATH, consent_decided_route, methods=["POST"])
     if settings.login_enabled == "true":
         app.add_api_route("/signin/telegram", signin_telegram_route, methods=["POST"])
         app.add_api_route(

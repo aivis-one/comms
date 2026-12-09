@@ -112,7 +112,8 @@ _SHARED_ON = {
 _PATHS = [
     "/", "/health", "/ready", "/api/v1/recipients/r-1/inbox", "/api/v1/threads",
     "/api/v1/login/start",
-    "/.well-known/oauth-authorization-server", "/authorize", "/signin", "/token",
+    "/.well-known/oauth-authorization-server", "/authorize", "/signin", "/consent",
+    "/token",
     "/.well-known/jwks.json",
     "/docs", "/openapi.json", "/no/such/thing",
 ]
@@ -123,23 +124,27 @@ _JWKS = "/.well-known/jwks.json"
 _METADATA = "/.well-known/oauth-authorization-server"
 _AUTHORIZE = "/authorize"
 _SIGNIN = "/signin"
+_CONSENT = "/consent"
 # With the option on, the sign-in by a code on (_OPTIONS): its first page
-# and its two forms (O-6b). Was [["GET", _JWKS]] for "on" until O-6 added
-# its metadata and the start of a request, then without the sign-in until
-# O-6b.
+# and its two forms (O-6b), the consent (O-7). Was [["GET", _JWKS]] for
+# "on" until O-6 added its metadata and the start of a request, then
+# without the sign-in until O-6b, without the consent until O-7.
 _AUTH_ROUTES = {
     "off": [],
     "on": [
         ["GET", _JWKS], ["GET", _METADATA], ["GET", _AUTHORIZE], ["GET", _SIGNIN],
+        ["GET", _CONSENT], ["POST", _CONSENT],
         ["POST", "/signin/email"], ["POST", "/signin/email/code"],
     ],
 }
-# /authorize and /signin with no query: comms' page, 400.
+# /authorize and /signin with no query, /consent with no session: comms'
+# page, 400.
 _ON_ANSWERS = {
     **{f"{method} {path}": 405 for method in ("POST", "HEAD")
        for path in (_JWKS, _METADATA, _AUTHORIZE, _SIGNIN)},
     f"GET {_JWKS}": 200, f"GET {_METADATA}": 200, f"GET {_AUTHORIZE}": 400,
-    f"GET {_SIGNIN}": 400,
+    f"GET {_SIGNIN}": 400, f"GET {_CONSENT}": 400, f"POST {_CONSENT}": 400,
+    f"HEAD {_CONSENT}": 405,
 }
 
 

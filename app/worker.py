@@ -124,6 +124,8 @@ from app.messaging.processor import AutoClosePassError, auto_close_idle_threads
 from app.notifier import consume_close_notifications
 from app.oauth.authorize import PURGE_INTERVAL_SECONDS as REQUEST_PURGE_SECONDS
 from app.oauth.authorize import purge_authorization_requests
+from app.oauth.consent import PURGE_INTERVAL_SECONDS as CODE_PURGE_SECONDS
+from app.oauth.consent import purge_codes
 from app.oauth.copies import PURGE_INTERVAL_SECONDS as DOCUMENT_PURGE_SECONDS
 from app.oauth.copies import purge_client_documents
 from app.oauth.signin import PURGE_INTERVAL_SECONDS as SESSION_PURGE_SECONDS
@@ -150,6 +152,7 @@ _last_login_code_purge_at: float | None = None
 _last_document_purge_at: float | None = None
 _last_request_purge_at: float | None = None
 _last_session_purge_at: float | None = None
+_last_code_purge_at: float | None = None
 
 
 def reset_retention_gate() -> None:
@@ -191,6 +194,13 @@ def reset_request_purge_gate() -> None:
     _last_request_purge_at = None
 
 
+def reset_code_purge_gate() -> None:
+    """Reset the cadence gate of the purge of the codes of authorization
+    (tests)."""
+    global _last_code_purge_at
+    _last_code_purge_at = None
+
+
 def reset_session_purge_gate() -> None:
     """Reset the cadence gate of the purge of the sessions of the door's
     page (tests)."""
@@ -202,7 +212,8 @@ def reset_session_purge_gate() -> None:
 # another, each in one session at a time (the expiry sweep, the purge
 # of answers, the close-notify consumer, retention, auto-close, the purges
 # of the sign-in attempts, of the codes' attempts, of the clients'
-# documents, of the requests of /authorize and of the door's sessions).
+# documents, of the requests of /authorize, of the door's sessions and of
+# its codes).
 # Counted
 # with the lanes' against the pool (app/engine/service.py
 # LANE_CONCURRENCY, LANE_JOBS; tests/test_lanes.py holds the sum).
@@ -228,7 +239,7 @@ async def run_maintenance_pass() -> int:
     """
     global _last_retention_at, _last_auto_close_at, _last_login_purge_at
     global _last_login_code_purge_at, _last_document_purge_at
-    global _last_request_purge_at, _last_session_purge_at
+    global _last_request_purge_at, _last_session_purge_at, _last_code_purge_at
 
     # EACH PASS ON ITS OWN (TX-3): a pass that fails is logged with its
     # class and place and the others still run in this cycle -- before,
@@ -331,6 +342,16 @@ async def run_maintenance_pass() -> int:
     )
     if due and await _isolated("session_purge", purge_sessions) is not None:
         _last_session_purge_at = now
+
+    # The purge of the dead codes of authorization (O-7), alike and on its
+    # own, whatever `oauth`.
+    now = time.monotonic()
+    due = (
+        _last_code_purge_at is None
+        or now - _last_code_purge_at >= CODE_PURGE_SECONDS
+    )
+    if due and await _isolated("code_purge", purge_codes) is not None:
+        _last_code_purge_at = now
 
     return done
 

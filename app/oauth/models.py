@@ -33,6 +33,13 @@
 # sign-in. Its CHECKs are the migration's
 # (migrations/versions/2026_12_09_0054_oauth_sessions.py); its writers are
 # in app/oauth/signin.py.
+#
+# AuthorizationCode -- a code of authorization given on the consent (O-7):
+# by the SHA-256 of the code, never the code; what it was given for -- the
+# client, its redirect_uri, the PKCE challenge, the rights granted, the
+# resource, the person -- for 60 seconds. Its CHECKs are the migration's
+# (migrations/versions/2026_12_09_0055_oauth_codes.py); its writers are in
+# app/oauth/consent.py; it is exchanged once by /token (O-8).
 # =============================================================================
 
 from datetime import datetime
@@ -139,6 +146,32 @@ class OAuthSession(Base):
     request_key_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     # The person's language, for the pages after the sign-in (O-7).
     language: Mapped[str] = mapped_column(String(MAX_LOCALE_LEN), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False,
+    )
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False,
+    )
+
+
+class AuthorizationCode(Base):
+    """A code of authorization (app/oauth/consent.py)."""
+
+    __tablename__ = "oauth_authorization_codes"
+
+    # SHA-256, hex, of the code.
+    key_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    # The address of the client's document (CLIENT_ID_MAX of
+    # app/oauth/cimd.py).
+    client_id: Mapped[str] = mapped_column(String(2048), nullable=False)
+    redirect_uri: Mapped[str] = mapped_column(Text, nullable=False)
+    code_challenge: Mapped[str] = mapped_column(String(43), nullable=False)
+    # The rights granted, each once, sorted.
+    scopes: Mapped[list[str]] = mapped_column(ARRAY(Text), nullable=False)
+    resource: Mapped[str] = mapped_column(Text, nullable=False)
+    recipient_id: Mapped[UUID] = mapped_column(
+        ForeignKey("recipients.id", ondelete="CASCADE"), nullable=False,
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False,
     )

@@ -129,10 +129,16 @@ FORM_FIELD = "form"
 
 
 def _form(action: str, form_token: str, fields: str, button: str) -> str:
+    return _form_of(
+        action, form_token, fields, f'<button type="submit">{button}</button>',
+    )
+
+
+def _form_of(action: str, form_token: str, fields: str, buttons: str) -> str:
     return (
         f'<form method="post" action="{action}">\n'
         f'<input type="hidden" name="{FORM_FIELD}" value="{html.escape(form_token)}">\n'
-        f"{fields}<button type=\"submit\">{button}</button>\n</form>"
+        f"{fields}{buttons}\n</form>"
     )
 
 
@@ -183,3 +189,50 @@ def code_content(
 def text_content(door: OAuthDoor, language: str, key: str) -> str:
     """A page of one text of the brand's (`not_in_product`)."""
     return f"<p>{page_text(door, language, key)}</p>"
+
+
+# The form of the consent (O-7, app/auth.py): where it goes, the button's
+# field and its two values, the field of each right shown.
+CONSENT_ACTION = "/consent"
+DECISION_FIELD = "decision"
+ALLOW = "allow"
+DENY = "deny"
+RIGHT_FIELD = "right"
+
+
+def consent_content(
+    door: OAuthDoor, language: str, form_token: str, *, client: str,
+    logo: str | None, rights: Sequence[str],
+) -> str:
+    """The page of the consent: the client by its name and logo, the rights
+    it would be given with their texts, Allow and Deny -- or, no right to
+    give, the brand's word that there is nothing, and Deny alone."""
+    deny = (
+        f'<button type="submit" name="{DECISION_FIELD}" value="{DENY}">'
+        f"{page_text(door, language, 'consent_deny', client)}</button>"
+    )
+    parts = [f"<h1>{page_text(door, language, 'consent_heading', client)}</h1>"]
+    if logo is not None:
+        parts.append(
+            f'<img src="{html.escape(logo)}" alt="" referrerpolicy="no-referrer">'
+        )
+    if not rights:
+        parts.append(f"<p>{page_text(door, language, 'nothing_to_grant', client)}</p>")
+        parts.append(_form_of(CONSENT_ACTION, form_token, "", deny))
+        return "\n".join(parts)
+    texts = door.texts[language].scopes
+    items = "".join(
+        f"<li>{html.escape(texts[right].format_map({CLIENT: client}))}</li>\n"
+        for right in rights
+    )
+    hidden = "".join(
+        f'<input type="hidden" name="{RIGHT_FIELD}" value="{html.escape(right)}">\n'
+        for right in rights
+    )
+    allow = (
+        f'<button type="submit" name="{DECISION_FIELD}" value="{ALLOW}">'
+        f"{page_text(door, language, 'consent_allow', client)}</button>\n"
+    )
+    parts.append(f"<ul>\n{items}</ul>")
+    parts.append(_form_of(CONSENT_ACTION, form_token, hidden, allow + deny))
+    return "\n".join(parts)

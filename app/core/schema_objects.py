@@ -602,6 +602,11 @@ MIGRATION_OWNED_CHECKS = frozenset({
     "ck_oauth_sessions_key",
     "ck_oauth_sessions_request",
     "ck_oauth_sessions_lifetime",
+    # A code of authorization (O-7, migration 0055): its key, its code
+    # challenge, and its 60 seconds.
+    "ck_oauth_authorization_codes_key",
+    "ck_oauth_authorization_codes_challenge",
+    "ck_oauth_authorization_codes_lifetime",
 })
 
 
