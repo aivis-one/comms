@@ -222,8 +222,8 @@ jobs:
       - name: Schema matches the models (alembic check)
         run: alembic check
 
-      # The tests that take seconds and start no app: the type record of
-      # the contract, the reader of a statement's shape, the fences' own
+      # The tests that take seconds and start no app: the reader of a
+      # statement's shape (tests/helpers.py sql_shape), the fences' own
       # tests.
       # Not here: tests/test_g1_hygiene.py (it calls the API and races
       # real sessions) and tests/test_hygiene_r7.py (it starts the app).

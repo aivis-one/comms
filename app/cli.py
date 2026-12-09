@@ -93,18 +93,14 @@ READS: tuple[str, ...] = (TOKEN_VARIABLE, LINK_HOST_VARIABLE)
 GET_ME_TIMEOUT: float = channel_spec("telegram").client_timeouts["timeout"]
 
 
-class RefusedError(Exception):
-    """The command refuses. `reason` says why, a fixed text of this
+class DeriveRefusedError(Exception):
+    """A value cannot be derived. `reason` says why, a fixed text of this
     module that never carries a secret -- the one thing of the refusal
     that is printed."""
 
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
-
-
-class DeriveRefusedError(RefusedError):
-    """A value cannot be derived."""
 
 
 def _token(environ: Mapping[str, str]) -> str:
@@ -326,7 +322,7 @@ def main(
     label = f"comms derive {args.name}"
     try:
         value = _VALUES[args.name](source)
-    except RefusedError as refused:
+    except DeriveRefusedError as refused:
         print(f"{label}: {refused.reason}", file=sys.stderr)
         return 1
     except Exception as error:

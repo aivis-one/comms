@@ -40,6 +40,7 @@ from app.core.channels import (
     parse_llm_key_sets,
 )
 from app.core.config import Settings, format_startup_error, settings
+from app.core.contract import number, prop
 from app.core.database import get_session_factory
 from app.core.exceptions import ProfileError
 from app.core.lanes import Lane
@@ -657,11 +658,14 @@ class TestIntakeByKind:
     async def test_an_oversize_letter_is_rejected(
         self, provider: _Provider, bare_client: AsyncClient,
     ) -> None:
+        limit = number(
+            prop("notification_request", "llm"), "x-maxCanonicalJsonChars",
+        )
         key = _key()
-        big = {"messages": [{"role": "user", "content": "x" * 200_001}]}
+        big = {"messages": [{"role": "user", "content": "x" * (limit + 1)}]}
         await _send(_request(key, llm=big))
         (item,) = (await _read(bare_client, key))["intake"]
-        assert "the limit is 200000" in item["reason"]
+        assert f"the limit is {limit}" in item["reason"]
 
     async def test_a_replay_asks_once_and_one_letter_has_one_hash(
         self, provider: _Provider,
