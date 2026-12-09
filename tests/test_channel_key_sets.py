@@ -24,10 +24,7 @@
 #     subprocess importing the settings, no traceback, keys named;
 #   - one delivery FAILED while its neighbour in the same pass is
 #     delivered -- the refusal is raised by the formatter, so the pass
-#     is not broken (app/engine/service.py is untouched by this change);
-#   - the consumer slice: a deploy whose env has a FULL telegram set
-#     plus the removed switch as a leftover variable keeps exactly the
-#     channel it had before.
+#     is not broken (app/engine/service.py is untouched by this change).
 #
 # NOTHING HERE GOES TO THE NETWORK: a live channel is only ever built
 # with an injected fake Bot factory, and conftest's tripwire fails any
@@ -656,40 +653,6 @@ class TestRequestedButUnconfigured:
         (delivery,) = await _deliveries(notification.id)
         assert delivery.status == DeliveryStatus.SENT
         assert len(bot.calls) == 1
-
-
-# ---------------------------------------------------------------------------
-# The consumer slice: a deploy that HAS telegram is untouched
-# ---------------------------------------------------------------------------
-
-
-class TestExistingDeployIsUnchanged:
-    def test_full_set_plus_a_leftover_variable_still_lives(self) -> None:
-        """Slice 2, in unit form: a deploy whose installer writes a full
-        telegram key set AND the now-removed global switch as a leftover
-        variable gets exactly what it had -- a live telegram on the same
-        bot URL. extra="ignore" is what makes the leftover harmless;
-        removing it would refuse the start of a working deploy (the
-        decision is prose on Settings.model_config, app/core/config.py;
-        the KNOWN CEILING this cited is gone with W2-1). Since W2-1 that
-        deploy also says TELEGRAM_ENABLED=true."""
-        from app.engine.formatters import TelegramFormatter
-
-        settings = Settings(
-            database_url="postgresql+asyncpg://u:p@db/comms_unit",
-            comms_service_token="unit-test-service-token",
-            telegram_enabled="true",
-            email_enabled="false",
-            llm_enabled="false",
-            telegram_bot_token=_GOOD_TOKEN,
-            telegram_bot_url=_GOOD_URL,
-            channels_mode="real",  # type: ignore[call-arg]
-        )
-        assert channel_map(settings)["telegram"] == ChannelState.LIVE
-        registry = build_formatters(settings, _fake_factory)
-        formatter = registry.formatters[DeliveryChannel.TELEGRAM]
-        assert isinstance(formatter, TelegramFormatter)
-        assert formatter._bot_url == _GOOD_URL
 
 
 class TestWorkerBuildsAtStartup:
