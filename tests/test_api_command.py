@@ -76,13 +76,14 @@ class TestTheCommand:
         assert [part for part in command if "alembic" in part] == []
 
     def test_the_log_config_is_in_the_image(self) -> None:
-        """Relative to WORKDIR /app, where the runtime stage copies app/
-        (COPY app/ ./app/): the path exists in the tree under app/."""
+        """Relative to the image's WORKDIR, where the runtime stage copies
+        app/: the path exists in the tree under app/. The directory is
+        held by tests/test_image_stages.py (the test stage runs as the
+        runtime), the copy by CI's job `image`, which starts the image's
+        command (GET /ready)."""
         path = _option(image_command(), "--log-config")
         assert path.startswith("app/") and path.endswith(".json"), path
         assert (REPO_ROOT / path).is_file()
-        dockerfile = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
-        assert "WORKDIR /app" in dockerfile and "COPY app/ ./app/" in dockerfile
 
     def test_the_reader_of_cmd_sees_every_form(self) -> None:
         """The helper's own twin: continuations joined, the last CMD

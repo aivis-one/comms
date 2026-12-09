@@ -173,7 +173,8 @@ class TestTheProfileIsData:
     def test_every_process_takes_the_profile(self) -> None:
         """W7-1: each process of the image reads the profile at its start
         (install_profile_from_settings) and is named by `services` -- the
-        processes of deploy/docker-compose.yml, four. Without the field the
+        processes of deploy/docker-compose.yml (the four by name:
+        TestTheHandOver). Without the field the
         machine binds it on `app` alone and the others refuse to start. Was
         "every process but those of READS_NO_PROFILE" -- comms-auth, which
         read none -- until O-6 made it draw its pages from the profile's
@@ -181,9 +182,6 @@ class TestTheProfileIsData:
         three". Mutations: the field removed, a process left out
         (comms-auth among them, Mq15), a name compose does not have."""
         readers = sorted(_PROCESSES)
-        assert readers == [
-            "comms-app", "comms-auth", "comms-consumer", "comms-worker",
-        ]
         for kind in ("profile", "texts"):  # D: the set is read where the profile is
             services = _ACCEPTS[kind]["services"]
             assert sorted(services) == readers, kind

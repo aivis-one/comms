@@ -48,7 +48,11 @@ from app.core.channels import parse_llm_key_sets
 from app.core.logging import processors
 from app.core.sanitize import is_secret_name, sanitize_text
 from tests.test_primer_yaml import _ENV, COMPOSED
-from tests.test_settings_secrets import SECRET_OUTSIDE_ENV, SECRET_SOURCES
+from tests.test_settings_secrets import (
+    KNOWN_SECRETS,
+    SECRET_OUTSIDE_ENV,
+    SECRET_SOURCES,
+)
 
 # A value in a secret's place, glued at run time: no literal in the shape
 # of a key (§0 §10), and no shape any pattern of the sanitizer knows.
@@ -201,16 +205,6 @@ class TestTheTwoForms:
 # item 2 -- the guard, from the data SEC-1 reads
 # =============================================================================
 
-# The secrets known at R-4: the rule must find at least these, or it
-# finds nothing and every check below is green for nothing.
-KNOWN_SECRET_NAMES = frozenset({
-    "POSTGRES_PASSWORD", "COMMS_EVENTS_PASSWORD", "COMMS_SERVICE_TOKEN",
-    "TELEGRAM_BOT_TOKEN", "EMAIL_MAILGUN_API_KEY", "LLM_KEY_SETS",
-    "TELEGRAM_LOGIN_CLIENT_SECRET", "DATABASE_URL", "REDIS_URL",
-    "COMMS_SERVICE_TOKEN_NEXT",
-})
-
-
 def secret_names() -> set[str]:
     """Every variable of the instance whose value is a secret or holds
     one: the keys of primer.yaml `env` the operator or the machine gives
@@ -243,7 +237,11 @@ def _value(name: str) -> str:
 
 class TestTheGuard:
     def test_the_rule_finds_the_known_secrets(self) -> None:
-        assert secret_names() >= KNOWN_SECRET_NAMES
+        """The pair of the checks below: the rule finds at least the
+        secrets known, or it finds nothing and every check is green for
+        nothing. The known ones are written once, as the settings that
+        hold them (tests/test_settings_secrets.py KNOWN_SECRETS)."""
+        assert {name.lower() for name in secret_names()} >= KNOWN_SECRETS
 
     @pytest.mark.parametrize("name", sorted(secret_names()))
     def test_every_secret_goes(self, name: str) -> None:

@@ -2,13 +2,13 @@
 # W1-1 -- the image in three stages: builder, test, runtime
 # =============================================================================
 #
-# Read from the Dockerfile, the two locks and CI's workflow, not from a
-# built image: the sandbox that writes this has no docker, and a build
-# proves nothing a parse of these files does not -- what an image carries
-# is decided here. The built images are checked too, by CI itself (job
-# `image`, part 1: the runtime's `pip list` is the runtime lock exactly,
-# the test stage's holds the dev lock, both hand the machine's arguments
-# to the process).
+# Read from the Dockerfile and the two locks, not from a built image: the
+# sandbox that writes this has no docker, and a build proves nothing a
+# parse of these files does not -- what an image carries is decided here.
+# The built images are checked too, by CI itself (job `image`, part 1: the
+# runtime -- the last stage -- has the runtime lock exactly in its `pip
+# list`, the test stage, built by its name, holds the dev lock, both hand
+# the machine's arguments to the process).
 #
 # MUTATIONS these tests were written against (each turns one red):
 #   M1  a dev package's stanza added to requirements.lock  -> no dev in runtime
@@ -17,24 +17,17 @@
 #   M4  the test stage without its dev install              -> dev in test
 #   M8  --require-hashes dropped from one install           -> hash-checked
 #   M10 an ARG without its ENV (either stage)               -> the arguments
-#   M11 a --build-arg dropped from one CI build             -> CI passes them
-#   M12 runtime not the last stage / a stage renamed        -> the stages
 #   M17 an ENV dropped from the test stage                  -> test as runtime
 # =============================================================================
 
 import re
 import tomllib
 from pathlib import Path
-from typing import Any
 
 import pytest
-import yaml
 
 _REPO = Path(__file__).resolve().parents[1]
 _DOCKERFILE = (_REPO / "Dockerfile").read_text(encoding="utf-8")
-_CI = yaml.safe_load(
-    (_REPO / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"),
-)
 _PYPROJECT = tomllib.loads((_REPO / "pyproject.toml").read_text(encoding="utf-8"))
 _RUNTIME_LOCK = "requirements.lock"
 _DEV_LOCK = "requirements-dev.lock"
@@ -132,11 +125,10 @@ _STAGES = stages(_DOCKERFILE)
 
 
 class TestTheStages:
-    """M12. The machine builds `test` by its name and the service by
-    building without --target -- which gives the LAST stage."""
-
-    def test_three_stages_by_name_runtime_last(self) -> None:
-        assert list(_STAGES) == ["builder", "test", "runtime"]
+    """The stages' order and names are CI's: job `image` builds `test` by
+    its name and the service without --target -- the last stage -- and
+    holds the runtime's packages to the runtime lock, the test stage's to
+    the dev lock."""
 
     def test_every_install_is_hash_checked(self) -> None:
         """M8. The flag written out: pip switches into hash-checking mode
@@ -183,7 +175,8 @@ class TestNoDevInTheRuntime:
 
 class TestTheMachinesArguments:
     """done-when 3: PRIMER_RELEASE and PRIMER_COMMIT, ARG and ENV of each
-    stage that runs a process of comms; CI builds with both. M10, M11."""
+    stage that runs a process of comms. M10. That CI builds with both is
+    CI's own step: both stages hand them to the process (job `image`)."""
 
     @pytest.mark.parametrize("stage", ["test", "runtime"])
     def test_the_stage_hands_both_to_the_process(self, stage: str) -> None:
@@ -196,27 +189,6 @@ class TestTheMachinesArguments:
         ]
         assert unpassed(steps) == ["PRIMER_COMMIT"]
         assert unpassed(steps[1:]) == ["PRIMER_RELEASE", "PRIMER_COMMIT"]
-
-    def test_ci_builds_both_stages_with_both(self) -> None:
-        """M11. Every build of the image job passes both arguments, from
-        the job's environment, which takes them from the run."""
-        job: dict[str, Any] = _CI["jobs"]["image"]
-        assert job["env"]["PRIMER_RELEASE"] == "${{ github.ref_name }}"
-        assert job["env"]["PRIMER_COMMIT"] == "${{ github.sha }}"
-        builds = [
-            build
-            for step in job["steps"]
-            for build in re.findall(
-                r"docker build [^\n]*",
-                re.sub(r"\\\n\s*", " ", str(step.get("run", ""))),
-            )
-        ]
-        # The pair: the two builds, by name and by default.
-        assert ["--target test" in build for build in builds] == [True, False]
-        assert not any("--target runtime" in build for build in builds)
-        for build in builds:
-            for name in _ARGUMENTS:
-                assert f'--build-arg {name}="${name}"' in build, build
 
 
 class TestTheTestStageIsTheRuntimesEnvironment:

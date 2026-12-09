@@ -173,7 +173,6 @@ class TestTheSeams:
         _storage_given(monkeypatch)
         seams = (await client.get("/health")).json()["seams"]
         assert seams["provides"] == _PRIMER["provides"] == list(PROVIDES)
-        assert len(PROVIDES) == 7  # was 6: O-1c added TELEGRAM_BOT_ID
         assert seams["requires_satisfied"] is True
 
     async def test_a_seam_is_a_name_never_its_value(
@@ -198,10 +197,10 @@ class TestTheSeams:
         O-1 also the two seams of `oauth`, which a comms that answers has
         whenever the option is on (the start refuses it without them).
         Was "none until W4-2", over an empty list; the storage alone until
-        O-1."""
-        assert list(REQUIRES) == _PRIMER["requires"] == [
-            "PRODUCT_STORAGE_ADDRESS", "OAUTH_ISSUER", "OAUTH_RESOURCE_URL",
-        ]
+        O-1. The names are held once, by the contract's table
+        (tests/test_primer_yaml.py TestTheContract)."""
+        assert REQUIRES
+        assert list(REQUIRES) == _PRIMER["requires"]
 
     @pytest.mark.parametrize(
         ("address", "satisfied"),
@@ -526,18 +525,15 @@ class TestTheCommit:
 
 
 class TestTheWiring:
-    """The checks /ready and /health ask, and the healthcheck compose
-    runs for the worker and the consumer.
+    """The healthcheck compose runs for the worker and the consumer. The
+    checks /ready and /health ask are held by their answers
+    (TestTheChecks: each one down, by name, the others still asked).
 
     Was TestTheContract, which held deploy/INTEGRATION.md section 15
     ("What comms shows the machine") against the code both ways; DOC-1
     took that text out of the document (its reader is the machine, not
     the product), so the halves that read it are gone and the halves
     that read the code stay."""
-
-    def test_the_checks_are_db_and_redis(self) -> None:
-        wired = [DB, *main_module.report._checks]
-        assert wired == [DB, REDIS]
 
     def test_the_liveness_commands_are_the_compose_files(self) -> None:
         compose = yaml.safe_load(

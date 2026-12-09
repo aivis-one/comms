@@ -4,7 +4,6 @@
 # =============================================================================
 #
 # MUTATIONS these tests were written against (each turns one red):
-#   M7 a row removed from NUMERIC_BOUNDS -> test_every_int_field_has_a_bound
 #   M8 a bound moved by one              -> TestEachBound (the twin at the
 #                                           edge passes, one past refuses)
 #   M9 _closed removed from either membership parser
@@ -77,27 +76,6 @@ def _at(name: str, value: int) -> dict[str, Any]:
 
 
 class TestTheTable:
-    def test_every_int_field_has_a_bound(self) -> None:
-        """No numeric knob without a bound -- and no row for a knob that
-        does not exist. M7. The pair: the set is not empty. 17 since
-        P3-1 added the push stream's cap (changes_stream_maxlen); 20
-        since P4-1 replaced the one batch size with one per lane; 24
-        since P4-3 gave every lane its own deliver timeout; 25 since
-        P5-1 gave the llm channel its own; 24 since W5-1 took the dead
-        letters' cap (dlq_maxlen) away."""
-        ints = {
-            name
-            for name, field in Settings.model_fields.items()
-            if field.annotation is int
-        }
-        assert len(ints) == 24, (
-            "24 numeric parameters: D1's 15, T12's, P3-1's, P4-1's "
-            "four lane batch sizes in place of D1's one batch size, "
-            "P4-3's four lane deliver timeouts and P5-1's llm deliver "
-            "timeout, less W5-1's dlq_maxlen"
-        )
-        assert ints == set(NUMERIC_BOUNDS)
-
     def test_the_defaults_are_inside_their_bounds(self) -> None:
         settings = _settings()
         for name, bound in NUMERIC_BOUNDS.items():

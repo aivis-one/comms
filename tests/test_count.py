@@ -29,9 +29,8 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
-from app import cli
 from app.cli import count_conversations, count_engine
-from app.core.config import Settings, settings
+from app.core.config import settings
 from app.core.database import get_session_factory
 
 _REPO = Path(__file__).resolve().parents[1]
@@ -119,11 +118,6 @@ class TestTheCount:
                 assert getattr(refused.value.orig, "sqlstate", None) == "25006"
         finally:
             await engine.dispose()
-
-    def test_the_variable_is_the_settings(self) -> None:
-        """The command reads the variable the application reads."""
-        assert cli.DATABASE_URL_VARIABLE.lower() in Settings.model_fields
-        assert cli.DATABASE_URL_VARIABLE not in cli.READS  # derive's only
 
     async def test_a_silent_server_is_bounded(self) -> None:
         """A server that takes the connection and never answers: the

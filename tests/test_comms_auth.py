@@ -22,9 +22,8 @@ and against the stopped one.
 
 Mutations (one run, each red here): a router of the API in app/auth.py
 (M10), a /health of its own (M11), comms-auth out of `stop_for_migrate`
-(M12), a healthcheck that always exits 0 (M13), the storage's seam in its
-environment (M14), a port published (M15); O-1b: comms-auth back on the
-anchor (Mb1), its role dropped from compose (Mb3), the lifespan's check of
+(M12), a healthcheck that always exits 0 (M13), a port published (M15);
+O-1b: its role dropped from compose (Mb3), the lifespan's check of
 the role removed (Mb3b); O-6: a route of the door with the option off
 (Mq8), comms-auth out of `accepts` (Mq15), LANGUAGES out of its keys
 (Mq16), the client's address of the proxy's header not taken (Mq21:
@@ -55,7 +54,7 @@ import pytest
 import yaml
 from sqlalchemy import text
 
-from app.core.config import AUTH_PROCESS, PROCESS_KEYS
+from app.core.config import AUTH_PROCESS
 from app.core.database import get_session_factory
 from app.core.logging import LOG_CTX, LOG_FIELDS, RELEASE_VARIABLE
 from app.oauth.limits import REQUESTS
@@ -70,7 +69,6 @@ _AUTH: dict[str, Any] = _SERVICES["comms-auth"]
 _PRIMER: dict[str, Any] = yaml.safe_load(
     (REPO_ROOT / "primer.yaml").read_text(encoding="utf-8"),
 )
-_STORAGE = "PRODUCT_STORAGE_ADDRESS"
 _PORT = "8001"
 _RELEASE = "o-1-probe"
 
@@ -153,39 +151,15 @@ class TestTheService:
     def test_nothing_is_published_and_the_database_awaited(self) -> None:
         """M15. The machine's route leads to it (DM-264); it waits for the
         database its keys live in (O-4), as the shared processes do -- was
-        "it waits for no database it does not open" until O-4."""
+        "it waits for no database it does not open" until O-4. Its
+        networks, and its environment, are held once for every process of
+        the image: tests/test_deploy_hardening.py TestCompose and
+        tests/test_primer_yaml.py TestTheHandOver."""
         assert "ports" not in _AUTH
         assert _AUTH["depends_on"] == {
             "comms-postgres": {"condition": "service_healthy"},
         }
-        assert _AUTH["networks"] == ["default", "comms-internal"]
         assert _AUTH["restart"] == "unless-stopped"
-
-    def test_its_environment_is_its_own(self) -> None:
-        """M14, Mb1. Its role and the keys of its role, each from the key of
-        `env` of its name -- not the anchor (was "the anchor without the
-        storage's seam", O-1, until O-1b gave it its own keys) -- but the
-        variables of the kinds of data, which the machine gives it itself
-        (O-6, `accepts`; set here for no process). The pair: the three
-        shared processes name the storage's seam, and the anchor's service
-        token, which comms-auth does not."""
-        built = _SERVICES["comms-app"]["environment"]["DATABASE_URL"]
-        accepted = {kind["env"] for kind in _PRIMER["accepts"].values()}
-        assert accepted == {"TEMPLATES_DIR", "TEMPLATES_TEXTS_DIR"}
-        assert accepted < set(PROCESS_KEYS[AUTH_PROCESS])
-        assert _AUTH["environment"] == {
-            "COMMS_PROCESS": AUTH_PROCESS,
-            **{
-                key: f"${{{key}:?}}" for key in PROCESS_KEYS[AUTH_PROCESS]
-                if key not in accepted
-            },
-            # O-4: the database, built as the anchor builds it.
-            "DATABASE_URL": built,
-        }
-        for name in ("comms-app", "comms-worker", "comms-consumer"):
-            environment = _SERVICES[name]["environment"]
-            assert environment[_STORAGE] == f"${{{_STORAGE}:?}}"
-            assert "COMMS_SERVICE_TOKEN" in environment
 
     def test_it_is_stopped_for_a_migration(self) -> None:
         """M12. And it reads the profile and its texts (O-6, Mq15): both

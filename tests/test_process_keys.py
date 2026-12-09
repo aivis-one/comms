@@ -153,7 +153,8 @@ class TestTheTable:
         services). Was "and the database, each a key of `env`" until O-6;
         before it "what module_problems_of reads, each a key of `env`"
         until O-4 gave it the database. The pair: the two kinds are given
-        to it, and they are no key of `env`."""
+        to it (their variables, and that neither is a key of `env`, are
+        held once, in tests/test_primer_yaml.py TestTheProfileIsData)."""
         oauth = module_spec("oauth")
         needed = [module_spec(name).flag for name in oauth.modules_any]
         assert sorted(_OWN) == sorted([
@@ -161,8 +162,6 @@ class TestTheTable:
             *_OWN_LANGUAGES,
         ])
         assert len(_OWN) == len(set(_OWN))
-        assert {"TEMPLATES_DIR", "TEMPLATES_TEXTS_DIR"} == _OWN_ACCEPTED
-        assert _OWN_ACCEPTED.isdisjoint(_PRIMER["env"])
         for key in _OWN:
             assert (
                 key in _OWN_ACCEPTED or _OWN_COMPOSED.get(key, key) in _PRIMER["env"]
