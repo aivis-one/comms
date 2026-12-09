@@ -136,7 +136,7 @@ def _run_the_image_command(tmp_path: Path) -> str:
     assert command[0] == "uvicorn"
     env = {
         **os.environ, RELEASE_VARIABLE: _RELEASE,
-        "TEMPLATES_DIR": str(FIXTURE_PROFILE_DIR), "TEMPLATES_OVERLAY_DIR": "",
+        "TEMPLATES_DIR": str(FIXTURE_PROFILE_DIR),
     }
     out = tmp_path / "out"
     with out.open("w") as sink:

@@ -53,10 +53,6 @@ from app.core.constants import DOMAIN_LITERAL_PATTERNS  # noqa: E402
 # and their documentation.
 DEFAULT_WHITELIST = frozenset({"core/config.py"})
 
-# Local alias -- scan_source below and the unit test address the
-# patterns through this historical name.
-_PATTERNS = DOMAIN_LITERAL_PATTERNS
-
 
 def _docstring_ids(tree: ast.AST) -> set[int]:
     """id()s of Constant nodes that are docstrings (whitelisted)."""
@@ -93,7 +89,7 @@ def scan_source(source: str, filename: str = "<string>") -> list[tuple[int, str]
             continue
         if id(node) in doc_ids:
             continue
-        if any(pattern.search(node.value) for pattern in _PATTERNS):
+        if any(pattern.search(node.value) for pattern in DOMAIN_LITERAL_PATTERNS):
             violations.append((node.lineno, node.value[:80]))
     return violations
 

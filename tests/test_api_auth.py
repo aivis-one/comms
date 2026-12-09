@@ -14,7 +14,9 @@
 #     healthchecks carry no secret);
 #   - the scheme name in any case (API-1, RFC 9110 §11.1), one space;
 #   - every refusal is a NEW exception object, so no traceback grows
-#     across refusals (API-1).
+#     across refusals (API-1);
+#   - no token in a log line -- not the refusal's, not startup's, not
+#     the settings' repr.
 #
 # MUTATIONS (API-1, each turns one red):
 #   M8 one module-level 401 instance raised again and again ->
@@ -23,20 +25,28 @@
 #      TestTheSchemeInAnyCase test_the_right_token_passes[bearer|BEARER]
 #   (LEG-1) an empty token passing again, the suite's token blanked ->
 #      TestNoModeOpensIt test_without_a_token_the_suite_is_refused
+#   M10 a token in the refusal's log line -> TestNoTokenInTheLog
+#   M11 repr=True on the token -> test_the_repr_carries_no_token
 # =============================================================================
 
 from types import TracebackType
+from typing import Any
 from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
 from httpx import AsyncClient
+from structlog.testing import capture_logs
 
+from app import main
 from app.api.deps import require_service_auth
-from app.core.config import settings
+from app.core.config import Settings, settings
+from tests.conftest import FIXTURE_PROFILE_DIR
 from tests.helpers import redis_answering
 
 _TOKEN = "phase3b-unit-test-token"
+# Assembled at run time, fresh per run: no literal of a token's shape.
+_FOREIGN = "-".join(("unit", "foreign", uuid4().hex))
 
 
 @pytest.fixture
@@ -214,3 +224,80 @@ class TestTheSchemeInAnyCase:
             _inbox_url(), headers={"Authorization": header},
         )
         assert response.status_code == 401
+
+
+# -----------------------------------------------------------------------------
+# no token in a log line
+# -----------------------------------------------------------------------------
+
+
+@pytest.fixture
+def startup_spies(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Every call of the lifespan with a global effect, recorded instead
+    of run: logging setup, the process role, the shutdown."""
+    called: list[str] = []
+
+    def setup_logging() -> None:
+        called.append("setup_logging")
+
+    def set_process_role(role: Any) -> None:
+        called.append("set_process_role")
+
+    async def close_formatters() -> None:
+        called.append("close_formatters")
+
+    async def dispose_engine() -> None:
+        called.append("dispose_engine")
+
+    monkeypatch.setattr(main, "setup_logging", setup_logging)
+    monkeypatch.setattr(main, "set_process_role", set_process_role)
+    monkeypatch.setattr(main, "close_formatters", close_formatters)
+    monkeypatch.setattr(main, "dispose_engine", dispose_engine)
+    return called
+
+
+def _carries_a_token(text: str) -> list[str]:
+    return [t for t in (_TOKEN, _FOREIGN) if t in text]
+
+
+class TestNoTokenInTheLog:
+    @pytest.mark.parametrize(
+        "header",
+        [None, f"Basic {_TOKEN}", f"Bearer {_FOREIGN}", f"Bearer {_TOKEN}x"],
+        ids=["no-header", "basic-token", "bearer-foreign", "bearer-longer"],
+    )
+    async def test_a_refusal_names_no_token(
+        self, bare_client: AsyncClient, auth_enabled: None, header: str | None,
+    ) -> None:
+        """M10. The pair: the refusal is in the log."""
+        headers = {} if header is None else {"Authorization": header}
+        with capture_logs() as logs:
+            response = await bare_client.get(_inbox_url(), headers=headers)
+        assert response.status_code == 401
+        assert [e for e in logs if e["event"] == "service_auth_failed"]
+        assert _carries_a_token(repr(logs)) == []
+        assert _carries_a_token(response.text) == []
+
+    async def test_startup_names_no_token(
+        self, auth_enabled: None, startup_spies: list[str],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The pair: comms_started is in the log."""
+        monkeypatch.setattr(settings, "templates_dir", str(FIXTURE_PROFILE_DIR))
+        with capture_logs() as logs:
+            async with main.lifespan(main.app):
+                pass
+        assert [e for e in logs if e["event"] == "comms_started"]
+        assert _carries_a_token(repr(logs)) == []
+        assert startup_spies[:2] == ["setup_logging", "set_process_role"]
+
+    def test_the_repr_carries_no_token(self) -> None:
+        """M11. The pair: the repr is the settings' own, other fields in
+        it -- log_level with its value, read off the object."""
+        source = Settings(
+            database_url="postgresql+asyncpg://u:p@db/comms_unit",
+            comms_service_token=_FOREIGN,
+        )
+        text = repr(source)
+        assert f"log_level={source.log_level!r}" in text
+        assert _FOREIGN not in text

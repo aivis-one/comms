@@ -43,6 +43,7 @@ from httpx import AsyncClient
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.constants import MSG_TYPE_THREAD_CLOSED
 from app.core.database import get_session_factory
 from app.core.exceptions import ClaimTakenError, ValidationError
 from app.engine.models import Notification
@@ -54,8 +55,8 @@ from app.messaging.status import (
     auto_close_idle_threads_batch,
     set_status,
 )
-from app.messaging.threads import create_or_get_thread
-from app.notifier import TYPE_THREAD_CLOSED, consume_close_notifications
+from app.messaging.threads import create_or_get_thread_detailed
+from app.notifier import consume_close_notifications
 from tests.helpers import (
     create_recipient,
     create_section,
@@ -97,7 +98,7 @@ async def _ticket(section: UUID, *, holder: UUID | None = None) -> UUID:
     """A section thread of a fresh client; claimed by `holder` if given."""
     customer = await _recipient()
     async with get_session_factory()() as s:
-        thread = await create_or_get_thread(
+        thread, _ = await create_or_get_thread_detailed(
             s, **intake_fields(), client=customer,
             operator_kind=OperatorKind.SECTION, operator_value=section,
             kind=ThreadKind.TICKET, subject_type="practice",
@@ -113,7 +114,7 @@ async def _dm() -> tuple[UUID, UUID]:
     """A DM of a fresh client with a fresh master: (thread, master)."""
     customer, master = await _recipient(), await _recipient()
     async with get_session_factory()() as s:
-        thread = await create_or_get_thread(
+        thread, _ = await create_or_get_thread_detailed(
             s, **intake_fields(), client=customer,
             operator_kind=OperatorKind.USER, operator_value=master,
             kind=ThreadKind.DM,
@@ -134,7 +135,7 @@ async def _close_notices(tid: UUID) -> list[str]:
     async with get_session_factory()() as s:
         keys = await s.scalars(
             select(Notification.idempotency_key).where(
-                Notification.type == TYPE_THREAD_CLOSED,
+                Notification.type == MSG_TYPE_THREAD_CLOSED,
                 Notification.idempotency_key.like(f"close:{tid}:%"),
             )
         )

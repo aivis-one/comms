@@ -159,7 +159,6 @@ jobs:
         env:
           PART_1: >-
             tests/test_waiting_probe.py
-            tests/test_count.py
             tests/test_lane_jobs.py
             tests/test_log_line.py
             tests/test_derive.py

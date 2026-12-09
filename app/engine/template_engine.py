@@ -45,12 +45,6 @@
 # that the letter does not carry -- or carries as "" -- drops the whole
 # string to "". That is the string's design, not a hole: nothing is
 # noted as unresolved and nothing is logged.
-#
-# TEXT OVERLAY (PO-1): the registry may hold texts of the base profile
-# and texts of the overlay that replaced single leaves of it. render()
-# does not tell them apart -- the overlay is merged leaf by leaf at
-# startup (app/profile/loader.py install_overlay); explain_texts() is
-# where the difference is visible, walking the SAME chain as render().
 # =============================================================================
 
 from collections.abc import Callable, Mapping, Sequence
@@ -62,7 +56,7 @@ import structlog
 
 from app.core.config import settings
 from app.core.languages import chain, is_instance_language
-from app.profile.registry import TextDecided, registry
+from app.profile.registry import registry
 from app.profile.template_fields import (
     MASK_EMAIL_SPEC,
     mask_email,
@@ -157,8 +151,7 @@ def _locale_chain(locale: str | None) -> tuple[str, ...]:
     when it is one of the instance's LANGUAGES, exactly as written, then
     the instance's default language (app/core/languages.py chain) -- a
     language not of the instance (`uk` of `en,ru`, `ru-RU`, `RU`) is the
-    default's. One copy for render, resolve_flag and explain_texts, so
-    the explanation cannot walk another chain than the delivery does."""
+    default's. One copy for every lookup of this module."""
     asked = (
         locale if is_instance_language(locale, settings.language_codes) else None
     )
@@ -380,40 +373,3 @@ def resolve_flag(
         if value is not None:
             return value
     return None
-
-
-def explain_texts(
-    notification_type: str,
-    channel: str,
-    locale: str | None = None,
-) -> dict[str, TextDecided]:
-    """Where every text a channel would read for a type comes from.
-
-    One entry per text field the locale chain resolves -- the same
-    chain render() walks, field by field: the text, its layer (base
-    profile or text overlay, PO-1), its file and the locale it was
-    found in. A field absent from the result has no template anywhere
-    in the chain, so the channel falls back to the stored title/body.
-
-    Raises LookupError for a type the installed profile does not
-    declare -- an unknown type must never read as "no templates".
-    """
-    if not registry.is_registered(notification_type):
-        raise LookupError(
-            f"type {notification_type!r} is not declared in the installed "
-            f"profile"
-        )
-    chain = _locale_chain(locale)
-    names: set[str] = set()
-    for step in chain:
-        names |= registry.text_fields(step, notification_type, channel)
-    result: dict[str, TextDecided] = {}
-    for name in sorted(names):
-        for step in chain:
-            decided = registry.text_origin(
-                step, notification_type, channel, name,
-            )
-            if decided is not None:
-                result[name] = decided
-                break
-    return result

@@ -51,7 +51,6 @@
 
 import math
 from collections.abc import Iterable, Mapping
-from typing import Any
 from zoneinfo import ZoneInfo
 
 from pydantic import Field, ValidationError, model_validator
@@ -324,20 +323,9 @@ class Settings(BaseSettings):
     # Empty token: startup ERROR (an unauthenticated "internal" API is
     # effectively open) -- the same axis as DATABASE_URL.
     #
-    # TWO TOKENS, for a change of key without downtime (Primer protocol
-    # 5.4, owner's decision 01.11): the current one and the next one. A
-    # request passes with either; the next one is optional ("" or unset:
-    # only the current one passes) and never stands alone -- set without
-    # the current one, startup is refused: an integrator who set a
-    # token must not get an open API.
-    # The next one may equal the current one (a repeated step of the
-    # machine): one key, compared twice. Which tokens are in force is
-    # said in ONE place, service_tokens below.
-    #
-    # repr=False on both: the settings object's repr never carries a
-    # token (pydantic prints every field by default).
+    # repr=False: the settings object's repr never carries the token
+    # (pydantic prints every field by default).
     comms_service_token: str = Field(default="", repr=False)
-    comms_service_token_next: str = Field(default="", repr=False)
 
     # -- Channel flags (app/core/channels.py) --
     # Exactly "true" or "false", no default: an absent flag, or any
@@ -519,15 +507,6 @@ class Settings(BaseSettings):
     # language of LANGUAGES must have every type and channel the set has
     # templates of. See app/profile/loader.py, THE SET OF TEXTS.
     templates_texts_dir: str = ""
-    # Directory with the TEXT OVERLAY (PO-1): {locale}.yaml files of the
-    # shape of templates/{locale}.yaml, each text replacing the base text
-    # at the same locale, type, channel and field. On a box it has no
-    # mount -- the machine has no kind of data for it -- and stays empty
-    # (deploy/INTEGRATION.md section 3). Empty = no overlay, the base
-    # texts as they are; set to a directory that does not exist = the
-    # service does not start. See
-    # app/profile/loader.py, THE TEXT OVERLAY.
-    templates_overlay_dir: str = ""
 
     # -- Notification engine --
     notification_poll_interval_seconds: int = 5
@@ -666,19 +645,6 @@ class Settings(BaseSettings):
     # -- Computed properties --
 
     @property
-    def service_tokens(self) -> tuple[str, ...]:
-        """The service tokens a request may present: the current one,
-        then the next one when set. An empty value is not a token and
-        is never in the list -- so an empty presented token matches
-        nothing. Read by app/api/deps.py require_service_auth, which
-        compares the presented token with every one of them."""
-        return tuple(
-            token
-            for token in (self.comms_service_token, self.comms_service_token_next)
-            if token
-        )
-
-    @property
     def worker_lanes(self) -> tuple[Lane, ...]:
         """The lanes this worker process takes, in Lane order.
 
@@ -705,50 +671,6 @@ class Settings(BaseSettings):
         return batch_size
 
     # -- Validation --
-
-    @model_validator(mode="before")
-    @classmethod
-    def _empty_defaulted_key_means_unwritten(cls, values: Any) -> Any:
-        """An empty DEFAULTED channel key reads as a key nobody wrote.
-
-        THE RULE, stated once for every defaulted key there will ever
-        be: such a key has no empty state. "Unset" and "set to the
-        default" are indistinguishable by construction -- which is
-        exactly why these keys are kept out of the set that decides a
-        channel (app/core/channels.py) -- so an empty value cannot mean
-        anything other than "not written". The keys come from that same
-        registry, so a defaulted key added later obeys the rule without
-        anyone remembering to; each is a field of this class under its
-        lower-case name (pinned by a test).
-
-        WHY HERE AND NOT IN evaluate_channels: that function already
-        treats an empty defaulted value as absent and passes it without
-        a complaint. Its verdict was never the problem -- the VALUE
-        was. `EMAIL_MAILGUN_REGION=` in a deploy's env makes
-        pydantic-settings store "" (the key even lands in
-        model_fields_set), startup is allowed, and the empty string
-        then reaches the region -> base-address lookup below as a bare
-        KeyError inside the WORKER, while the API -- which never reads
-        the region -- keeps reporting the channel live. Dropping the
-        key here instead lets pydantic apply the declared default
-        through its own machinery, so model_fields_set stays truthful
-        for whoever later builds logic on "was this spelled out".
-
-        WHITESPACE IS NOT EMPTY: "   " was written, and it still
-        refuses startup naming the key (app/core/channels.py). And only
-        the keys of channel_optional_keys() are normalized: other
-        defaulted fields of this class mean something else when emptied
-        (an empty LOG_LEVEL is a refusal today), and turning an
-        existing refusal into an acceptance is a different question
-        from this one.
-        """
-        if not isinstance(values, dict):
-            return values
-        normalized = dict(values)
-        for key in channel_optional_keys():
-            if normalized.get(key.lower()) == "":
-                del normalized[key.lower()]
-        return normalized
 
     @model_validator(mode="after")
     def _validate(self) -> "Settings":
@@ -826,14 +748,6 @@ class Settings(BaseSettings):
             storage_problem = storage_address_problem(self.product_storage_address)
             if storage_problem is not None:
                 problems.append(storage_problem)
-        # W2-1b: the next token rides beside a current one, never alone
-        # -- named on its own line, beside the missing current one.
-        if self.comms_service_token_next and not self.comms_service_token:
-            problems.append(
-                "COMMS_SERVICE_TOKEN_NEXT is set without COMMS_SERVICE_TOKEN: "
-                "the next token is accepted beside a current one, never "
-                "alone."
-            )
 
         if problems:
             raise ValueError("\n".join(problems))
@@ -937,16 +851,11 @@ class Settings(BaseSettings):
             if key_set.model.endswith(":free")
         ]
 
-    # extra="ignore" is a DECISION, not an oversight: a deploy's env is
-    # shared with installers that write keys this service does not read
-    # (including keys it used to read), and an unknown key must not
-    # refuse startup. A misspelt channel variable is still caught: a
-    # misspelt flag is an absent flag, and a misspelt key of a
-    # switched-on channel is a missing key -- both refuse startup.
     # No env_file (LEG-1): the environment is the one source -- on a box
     # the machine's, in CI the job's; a file of settings beside it would
-    # be a second, read only where one happens to lie.
-    model_config = SettingsConfigDict(extra="ignore")
+    # be a second, read only where one happens to lie. A variable of the
+    # environment that names no field is not read.
+    model_config = SettingsConfigDict()
 
 
 def channel_values(source: Settings) -> dict[str, str | None]:

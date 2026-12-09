@@ -338,8 +338,7 @@ _UNITS: dict[str, list[str]] = {
     "_KEYVAL_RE": [
         "a-", "token-", "token=", "token: ", 'password="', "a_b-",
         # R-4: the names, a value opening with a bracket, the names' runs.
-        "llm_key_sets=", "token={", "token=[", "comms_service_token_next-",
-        "llm-key-", "comms_service_",
+        "llm_key_sets=", "token={", "token=[", "llm-key-", "comms_service_",
     ],
     "_JSON_KEY_RE": ['"key": "', "'key':'", '"key"', '"key" :', '"key":"\\', "'key'"],
     "_LLM_KEY_RE": ["sk-", "sk-a!"],
@@ -347,7 +346,7 @@ _UNITS: dict[str, list[str]] = {
     "_MAILGUN_KEY_RE": ["key-", "a" * 32 + "-"],
     "_QUERY_KEYVAL_RE": ["?token=", "&a=", "?a-", "?llm_key_sets="],
     "_SECRET_NAME_RE": [
-        "a-", "token-", "a_b-", "comms-service-", "llm_key_", "token_next_",
+        "a-", "token-", "a_b-", "comms-service-", "llm_key_",
     ],
     "_TELEGRAM_TOKEN_RE": ["bot1234567:", "1234567:"],
     "_URL_USERINFO_RE": [

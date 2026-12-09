@@ -594,11 +594,10 @@ def fresh_formatters() -> Generator[None, None, None]:
 
 @pytest.fixture(autouse=True)
 def suite_token(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The suite's token is the one in force, and no next one (W2-1b),
-    so that no environment the suite runs in hands a test a token it
-    did not set. Tests that exercise auth set their own token."""
+    """The suite's token is the one in force, so that no environment the
+    suite runs in hands a test a token it did not set. Tests that
+    exercise auth set their own token."""
     monkeypatch.setattr(settings, "comms_service_token", SUITE_SERVICE_TOKEN)
-    monkeypatch.setattr(settings, "comms_service_token_next", "")
 
 
 # The header `client` and `bare_client` send by default; a header the

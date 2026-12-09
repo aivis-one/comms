@@ -3,8 +3,8 @@
 
 THE BOMB of the review (ten anchors, each ten aliases of the one before:
 a few hundred bytes, 10**10 nodes unfolded) is refused naming its file,
-at once -- in types.yaml, a sheet of templates/, a set of texts, an
-overlay, and by `comms validate` alike. An alias inside the node it
+at once -- in types.yaml, a sheet of templates/, a set of texts, and
+by `comms validate` alike. An alias inside the node it
 names is refused too. THE EDGE: the bound itself taken, one more
 refused. THE LAWFUL ANCHOR: the fixture shares a sheet between types --
 it loads, both types read the one sheet. Each test of a bomb runs in a
@@ -68,16 +68,12 @@ def _in_a_process(code: str) -> subprocess.CompletedProcess[str]:
 _LOAD = """
 from pathlib import Path
 from app.core.exceptions import ProfileError
-from app.profile.loader import FileProfileSource, load_profile, load_overlay
-from app.profile.loader import FileOverlaySource
+from app.profile.loader import FileProfileSource, load_profile
 texts = {texts!r}
-overlay = {overlay!r}
 try:
-    profile = load_profile(FileProfileSource(
+    load_profile(FileProfileSource(
         Path({root!r}), Path(texts) if texts else None,
     ))
-    if overlay:
-        load_overlay(FileOverlaySource(Path(overlay)), profile)
 except ProfileError as refused:
     print("REFUSED", refused)
 else:
@@ -85,10 +81,9 @@ else:
 """
 
 
-def _load(root: Path, texts: Path | None = None, overlay: Path | None = None) -> str:
+def _load(root: Path, texts: Path | None = None) -> str:
     done = _in_a_process(_LOAD.format(
         root=str(root), texts=str(texts) if texts else "",
-        overlay=str(overlay) if overlay else "",
     ))
     assert done.returncode == 0, done.stderr
     return done.stdout
@@ -119,15 +114,6 @@ class TestTheBomb:
         sheet = texts / "en.yaml"
         sheet.write_text(sheet.read_text(encoding="utf-8") + _bomb(), encoding="utf-8")
         out = _load(root, texts=texts)
-        assert out.startswith("REFUSED") and "en.yaml" in out, out
-        assert f"more than {MAX_EXPANDED_NODES} nodes" in out
-
-    def test_in_an_overlay(self, tmp_path: Path) -> None:
-        root = _profile(tmp_path)
-        overlay = tmp_path / "overlay"
-        overlay.mkdir()
-        (overlay / "en.yaml").write_text(_bomb(), encoding="utf-8")
-        out = _load(root, overlay=overlay)
         assert out.startswith("REFUSED") and "en.yaml" in out, out
         assert f"more than {MAX_EXPANDED_NODES} nodes" in out
 

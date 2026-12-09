@@ -30,7 +30,7 @@ from app.messaging.constants import (
     ThreadStatus,
 )
 from app.messaging.models import Message, Section, Thread, ThreadReadState
-from app.messaging.threads import create_or_get_thread, post_message
+from app.messaging.threads import create_or_get_thread_detailed, post_message
 from tests.helpers import create_recipient, intake_fields, next_phase4a_telegram_id
 
 
@@ -49,7 +49,7 @@ class TestStatusDefault:
         self, db_session: AsyncSession
     ) -> None:
         client_id, op_id = await _two_recipients(db_session)
-        thread = await create_or_get_thread(
+        thread, _ = await create_or_get_thread_detailed(
             db_session, **intake_fields(),
             client=client_id,
             operator_kind=OperatorKind.USER,
@@ -88,7 +88,7 @@ class TestRestrictOnRecipients:
         """Deleting a recipient a thread references is refused at the
         DB level (ondelete=RESTRICT, edit 3)."""
         client_id, op_id = await _two_recipients(db_session)
-        await create_or_get_thread(
+        await create_or_get_thread_detailed(
             db_session, **intake_fields(),
             client=client_id,
             operator_kind=OperatorKind.USER,
@@ -105,7 +105,7 @@ class TestRestrictOnRecipients:
         self, db_session: AsyncSession
     ) -> None:
         client_id, op_id = await _two_recipients(db_session)
-        thread = await create_or_get_thread(
+        thread, _ = await create_or_get_thread_detailed(
             db_session, **intake_fields(),
             client=client_id,
             operator_kind=OperatorKind.USER,

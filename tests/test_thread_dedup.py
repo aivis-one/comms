@@ -21,7 +21,7 @@ from app.core.database import get_session_factory
 from app.core.exceptions import NotFoundError, ValidationError
 from app.messaging.constants import OperatorKind, ThreadKind
 from app.messaging.models import Thread
-from app.messaging.threads import create_or_get_thread
+from app.messaging.threads import create_or_get_thread_detailed
 from tests.helpers import (
     create_recipient,
     create_section,
@@ -49,14 +49,14 @@ class TestSubjectlessDedup:
         self, db_session: AsyncSession
     ) -> None:
         client_id, op_id = await _client_and_operator(db_session)
-        first = await create_or_get_thread(
+        first, _ = await create_or_get_thread_detailed(
             db_session, **intake_fields(),
             client=client_id,
             operator_kind=OperatorKind.USER,
             operator_value=op_id,
             kind=ThreadKind.DM,
         )
-        second = await create_or_get_thread(
+        second, _ = await create_or_get_thread_detailed(
             db_session, **intake_fields(),
             client=client_id,
             operator_kind=OperatorKind.USER,
@@ -70,14 +70,14 @@ class TestSubjectlessDedup:
         self, db_session: AsyncSession
     ) -> None:
         client_id, op_id = await _client_and_operator(db_session)
-        first = await create_or_get_thread(
+        first, _ = await create_or_get_thread_detailed(
             db_session, **intake_fields(),
             client=client_id,
             operator_kind=OperatorKind.USER,
             operator_value=op_id,
             kind=ThreadKind.TICKET,
         )
-        second = await create_or_get_thread(
+        second, _ = await create_or_get_thread_detailed(
             db_session, **intake_fields(),
             client=client_id,
             operator_kind=OperatorKind.USER,
@@ -95,7 +95,7 @@ class TestSubjectDedup:
         """Same subject -> same thread even if kind differs (the subject
         key excludes kind)."""
         client_id, op_id = await _client_and_operator(db_session)
-        as_ticket = await create_or_get_thread(
+        as_ticket, _ = await create_or_get_thread_detailed(
             db_session, **intake_fields(),
             client=client_id,
             operator_kind=OperatorKind.USER,
@@ -104,7 +104,7 @@ class TestSubjectDedup:
             subject_type="practice",
             subject_id="42",
         )
-        as_dm = await create_or_get_thread(
+        as_dm, _ = await create_or_get_thread_detailed(
             db_session, **intake_fields(),
             client=client_id,
             operator_kind=OperatorKind.USER,
@@ -120,7 +120,7 @@ class TestSubjectDedup:
         self, db_session: AsyncSession
     ) -> None:
         client_id, op_id = await _client_and_operator(db_session)
-        a = await create_or_get_thread(
+        a, _ = await create_or_get_thread_detailed(
             db_session, **intake_fields(),
             client=client_id,
             operator_kind=OperatorKind.USER,
@@ -129,7 +129,7 @@ class TestSubjectDedup:
             subject_type="practice",
             subject_id="1",
         )
-        b = await create_or_get_thread(
+        b, _ = await create_or_get_thread_detailed(
             db_session, **intake_fields(),
             client=client_id,
             operator_kind=OperatorKind.USER,
@@ -153,7 +153,7 @@ class TestOperatorReferentValidation:
             db_session, telegram_id=next_phase4a_telegram_id()
         )
         with pytest.raises(NotFoundError):
-            await create_or_get_thread(
+            await create_or_get_thread_detailed(
                 db_session, **intake_fields(),
                 client=client.id,
                 operator_kind=OperatorKind.USER,
@@ -169,7 +169,7 @@ class TestOperatorReferentValidation:
             db_session, telegram_id=next_phase4a_telegram_id()
         )
         with pytest.raises(NotFoundError):
-            await create_or_get_thread(
+            await create_or_get_thread_detailed(
                 db_session, **intake_fields(),
                 client=client.id,
                 operator_kind=OperatorKind.SECTION,
@@ -182,7 +182,7 @@ class TestOperatorReferentValidation:
         self, db_session: AsyncSession
     ) -> None:
         client_id, op_id = await _client_and_operator(db_session)
-        thread = await create_or_get_thread(
+        thread, _ = await create_or_get_thread_detailed(
             db_session, **intake_fields(),
             client=client_id,
             operator_kind=OperatorKind.USER,
@@ -198,7 +198,7 @@ class TestOperatorReferentValidation:
             db_session, telegram_id=next_phase4a_telegram_id()
         )
         section = await create_section(db_session, key="support")
-        thread = await create_or_get_thread(
+        thread, _ = await create_or_get_thread_detailed(
             db_session, **intake_fields(),
             client=client.id,
             operator_kind=OperatorKind.SECTION,
@@ -215,7 +215,7 @@ class TestSubjectRefValidation:
     ) -> None:
         client_id, op_id = await _client_and_operator(db_session)
         with pytest.raises(ValidationError):
-            await create_or_get_thread(
+            await create_or_get_thread_detailed(
                 db_session, **intake_fields(),
                 client=client_id,
                 operator_kind=OperatorKind.USER,
@@ -249,7 +249,7 @@ class TestConcurrentCreate:
 
         async def worker() -> str:
             async with factory() as session:
-                thread = await create_or_get_thread(
+                thread, _ = await create_or_get_thread_detailed(
                     session, **intake_fields(),
                     client=client_id,
                     operator_kind=OperatorKind.USER,

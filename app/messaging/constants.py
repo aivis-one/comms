@@ -29,7 +29,7 @@ class ThreadKind(enum.StrEnum):
     A thread carrying a subject_ref dedups on the subject regardless of
     kind (one thread per entity), so kind only decides the SUBJECTLESS
     case. Enforcement is two partial unique indexes on `threads`
-    (migration 0006); see threads.create_or_get_thread.
+    (migration 0006); see threads.create_or_get_thread_detailed.
     """
 
     DM = "dm"

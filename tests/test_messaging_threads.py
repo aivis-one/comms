@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.exceptions import NotFoundError
 from app.messaging.constants import OperatorKind, ThreadKind
 from app.messaging.models import Message, Thread
-from app.messaging.threads import create_or_get_thread, post_message
+from app.messaging.threads import create_or_get_thread_detailed, post_message
 from tests.helpers import create_recipient, intake_fields, next_phase4a_telegram_id
 
 _T0 = datetime(2026, 7, 16, 12, 0, 0, tzinfo=UTC)
@@ -29,7 +29,7 @@ async def _dm_thread(session: AsyncSession) -> tuple[UUID, UUID]:
     operator = await create_recipient(
         session, telegram_id=next_phase4a_telegram_id()
     )
-    thread = await create_or_get_thread(
+    thread, _ = await create_or_get_thread_detailed(
         session, **intake_fields(),
         client=client.id,
         operator_kind=OperatorKind.USER,

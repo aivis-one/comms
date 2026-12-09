@@ -2,7 +2,7 @@
 # COMMS Service -- Messaging: Threads (Phase 4a, items 2 + 3)
 # =============================================================================
 #
-# create_or_get_thread -- the thread_id invariant in code: the dedup
+# create_or_get_thread_detailed -- the thread_id invariant in code: the dedup
 # key is applied ONLY at creation. Three cases (arch doc §2.4):
 #   - subject present  -> one thread per (client, operator, subject_ref)
 #                         (kind-agnostic: a subject is the identity);
@@ -339,50 +339,6 @@ async def create_or_get_thread_detailed(
         deduped=True,
     )
     return thread, True
-
-
-async def create_or_get_thread(
-    session: AsyncSession,
-    *,
-    client: UUID,
-    operator_kind: OperatorKind,
-    operator_value: UUID,
-    kind: ThreadKind,
-    subject_type: str | None = None,
-    subject_id: str | None = None,
-    title: str | None = None,
-    priority: int | None = None,
-    idempotency_key: str,
-    fingerprint: str,
-) -> Thread:
-    """Thin test-compat wrapper over create_or_get_thread_detailed.
-
-    The CORE is create_or_get_thread_detailed, which the application
-    calls (app/api/messaging.py -- the only app-side caller); this name
-    survives for the callers that do not need the flag: the test call
-    sites of the closed messaging phases.
-
-    WHY two names rather than one tuple-returning function: the flag
-    was added by a micro-delivery (H-T2-C1-rev, 2026-08-04) whose whole
-    point was a small diff; changing the return type would have edited
-    47 lines in phases 4a/4b/4c for one useful line here. Not a second
-    implementation -- one core, one alias. Collapse them the next time
-    the messaging tests are touched wholesale.
-    """
-    thread, _created = await create_or_get_thread_detailed(
-        session,
-        client=client,
-        operator_kind=operator_kind,
-        operator_value=operator_value,
-        kind=kind,
-        subject_type=subject_type,
-        subject_id=subject_id,
-        title=title,
-        priority=priority,
-        idempotency_key=idempotency_key,
-        fingerprint=fingerprint,
-    )
-    return thread
 
 
 async def post_message(

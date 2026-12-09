@@ -62,14 +62,15 @@ from structlog.testing import capture_logs
 
 from app.audience.models import Recipient
 from app.core.config import settings
+from app.core.constants import MSG_TYPE_THREAD_CLOSED
 from app.core.database import get_session_factory
 from app.engine.models import Notification
 from app.engine.processor import cleanup_terminal_notifications
 from app.engine.service import Intake, accept_notification
 from app.messaging.constants import OperatorKind, ThreadKind, ThreadStatus
 from app.messaging.status import set_status
-from app.messaging.threads import create_or_get_thread
-from app.notifier import TYPE_THREAD_CLOSED, consume_close_notifications
+from app.messaging.threads import create_or_get_thread_detailed
+from app.notifier import consume_close_notifications
 from app.transport import consumer as consumer_module
 from app.transport.consumer import StreamConsumer
 from tests.helpers import (
@@ -463,7 +464,7 @@ class TestEachCaller:
         async with get_session_factory()() as session:
             sender = (await create_recipient(session)).id
             master = (await create_recipient(session)).id
-            thread = await create_or_get_thread(
+            thread, _ = await create_or_get_thread_detailed(
                 session, **intake_fields(), client=sender,
                 operator_kind=OperatorKind.USER, operator_value=master,
                 kind=ThreadKind.DM,
@@ -495,7 +496,7 @@ class TestEachCaller:
         async with factory() as session:
             client_id = (await create_recipient(session)).id
             section = await create_section(session, key=f"a2-{uuid4().hex[:8]}")
-            thread = await create_or_get_thread(
+            thread, _ = await create_or_get_thread_detailed(
                 session, **intake_fields(), client=client_id,
                 operator_kind=OperatorKind.SECTION, operator_value=section.id,
                 kind=ThreadKind.TICKET, subject_type="practice", subject_id="s",
@@ -513,7 +514,7 @@ class TestEachCaller:
         async with factory() as session:
             notices = (await session.execute(
                 select(func.count()).select_from(Notification).where(
-                    Notification.type == TYPE_THREAD_CLOSED,
+                    Notification.type == MSG_TYPE_THREAD_CLOSED,
                     Notification.target_value == str(client_id),
                 )
             )).scalar_one()

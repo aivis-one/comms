@@ -45,7 +45,6 @@ import contextlib
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
-from pathlib import Path
 from typing import Any
 from uuid import UUID
 
@@ -80,15 +79,6 @@ from app.engine.models import (
 from app.profile.registry import PushOn
 
 logger = structlog.get_logger()
-
-# The package whose frames name the place of a failure: the innermost
-# frame inside comms' own code is where comms broke, a frame inside a
-# library is where the library was called from comms.
-_APP_ROOT = Path(__file__).resolve().parents[1]
-_REPO_ROOT = _APP_ROOT.parent
-# notifications.pipeline_error and notification_transitions.error are
-# varchar(300) (migrations 0015, 0017).
-_PIPELINE_ERROR_MAX = 300
 
 # The provider libraries whose exceptions carry the PROVIDER's words:
 # their text is a channel answer. Named by module root rather than by

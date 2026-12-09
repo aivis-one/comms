@@ -4,16 +4,16 @@ app/cli.py, primer.yaml `accepts.texts`, .github/workflows/ci.yml).
 THE SET: set, the templates are the set's alone -- never merged with the
 profile's templates/, and a profile that has templates/ too (an empty one
 as well) refuses, naming both; unset, as before; a set that is not there
-refuses; findings name TEMPLATES_TEXTS_DIR/<locale>.yaml; the overlay lies
-over the set. THE LANGUAGES: with a set every language of LANGUAGES has
-every type and channel the set has templates of, or the start refuses
-naming each -- and without a set the profile's rule alone holds. VALIDATE:
+refuses; findings name TEMPLATES_TEXTS_DIR/<locale>.yaml. THE LANGUAGES:
+with a set every language of LANGUAGES has every type and channel the
+set has templates of, or the start refuses naming each -- and without a
+set the profile's rule alone holds. VALIDATE:
 --texts alone (no profile: types not asked), --profile with --texts, the
 profile alone as before, neither a wrong command line. THE LETTER of the
 sign-in (A-3) is checked on the templates in effect.
 
 Mutations: the set not read (M1), merged (M2), no refusal of both (M3),
-the overlay over templates/ (M4), no coverage, by type only, without the
+no coverage, by type only, without the
 default (M5), coverage without a set (M6), --texts without the Telegram
 or blank check (M7), --texts asking for declared types (M8), --profile
 --texts not reading the set (M9), --profile required (M10), the
@@ -97,7 +97,6 @@ def texts(tmp_path: Path) -> Path:
 @pytest.fixture
 def deploy(monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
     """Settings of a start, for install_profile_from_settings."""
-    monkeypatch.setattr(settings, "templates_overlay_dir", "")
     monkeypatch.setattr(settings, "templates_texts_dir", "")
     monkeypatch.setattr(settings, "languages", "en,ru")
     monkeypatch.setattr(settings, "default_language", "en")
@@ -176,28 +175,6 @@ class TestTheSet:
             load_profile(FileProfileSource(root, texts))
         assert "TEMPLATES_TEXTS_DIR/ru.yaml" in str(refused.value)
         assert "is blank" in str(refused.value)
-
-    def test_the_overlay_lies_over_the_set(
-        self, root: Path, tmp_path: Path, deploy: Any,
-    ) -> None:
-        sheets = _full()
-        for tree in sheets.values():
-            del tree["unit_presented"]
-        texts = _write(tmp_path / "set", sheets)
-        good = _write(tmp_path / "overlay", {
-            "en": {"unit_event": {"telegram": {"title": "unit-d-overlay"}}},
-        })
-        assert deploy(
-            templates_dir=str(root), templates_texts_dir=str(texts),
-            templates_overlay_dir=str(good),
-        )
-        assert _title() == "unit-d-overlay"
-        # A coordinate of the profile's templates/ the set has not: refused.
-        bad = _write(tmp_path / "overlay-bad", {
-            "en": {"unit_presented": {"telegram": {"title": "x"}}},
-        })
-        with pytest.raises(ProfileError, match="unit_presented"):
-            deploy(templates_overlay_dir=str(bad))
 
 
 # =============================================================================

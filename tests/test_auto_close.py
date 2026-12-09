@@ -21,7 +21,7 @@ from app.messaging.constants import OperatorKind, ThreadKind
 from app.messaging.models import Thread
 from app.messaging.processor import auto_close_idle_threads
 from app.messaging.status import auto_close_idle_threads_batch
-from app.messaging.threads import create_or_get_thread, post_message
+from app.messaging.threads import create_or_get_thread_detailed, post_message
 from tests.helpers import (
     create_recipient,
     create_section,
@@ -84,7 +84,7 @@ class TestAutoClosePass:
         client = await _new_client(factory)
         async with factory() as s:
             section = await create_section(s, key="ac-sec")
-            thread = await create_or_get_thread(
+            thread, _ = await create_or_get_thread_detailed(
                 s, **intake_fields(), client=client,
                 operator_kind=OperatorKind.SECTION, operator_value=section.id,
                 kind=ThreadKind.TICKET, subject_type="practice", subject_id="i",
@@ -103,7 +103,7 @@ class TestAutoClosePass:
         client = await _new_client(factory)
         async with factory() as s:
             section = await create_section(s, key="ac-off")
-            thread = await create_or_get_thread(
+            thread, _ = await create_or_get_thread_detailed(
                 s, **intake_fields(), client=client,
                 operator_kind=OperatorKind.SECTION, operator_value=section.id,
                 kind=ThreadKind.TICKET, subject_type="practice", subject_id="o",
@@ -120,7 +120,7 @@ class TestAutoClosePass:
         client = await _new_client(factory)
         master = await _new_client(factory)
         async with factory() as s:
-            thread = await create_or_get_thread(
+            thread, _ = await create_or_get_thread_detailed(
                 s, **intake_fields(), client=client,
                 operator_kind=OperatorKind.USER, operator_value=master,
                 kind=ThreadKind.DM,
@@ -140,7 +140,7 @@ class TestAutoClosePass:
         client = await _new_client(factory)
         async with factory() as s:
             section = await create_section(s, key="ac-active")
-            thread = await create_or_get_thread(
+            thread, _ = await create_or_get_thread_detailed(
                 s, **intake_fields(), client=client,
                 operator_kind=OperatorKind.SECTION, operator_value=section.id,
                 kind=ThreadKind.TICKET, subject_type="practice", subject_id="a",
@@ -158,7 +158,7 @@ class TestAutoClosePass:
         client = await _new_client(factory)
         async with factory() as s:
             section = await create_section(s, key="ac-revive")
-            thread = await create_or_get_thread(
+            thread, _ = await create_or_get_thread_detailed(
                 s, **intake_fields(), client=client,
                 operator_kind=OperatorKind.SECTION, operator_value=section.id,
                 kind=ThreadKind.TICKET, subject_type="practice", subject_id="r",
@@ -185,12 +185,12 @@ class TestAutoCloseBatch:
             db_session, telegram_id=next_phase4b_telegram_id()
         )
         section = await create_section(db_session, key="ac-batch")
-        older = await create_or_get_thread(
+        older, _ = await create_or_get_thread_detailed(
             db_session, **intake_fields(), client=client.id,
             operator_kind=OperatorKind.SECTION, operator_value=section.id,
             kind=ThreadKind.TICKET, subject_type="practice", subject_id="old",
         )
-        newer = await create_or_get_thread(
+        newer, _ = await create_or_get_thread_detailed(
             db_session, **intake_fields(), client=client.id,
             operator_kind=OperatorKind.SECTION, operator_value=section.id,
             kind=ThreadKind.TICKET, subject_type="practice", subject_id="new",

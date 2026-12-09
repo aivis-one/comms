@@ -27,11 +27,9 @@ from app.core.config import settings
 from app.core.constants import MSG_TYPE_THREAD_CLOSED
 from app.core.exceptions import ProfileError
 from app.profile.loader import (
-    FileOverlaySource,
     FileProfileSource,
     install_profile,
     install_profile_from_settings,
-    load_overlay,
     load_profile,
     validate_profile,
 )
@@ -187,7 +185,6 @@ def start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
         monkeypatch.setattr(
             settings, "templates_texts_dir", str(texts) if texts else "",
         )
-        monkeypatch.setattr(settings, "templates_overlay_dir", "")
         monkeypatch.setattr(settings, "languages", ",".join(_LANGUAGES))
         monkeypatch.setattr(settings, "oauth_enabled", door)
         registry.reset()
@@ -266,20 +263,3 @@ class TestTheRegistry:
             load_profile(FileProfileSource(make_profile(tmp_path / "b"))), target,
         )
         assert target.oauth_door() is None
-
-
-class TestTheOverlay:
-    def test_the_overlay_carries_no_text_of_the_page(self, tmp_path: Path) -> None:
-        """The overlay changes the letters' wording alone: `oauth:` in one
-        of its files is a type the base does not have -- refused."""
-        root = make_profile(tmp_path / "p", VELO, _ALL_TEXTS)
-        base = load_profile(FileProfileSource(root))
-        overlay = tmp_path / "overlay"
-        overlay.mkdir()
-        (overlay / "en.yaml").write_text(
-            yaml.safe_dump({"oauth": {"title": "Another title"}}),
-            encoding="utf-8",
-        )
-        with pytest.raises(ProfileError) as caught:
-            load_overlay(FileOverlaySource(overlay), base)
-        assert "type 'oauth' is not declared in types.yaml" in str(caught.value)

@@ -53,7 +53,6 @@ _KEYS = (
 _SHARED_BASE: dict[str, Any] = {
     "database_url": "postgresql+asyncpg://u:p@db/comms_unit",
     "comms_service_token": "unit-test-service-token",
-    "comms_service_token_next": "",
     "languages": "en,ru",
     "default_language": "en",
     **dict.fromkeys(_FLAGS, "false"),

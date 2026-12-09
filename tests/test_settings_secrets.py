@@ -28,14 +28,8 @@ from tests.test_primer_yaml import _ENV, COMPOSED, NOT_IN_ENV
 SECRET_SOURCES = frozenset({"asked", "minted"})
 
 # Rows of NOT_IN_ENV that are not built by compose: secret or not, why.
-SECRET_OUTSIDE_ENV: dict[str, str] = {
-    "COMMS_SERVICE_TOKEN_NEXT": (
-        "the next service token: a secret like the current one, kept out "
-        "of `env` only until the machine changes keys"
-    ),
-}
+SECRET_OUTSIDE_ENV: dict[str, str] = {}
 PLAIN_OUTSIDE_ENV: dict[str, str] = {
-    "TEMPLATES_OVERLAY_DIR": "a path inside the container",
     "COMMS_WORKER_LANES": "names of lanes",
 }
 
@@ -45,7 +39,6 @@ KNOWN_SECRETS = frozenset({
     "database_url",
     "redis_url",
     "comms_service_token",
-    "comms_service_token_next",
     "telegram_login_client_secret",
     "telegram_bot_token",
     "email_mailgun_api_key",

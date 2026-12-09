@@ -40,7 +40,6 @@ from app.audience.prefs import (
 )
 from app.core.channels import OUTSIDE_CHANNELS
 from app.core.database import get_db_reader
-from app.core.exceptions import ValidationError
 from app.profile.registry import registry
 
 router = APIRouter(
@@ -60,23 +59,6 @@ _DAY_CODES = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 _CODE_TO_ISO = {code: iso for iso, code in enumerate(_DAY_CODES, start=1)}
 
 
-def _iso_days_to_codes(days: tuple[int, ...]) -> list[str]:
-    """ISO weekday ints (stored sorted) -> E8 codes in mon..sun order."""
-    return [_DAY_CODES[iso - 1] for iso in days]
-
-
-def _codes_to_iso_days(codes: list[str]) -> list[int]:
-    """E8 codes -> ISO weekday ints; unknown code -> ValidationError."""
-    days: list[int] = []
-    for code in codes:
-        iso = _CODE_TO_ISO.get(code)
-        if iso is None:
-            raise ValidationError(
-                f"Unknown day code: {code!r}. "
-                f"Valid: {', '.join(_DAY_CODES)}"
-            )
-        days.append(iso)
-    return days
 
 
 # ---------------------------------------------------------------------------

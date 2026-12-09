@@ -16,8 +16,8 @@
 # render, no value of the letter reaches a log line; a type with no
 # template still takes the stored text.
 #
-# Every template here goes through the REAL loader (load_profile /
-# load_overlay -- the startup dry run), so each row of the grid is a
+# Every template here goes through the REAL loader (load_profile --
+# the startup dry run), so each row of the grid is a
 # template a profile can actually carry. Attribute access, a field
 # inside a spec and an oversized width are not rows: the loader refuses
 # them (tests/test_template_placeholder.py, TestTheLoader).
@@ -46,11 +46,8 @@ from app.engine.formatters import EmailFormatter, TelegramFormatter
 from app.engine.models import Notification, NotificationDelivery
 from app.engine.template_engine import render, render_field
 from app.profile.loader import (
-    FileOverlaySource,
     FileProfileSource,
-    install_overlay,
     install_profile,
-    load_overlay,
     load_profile,
 )
 from app.profile.registry import registry
@@ -65,10 +62,9 @@ _SENTINEL = "letter-value-7f3a"
 def _install(
     tmp_path: Path,
     sheet: dict[str, dict[str, str]],
-    overlay: dict[str, dict[str, str]] | None = None,
 ) -> None:
-    """The fixture's types with `sheet` as _TYPE's en templates (and an
-    overlay over it), through the startup loader, into the registry."""
+    """The fixture's types with `sheet` as _TYPE's en templates, through
+    the startup loader, into the registry."""
     base_dir = tmp_path / "profile"
     (base_dir / "templates").mkdir(parents=True)
     shutil.copy(FIXTURE_PROFILE_DIR / "types.yaml", base_dir / "types.yaml")
@@ -76,18 +72,8 @@ def _install(
         yaml.safe_dump({_TYPE: sheet}), encoding="utf-8",
     )
     base = load_profile(FileProfileSource(base_dir))
-    loaded = None
-    if overlay is not None:
-        overlay_dir = tmp_path / "overlay"
-        overlay_dir.mkdir()
-        (overlay_dir / "en.yaml").write_text(
-            yaml.safe_dump({_TYPE: overlay}), encoding="utf-8",
-        )
-        loaded = load_overlay(FileOverlaySource(overlay_dir), base)
     registry.reset()
     install_profile(base)
-    if loaded is not None:
-        install_overlay(loaded)
 
 
 def _render(field: str, variables: dict[str, Any]) -> str | None:
@@ -248,36 +234,6 @@ class TestTheGrid:
         (noted,) = _warnings(logs, "template_field_unresolved")
         assert noted["variables"] == ["user[name]"]
         assert _SENTINEL not in repr(logs)
-
-
-# ---------------------------------------------------------------------------
-# The overlay (PO-1): an overlay leaf behaves as a base leaf
-# ---------------------------------------------------------------------------
-
-
-class TestTheOverlay:
-    def test_an_overlay_leaf_with_a_missing_variable_prints_it(
-        self, tmp_path: Path,
-    ) -> None:
-        """The overlay may use only the variables the base already has
-        for the type (PO-1); one of them missing from the job prints its
-        placeholder and is named, exactly as in the base (it fell back
-        to the stored text under G5)."""
-        _install(
-            tmp_path,
-            {"telegram": {"body": "{body} [{extra}]"}},
-            overlay={"telegram": {"body": "{extra}!"}},
-        )
-        assert _render("body", {"body": "B"}) == "{extra}!"
-        assert _unresolved("body", {"body": "B"}) == ("extra",)
-
-    def test_the_pair_the_overlay_leaf_renders(self, tmp_path: Path) -> None:
-        _install(
-            tmp_path,
-            {"telegram": {"body": "{body} [{extra}]"}},
-            overlay={"telegram": {"body": "{extra}!"}},
-        )
-        assert _render("body", {"body": "B", "extra": "E"}) == "E!"
 
 
 # ---------------------------------------------------------------------------

@@ -21,7 +21,7 @@ from app.core.exceptions import NotFoundError, ValidationError
 from app.messaging.constants import OperatorKind, ThreadKind, ThreadStatus
 from app.messaging.models import Thread
 from app.messaging.status import set_status
-from app.messaging.threads import create_or_get_thread, post_message
+from app.messaging.threads import create_or_get_thread_detailed, post_message
 from tests.helpers import (
     create_recipient,
     create_section,
@@ -39,7 +39,7 @@ async def _dm_thread(session: AsyncSession) -> tuple[Thread, UUID]:
     """A user/DM thread; returns (thread, client_id)."""
     client = await _rid(session)
     master = await _rid(session)
-    thread = await create_or_get_thread(
+    thread, _ = await create_or_get_thread_detailed(
         session, **intake_fields(), client=client,
         operator_kind=OperatorKind.USER, operator_value=master,
         kind=ThreadKind.DM,
@@ -51,7 +51,7 @@ async def _section_thread(session: AsyncSession) -> tuple[Thread, UUID]:
     """A section/ticket thread; returns (thread, client_id)."""
     client = await _rid(session)
     section = await create_section(session, key=f"st-{uuid4().hex[:8]}")
-    thread = await create_or_get_thread(
+    thread, _ = await create_or_get_thread_detailed(
         session, **intake_fields(), client=client,
         operator_kind=OperatorKind.SECTION, operator_value=section.id,
         kind=ThreadKind.TICKET, subject_type="practice", subject_id="s",

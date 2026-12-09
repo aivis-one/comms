@@ -21,7 +21,7 @@
 #   dedup indexes stay clean (two NULLs never collide in Postgres, so a
 #   nullable operator would quietly break "one dm per pair"). Its
 #   referent is verified in the service on creation, both forms
-#   (threads.create_or_get_thread) -- the compensation for the missing
+#   (threads.create_or_get_thread_detailed) -- the compensation for the missing
 #   DB-level FK.
 #
 # RECIPIENT REFERENCES: client / sender / participant are real FKs to

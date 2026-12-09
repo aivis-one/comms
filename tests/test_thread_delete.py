@@ -55,6 +55,7 @@ from httpx import AsyncClient
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.constants import MSG_TYPE_THREAD_CLOSED
 from app.core.database import get_engine, get_session_factory
 from app.core.exceptions import NotFoundError
 from app.engine import service
@@ -73,8 +74,12 @@ from app.messaging.models import (
 from app.messaging.operators import assign_thread, claim_thread, retag_thread
 from app.messaging.read_state import mark_read
 from app.messaging.status import auto_close_idle_threads_batch, set_status
-from app.messaging.threads import create_or_get_thread, delete_thread, post_message
-from app.notifier import TYPE_THREAD_CLOSED, consume_close_notifications
+from app.messaging.threads import (
+    create_or_get_thread_detailed,
+    delete_thread,
+    post_message,
+)
+from app.notifier import consume_close_notifications
 from app.variants import write_request
 from tests.helpers import (
     create_recipient,
@@ -117,7 +122,7 @@ async def _ticket(
     section: UUID, customer: UUID, *, holder: UUID | None = None
 ) -> UUID:
     async with get_session_factory()() as s:
-        thread = await create_or_get_thread(
+        thread, _ = await create_or_get_thread_detailed(
             s, **intake_fields(), client=customer,
             operator_kind=OperatorKind.SECTION, operator_value=section,
             kind=ThreadKind.TICKET, subject_type="practice",
@@ -131,7 +136,7 @@ async def _ticket(
 
 async def _dm(customer: UUID, master: UUID) -> UUID:
     async with get_session_factory()() as s:
-        thread = await create_or_get_thread(
+        thread, _ = await create_or_get_thread_detailed(
             s, **intake_fields(), client=customer,
             operator_kind=OperatorKind.USER, operator_value=master,
             kind=ThreadKind.DM,
@@ -201,7 +206,7 @@ async def _close_notices(tid: UUID) -> int:
     async with get_session_factory()() as s:
         return await s.scalar(
             select(func.count()).select_from(Notification).where(
-                Notification.type == TYPE_THREAD_CLOSED,
+                Notification.type == MSG_TYPE_THREAD_CLOSED,
                 Notification.idempotency_key.like(f"close:{tid}:%"),
             )
         ) or 0

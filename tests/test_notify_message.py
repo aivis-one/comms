@@ -18,18 +18,15 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audience.prefs import set_category_muted
+from app.core.constants import MSG_TYPE_PARTICIPANT_MESSAGE, MSG_TYPE_SUPPORT_MESSAGE
 from app.engine.constants import NotificationStatus
 from app.engine.models import Notification
 from app.engine.service import Intake, accept_notification, resolve_notification
 from app.messaging.constants import OperatorKind, ThreadKind
 from app.messaging.models import Message, Thread
 from app.messaging.operators import claim_thread
-from app.messaging.threads import create_or_get_thread, post_message
-from app.notifier import (
-    TYPE_PARTICIPANT_MESSAGE,
-    TYPE_SUPPORT_MESSAGE,
-    notify_new_message,
-)
+from app.messaging.threads import create_or_get_thread_detailed, post_message
+from app.notifier import notify_new_message
 from tests.helpers import (
     create_recipient,
     create_section,
@@ -48,7 +45,7 @@ async def _dm(session: AsyncSession) -> tuple[Thread, UUID, UUID]:
     """DM thread; returns (thread, client_id, master_id=assignee)."""
     client = await _rid(session)
     master = await _rid(session)
-    thread = await create_or_get_thread(
+    thread, _ = await create_or_get_thread_detailed(
         session, **intake_fields(), client=client,
         operator_kind=OperatorKind.USER, operator_value=master,
         kind=ThreadKind.DM,
@@ -59,7 +56,7 @@ async def _dm(session: AsyncSession) -> tuple[Thread, UUID, UUID]:
 async def _section(session: AsyncSession) -> tuple[Thread, UUID]:
     client = await _rid(session)
     section = await create_section(session, key=f"nm-{uuid4().hex[:8]}")
-    thread = await create_or_get_thread(
+    thread, _ = await create_or_get_thread_detailed(
         session, **intake_fields(), client=client,
         operator_kind=OperatorKind.SECTION, operator_value=section.id,
         kind=ThreadKind.TICKET, subject_type="practice", subject_id="s",
@@ -81,7 +78,7 @@ class TestMapping:
         msg = await _post(db_session, thread, client)
         notifs = await notify_new_message(db_session, thread=thread, message=msg)
         assert len(notifs) == 1
-        assert notifs[0].type == TYPE_SUPPORT_MESSAGE
+        assert notifs[0].type == MSG_TYPE_SUPPORT_MESSAGE
         assert notifs[0].target_value == str(master)
 
     async def test_operator_message_pings_client_participant(
@@ -91,7 +88,7 @@ class TestMapping:
         msg = await _post(db_session, thread, master)
         notifs = await notify_new_message(db_session, thread=thread, message=msg)
         assert len(notifs) == 1
-        assert notifs[0].type == TYPE_PARTICIPANT_MESSAGE
+        assert notifs[0].type == MSG_TYPE_PARTICIPANT_MESSAGE
         assert notifs[0].target_value == str(client)
 
     async def test_sender_never_targeted(
@@ -182,7 +179,7 @@ class TestUnclaimedSection:
         msg = await _post(db_session, thread, client)
         notifs = await notify_new_message(db_session, thread=thread, message=msg)
         assert len(notifs) == 1
-        assert notifs[0].type == TYPE_SUPPORT_MESSAGE
+        assert notifs[0].type == MSG_TYPE_SUPPORT_MESSAGE
         assert notifs[0].target_value == str(agent)
 
 
@@ -205,7 +202,7 @@ class TestSectionOperatorSide:
         msg = await _post(db_session, thread, agent.id)
         notifs = await notify_new_message(db_session, thread=thread, message=msg)
         assert len(notifs) == 1
-        assert notifs[0].type == TYPE_PARTICIPANT_MESSAGE
+        assert notifs[0].type == MSG_TYPE_PARTICIPANT_MESSAGE
         assert notifs[0].target_value == str(client)
 
 
@@ -224,7 +221,7 @@ class TestIdempotencyGuard:
     ) -> None:
         """A second intake under a taken key is answered, not raised."""
         fields = {
-            "type": TYPE_PARTICIPANT_MESSAGE,
+            "type": MSG_TYPE_PARTICIPANT_MESSAGE,
             "title": "T",
             "body": "B",
             "target_type": "all",
@@ -261,6 +258,6 @@ class TestIdempotencyGuard:
         ):
             await accept_notification(
                 db_session, idempotency_key="guard:x", fingerprint="a" * 64,
-                type=TYPE_PARTICIPANT_MESSAGE, title="T", body="B",
+                type=MSG_TYPE_PARTICIPANT_MESSAGE, title="T", body="B",
                 target_type="all", target_value="*",
             )

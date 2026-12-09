@@ -31,8 +31,7 @@
 # to the instance too (texts_coverage_problems): every language of
 # LANGUAGES has every type and channel the set has templates of --
 # stricter than the profile's rule, and asked of a set only: an
-# instance on the profile's templates/ starts as before. The overlay
-# (below) lies over the templates in effect, the set's when set. The
+# instance on the profile's templates/ starts as before. The
 # machine checks a set alone before a deploy (`comms validate --texts`,
 # validate_texts: no profile, no instance); a product checks both
 # together (`comms validate --profile --texts`, validate_profile).
@@ -192,38 +191,6 @@
 #     {topic_line_ru}), and a type declares no variable list to check a
 #     typo against.
 #
-# THE TEXT OVERLAY (PO-1). A second, optional directory
-# (TEMPLATES_OVERLAY_DIR, see deploy/INTEGRATION.md section 3)
-# holding files of the same shape as templates/{locale}.yaml,
-# directly in its root. Each leaf of it
-# REPLACES exactly the base leaf at the same (locale, type, channel,
-# field); every other text stays the base's. It changes wording only:
-# a type, a channel, a lane, a schedule -- any field of a type record
-# -- exists in the base profile alone, and the overlay cannot add a
-# locale, a type, a channel or a field the base does not have.
-# For comms the overlay is a second folder of texts: who wrote it and
-# for which installation is not comms' business, and neither is
-# whether it covers every locale.
-# Checks, at startup, all collected into one refusal naming the file
-# and the place:
-#   - the directory exists and holds only {locale}.yaml files; an
-#     EMPTY directory is legal -- zero overrides, said in an info line
-#     with the path;
-#   - every file is a non-empty mapping {type: {channel: {field: str}}},
-#     every level non-empty, no key declared twice;
-#   - the coordinate exists in the base: locale, type, channel, field
-#     (an in_app sheet of the base too, since E);
-#   - the base leaf is a TEXT (a presentation flag is not one);
-#   - the text passes the same leaf check and domain fence as the base,
-#     is not blank, and uses only variables the type already has:
-#     title, body, and the variables the base templates of that type
-#     use in any locale and channel. A type declares no variable list
-#     of its own, so the base's own texts are the record of what the
-#     product sends for it.
-# A broken overlay is never quietly dropped in favour of the base text:
-# the service does not start. The overlay is checked against the
-# PARSED base, so a broken base is reported alone, first.
-#
 # DESIGN: the loader is a SOCKET. The source of raw profile data is
 # abstracted behind ProfileSource (files today; a DB or an editor UI
 # later plug in without touching parsing/validation or the registry).
@@ -307,7 +274,6 @@ from app.profile.registry import (
     PushOn,
     RecipientSchedule,
     TemplateTree,
-    TextLayer,
     TypeRecord,
     registry,
 )
@@ -358,7 +324,6 @@ _FLAG_FIELDS = frozenset(
 _TYPE_KEY_MAX_LENGTH: int = resolved(
     _TYPES_DOC["properties"]["types"]["propertyNames"],
 )["maxLength"]
-_CATEGORY_MAX_LENGTH = MAX_CATEGORY_LEN
 
 # The values a channel list may hold: the contract's channels, each one
 # this service implements (the capability registry, CHANNEL_SPECS).
@@ -617,8 +582,8 @@ class ProfileSource(Protocol):
 # the profile (the domain fence, the checks of the sheets and fields)
 # went into the one node again and again, and the start, and the
 # machine's `comms validate` before a deploy, hung without a line. So
-# every file read here -- types.yaml, templates/, a set of texts, an
-# overlay (one place: FileProfileSource._read_yaml) -- is measured on
+# every file read here -- types.yaml, templates/, a set of texts (one
+# place: FileProfileSource._read_yaml) -- is measured on
 # its graph of nodes between the parse and the building of objects, by
 # one pass that visits each node once and remembers what it unfolds to.
 # More than MAX_EXPANDED_NODES is refused naming the file; so is an
@@ -949,10 +914,10 @@ def _one_of(allowed: tuple[str, ...]) -> Callable[[Any], str | None]:
 def _check_category(value: Any) -> str | None:
     if not isinstance(value, str) or not value:
         return f"found {_describe(value)}; expected a non-empty string"
-    if len(value) > _CATEGORY_MAX_LENGTH:
+    if len(value) > MAX_CATEGORY_LEN:
         return (
             f"found {value[:30]!r}... ({len(value)} characters); expected "
-            f"at most {_CATEGORY_MAX_LENGTH} (width of the "
+            f"at most {MAX_CATEGORY_LEN} (width of the "
             f"category_mutes.category column)"
         )
     return None
@@ -2330,356 +2295,6 @@ def _leaf_complaint(fname: str, template: Any) -> str | None:
 
 
 # -----------------------------------------------------------------------------
-# The text overlay (PO-1): texts of the base, replaced leaf by leaf
-# -----------------------------------------------------------------------------
-
-# The variables every type has whatever its payload: the job's own
-# title and body (app/engine/formatters.py build_variables puts them
-# over action_data). Written here because this package sits below the
-# engine; tests/test_profile_overlay.py holds the two in step.
-CORE_VARIABLES: tuple[str, ...] = ("body", "title")
-
-_OVERLAY_SUFFIX = ".yaml"
-
-
-def _overlay_where(name: str) -> str:
-    """How a refusal names an overlay file."""
-    return f"overlay {name}"
-
-
-@dataclass(frozen=True)
-class RawOverlay:
-    """Unvalidated overlay data: locale -> whatever its file parsed to."""
-
-    root: str
-    by_locale: dict[str, Any] = field(default_factory=dict)
-
-
-class FileOverlaySource:
-    """Reads the text overlay from a directory of {locale}.yaml files."""
-
-    def __init__(self, root: Path) -> None:
-        self._root = root
-
-    def load(self) -> RawOverlay:
-        """Read and YAML-parse the overlay files; no shape validation.
-
-        A directory that is missing or is not a directory refuses at
-        once: there is nothing to check further. Anything in it that is
-        not a {locale}.yaml file -- a subdirectory, a .yml, a README, a
-        dot-file -- is refused by name: the overlay has one layout, and
-        a file placed beside it would otherwise be silently ignored.
-        """
-        root = self._root
-        hint = "Check TEMPLATES_OVERLAY_DIR."
-        if not root.exists():
-            raise ProfileError(
-                f"Text overlay directory does not exist: {root}. {hint}"
-            )
-        if not root.is_dir():
-            raise ProfileError(
-                f"Text overlay path is not a directory: {root}. {hint}"
-            )
-        violations: list[Violation] = []
-        by_locale: dict[str, Any] = {}
-        for path in sorted(root.iterdir()):
-            name = path.name
-            if (
-                not path.is_file()
-                or path.suffix != _OVERLAY_SUFFIX
-                or name.startswith(".")
-            ):
-                kind = "directory" if path.is_dir() else "entry"
-                violations.append(Violation(
-                    _overlay_where(name), "", "",
-                    f"{kind} {name!r} is not a {{locale}}{_OVERLAY_SUFFIX} "
-                    f"file; the overlay holds only files of the shape of "
-                    f"templates/{{locale}}{_OVERLAY_SUFFIX}, directly in "
-                    f"its root",
-                ))
-                continue
-            by_locale[path.stem] = FileProfileSource._read_yaml(
-                path, _overlay_where(name), violations,
-            )
-        _raise_if_any(violations, _overlay_subject(root))
-        return RawOverlay(root=str(root), by_locale=by_locale)
-
-
-def _overlay_subject(root: Path | str) -> str:
-    """The subject line of an overlay refusal: which directory."""
-    return f"The text overlay at {root} (TEMPLATES_OVERLAY_DIR)"
-
-
-def _variable_roots(template: str) -> set[str]:
-    """The variable names a template reads, by their root.
-
-    {user[name]} reads `user`. Only called on a template that passed
-    the leaf check, so parsing cannot fail here, positional fields never
-    get this far, and no format spec holds a field (TPL-1 refuses one --
-    the walk into a spec this did is gone with it, TPL-2).
-    """
-    roots: set[str] = set()
-    for _, name, _, _ in string.Formatter().parse(template):
-        if name is not None:
-            roots.add(re.split(r"[.\[]", name, maxsplit=1)[0])
-    return roots
-
-
-def _type_variables(profile: Profile) -> dict[str, frozenset[str]]:
-    """Per type: the core variables and every variable its base
-    templates use, in any locale and channel."""
-    used: dict[str, set[str]] = {}
-    for tree in profile.templates.values():
-        for type_key, channels in tree.items():
-            bucket = used.setdefault(type_key, set(CORE_VARIABLES))
-            for fields in channels.values():
-                for leaf in fields.values():
-                    if isinstance(leaf, str):
-                        bucket |= _variable_roots(leaf)
-    return {key: frozenset(names) for key, names in used.items()}
-
-
-def parse_overlay(raw: RawOverlay, base: Profile) -> dict[str, TemplateTree]:
-    """Validate the overlay against the parsed base; the leaves to apply.
-
-    Raises ProfileError once, listing every violation (header of
-    this module, THE TEXT OVERLAY).
-    """
-    violations: list[Violation] = []
-    variables = _type_variables(base)
-    result: dict[str, TemplateTree] = {}
-    for locale, doc in raw.by_locale.items():
-        tree = _parse_overlay_file(locale, doc, base, variables, violations)
-        if tree:
-            result[locale] = tree
-    # The telegram text as it will be sent: the overlay's leaves over
-    # the base's, by the send's chain -- an en overlay reaches every
-    # locale that falls back to en. The base passed this check, so what
-    # is found here is the overlay's.
-    for locale, default, type_key, problem in _telegram_markup_problems(
-        _overlaid(base.templates, result),
-    ):
-        # Named by the overlay files of the chain -- the ones that made
-        # the text (an en overlay breaks a ru recipient's letter).
-        files = ", ".join(
-            f"{step}{_OVERLAY_SUFFIX}"
-            for step in dict.fromkeys((locale, default))
-            if step in result
-        )
-        violations.append(Violation(
-            _overlay_where(files), type_key, _TELEGRAM_TEXT,
-            f"{type_key}.{_TELEGRAM_TEXT} for "
-            f"{_recipient(locale, default)}: {problem}",
-        ))
-    _raise_if_any(violations, _overlay_subject(raw.root))
-    return result
-
-
-def _overlaid(
-    base: Mapping[str, TemplateTree], overlay: Mapping[str, TemplateTree],
-) -> dict[str, TemplateTree]:
-    """The base's templates with the overlay's leaves over them."""
-    merged: dict[str, TemplateTree] = {}
-    for locale, tree in base.items():
-        merged[locale] = {
-            type_key: {
-                channel: {
-                    **fields,
-                    **overlay.get(locale, {}).get(type_key, {}).get(channel, {}),
-                }
-                for channel, fields in channels.items()
-            }
-            for type_key, channels in tree.items()
-        }
-    return merged
-
-
-def _parse_overlay_file(
-    locale: str,
-    doc: Any,
-    base: Profile,
-    variables: Mapping[str, frozenset[str]],
-    violations: list[Violation],
-) -> TemplateTree:
-    """One overlay file: its leaves, each checked against the base."""
-    where = _overlay_where(f"{locale}{_OVERLAY_SUFFIX}")
-    shape = "{type: {channel: {field: str}}}"
-    if doc is None:
-        violations.append(Violation(
-            where, "", "",
-            "is empty; an overlay file replaces at least one text -- "
-            "delete the file when it has nothing to replace",
-        ))
-        return {}
-    if not isinstance(doc, dict) or not doc:
-        found = "an empty mapping" if doc == {} else type(doc).__name__
-        violations.append(Violation(
-            where, "", "",
-            f"must be a non-empty mapping {shape}, got {found}",
-        ))
-        return {}
-    base_tree = base.templates.get(locale)
-    if base_tree is None:
-        violations.append(Violation(
-            where, "", "",
-            f"locale {locale!r} has no templates in the base profile "
-            f"(templates/{locale}{_OVERLAY_SUFFIX}); the overlay only "
-            f"replaces texts the base has. Base locales: "
-            f"{', '.join(sorted(base.templates)) or 'none'}",
-        ))
-        return {}
-
-    tree: TemplateTree = {}
-    for type_key, channels in doc.items():
-        if not isinstance(type_key, str) or not type_key:
-            violations.append(Violation(
-                where, str(type_key), "",
-                f"type key must be a non-empty string, got {type_key!r}",
-            ))
-            continue
-        base_sheets = base_tree.get(type_key)
-        if base_sheets is None:
-            declared = (
-                "is not declared in types.yaml"
-                if type_key not in base.types
-                else f"has no templates in templates/{locale}"
-                     f"{_OVERLAY_SUFFIX}"
-            )
-            violations.append(Violation(
-                where, type_key, "",
-                f"type {type_key!r} {declared}; the overlay only replaces "
-                f"texts the base has",
-            ))
-            continue
-        if not isinstance(channels, dict) or not channels:
-            violations.append(Violation(
-                where, type_key, "",
-                f"{type_key} must be a non-empty mapping of channels to "
-                f"fields, got {_describe_overlay(channels)}",
-            ))
-            continue
-        tree_channels: dict[str, dict[str, str | bool]] = {}
-        for channel, fields in channels.items():
-            path = f"{type_key}.{channel}"
-            base_fields = (
-                base_sheets.get(channel) if isinstance(channel, str) else None
-            )
-            if base_fields is None:
-                violations.append(Violation(
-                    where, type_key, str(channel),
-                    f"{path}: the base has no {channel!r} sheet for "
-                    f"{type_key} in {locale}; base channels: "
-                    f"{', '.join(sorted(base_sheets)) or 'none'}",
-                ))
-                continue
-            if not isinstance(fields, dict) or not fields:
-                violations.append(Violation(
-                    where, type_key, channel,
-                    f"{path} must be a non-empty mapping of fields to "
-                    f"texts, got {_describe_overlay(fields)}",
-                ))
-                continue
-            tree_fields: dict[str, str | bool] = {}
-            for fname, text in fields.items():
-                complaint = _overlay_leaf_complaint(
-                    channel, fname, text, base_fields,
-                    variables.get(type_key, frozenset(CORE_VARIABLES)),
-                )
-                if complaint is not None:
-                    violations.append(Violation(
-                        where, type_key, f"{channel}.{fname}",
-                        f"{path}.{fname} {complaint}",
-                    ))
-                    continue
-                tree_fields[fname] = text
-            if tree_fields:
-                tree_channels[channel] = tree_fields
-        if tree_channels:
-            tree[type_key] = tree_channels
-    return tree
-
-
-def _describe_overlay(value: Any) -> str:
-    """'an empty mapping' or the type name -- for the shape refusals."""
-    return "an empty mapping" if value == {} else type(value).__name__
-
-
-def _overlay_leaf_complaint(
-    channel: str,
-    fname: Any,
-    text: Any,
-    base_fields: Mapping[str, str | bool],
-    variables: frozenset[str],
-) -> str | None:
-    """One overlay leaf against its base sheet; the complaint, or None.
-
-    The HTML of a letter (`email.html`, M-6) is held to its own rule --
-    app/profile/email_html.py email_html_problem: the markup, the tags
-    refused, the rule of addresses, the size -- in place of the fence of
-    domains, as in the base (_parse_template_tree); every other check of
-    a leaf is the same. An overlay brings no `html` to a base without a
-    frame: it replaces only a field the base has, and the base has
-    `html` only beside a frame (_frame_violations)."""
-    base_texts = sorted(
-        name for name, leaf in base_fields.items() if isinstance(leaf, str)
-    )
-    if not isinstance(fname, str) or fname not in base_fields:
-        return (
-            f"is not a field of the base sheet; base texts here: "
-            f"{', '.join(base_texts) or 'none'}"
-        )
-    if not isinstance(base_fields[fname], str):
-        return (
-            "is a presentation flag in the base, not a text; the overlay "
-            "replaces texts only"
-        )
-    complaint = _leaf_complaint(fname, text)
-    if complaint is not None:
-        return complaint
-    if not text.strip():
-        return "is blank; an overlay text replaces the base text with words"
-    if channel == _EMAIL_CHANNEL and fname == HTML_FIELD:
-        html = email_html_problem(text)
-        if html is not None:
-            return html
-    else:
-        domain = _domain_literal(text)
-        if domain is not None:
-            return domain
-    unknown = sorted(_variable_roots(text) - variables)
-    if unknown:
-        return (
-            f"uses {', '.join(f'{{{name}}}' for name in unknown)}, which "
-            f"the type does not have; its variables: "
-            f"{', '.join(sorted(variables))}"
-        )
-    return None
-
-
-@dataclass(frozen=True)
-class TextOverlay:
-    """A validated text overlay: the leaves to merge over the base."""
-
-    root: str
-    templates: dict[str, TemplateTree]
-
-    def overrides(self) -> int:
-        """How many texts the overlay replaces."""
-        return sum(
-            len(fields)
-            for tree in self.templates.values()
-            for channels in tree.values()
-            for fields in channels.values()
-        )
-
-
-def load_overlay(source: FileOverlaySource, base: Profile) -> TextOverlay:
-    """Load and validate the text overlay against a parsed base."""
-    raw = source.load()
-    return TextOverlay(root=raw.root, templates=parse_overlay(raw, base))
-
-
-# -----------------------------------------------------------------------------
 # Installation
 # -----------------------------------------------------------------------------
 
@@ -2890,9 +2505,7 @@ def install_profile(
             type_key, category=record.value("category"), record=record,
         )
     for locale, tree in profile.templates.items():
-        target.register_templates(
-            locale, tree, source=f"{profile.templates_label}/{locale}.yaml",
-        )
+        target.register_templates(locale, tree)
     target.register_frame(profile.email_frame, profile.email_frame_strings)
     target.register_oauth(
         None if profile.oauth is None
@@ -2905,27 +2518,6 @@ def install_profile(
         "profile_installed",
         types=len(profile.types),
         locales=sorted(profile.templates.keys()),
-    )
-
-
-def install_overlay(
-    overlay: TextOverlay,
-    target: ProfileRegistry = registry,
-) -> None:
-    """Merge a validated text overlay over the installed base, leaf by
-    leaf; the info line names the directory and the count, zero
-    included -- an empty overlay directory is legal and says so."""
-    for locale, tree in overlay.templates.items():
-        target.register_templates(
-            locale, tree,
-            layer=TextLayer.OVERLAY,
-            source=_overlay_where(f"{locale}{_OVERLAY_SUFFIX}"),
-        )
-    logger.info(
-        "profile_overlay_installed",
-        path=overlay.root,
-        overrides=overlay.overrides(),
-        locales=sorted(overlay.templates),
     )
 
 
@@ -3011,27 +2603,18 @@ def _oauth_option_problem(profile: Profile, door: bool) -> str | None:
 def install_profile_from_settings() -> bool:
     """Startup entry point: load the profile from TEMPLATES_DIR -- its
     templates from TEMPLATES_TEXTS_DIR instead when that is set (D), the
-    set then held to every language of LANGUAGES --, then the text
-    overlay from TEMPLATES_OVERLAY_DIR when it is set, over the
-    templates in effect.
+    set then held to every language of LANGUAGES.
 
     Returns True when a profile was installed. An empty TEMPLATES_DIR
     is a deploy error -> ProfileError, in every environment (LEG-1:
-    comms has one mode; mirrors the DATABASE_URL policy). An overlay
-    without a base is refused everywhere: it replaces base texts, and
-    there are none. llm routes are cross-checked against this deploy's
-    key sets when the llm channel is switched on; a route into a
-    switched-off channel is accepted (see CROSS-CHECK WITH THE DEPLOY).
-    Nothing is installed until base and overlay both passed.
+    comms has one mode; mirrors the DATABASE_URL policy). llm routes
+    are cross-checked against this deploy's key sets when the llm
+    channel is switched on; a route into a switched-off channel is
+    accepted (see CROSS-CHECK WITH THE DEPLOY).
+    Nothing is installed until the profile passed.
     """
     from app.core.config import settings
 
-    if settings.templates_overlay_dir and not settings.templates_dir:
-        raise ProfileError(
-            "TEMPLATES_OVERLAY_DIR is set but TEMPLATES_DIR is empty: the "
-            "text overlay replaces texts of the base profile, and there "
-            "is no base profile."
-        )
     if not settings.templates_dir:
         raise ProfileError(
             "TEMPLATES_DIR is required. "
@@ -3085,8 +2668,7 @@ def install_profile_from_settings() -> bool:
             )
     if settings.login_email_enabled == "true":
         # The sign-in's letter (A-3): checked on the templates in effect
-        # -- the profile's, or the set of texts (D) --; an overlay
-        # replaces texts and never removes one.
+        # -- the profile's, or the set of texts (D).
         problems = login_letter_problems(
             profile, settings.language_codes,
         )
@@ -3097,14 +2679,5 @@ def install_profile_from_settings() -> bool:
                 + "\n  ".join(problems),
                 tuple(problems),
             )
-    overlay = (
-        load_overlay(
-            FileOverlaySource(Path(settings.templates_overlay_dir)), profile,
-        )
-        if settings.templates_overlay_dir
-        else None
-    )
     install_profile(profile)
-    if overlay is not None:
-        install_overlay(overlay)
     return True

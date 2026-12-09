@@ -19,14 +19,15 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from structlog.testing import capture_logs
 
 from app import notifier
+from app.core.constants import MSG_TYPE_THREAD_CLOSED
 from app.core.database import get_session_factory
 from app.engine.models import Notification
 from app.messaging.constants import OperatorKind, ThreadKind, ThreadStatus
 from app.messaging.models import Thread
 from app.messaging.processor import auto_close_idle_threads
 from app.messaging.status import set_status
-from app.messaging.threads import create_or_get_thread, post_message
-from app.notifier import TYPE_THREAD_CLOSED, consume_close_notifications
+from app.messaging.threads import create_or_get_thread_detailed, post_message
+from app.notifier import consume_close_notifications
 from tests.helpers import (
     create_recipient,
     create_section,
@@ -53,7 +54,7 @@ async def _closed_notice_count(factory: Factory, client: UUID) -> int:
             select(func.count())
             .select_from(Notification)
             .where(
-                Notification.type == TYPE_THREAD_CLOSED,
+                Notification.type == MSG_TYPE_THREAD_CLOSED,
                 Notification.target_value == str(client),
             )
         ) or 0
@@ -72,7 +73,7 @@ async def _make_section(
     """Committed section thread; returns (thread_id, section_id)."""
     async with factory() as s:
         section = await create_section(s, key=f"cn-{uuid4().hex[:8]}")
-        thread = await create_or_get_thread(
+        thread, _ = await create_or_get_thread_detailed(
             s, **intake_fields(), client=client,
             operator_kind=OperatorKind.SECTION, operator_value=section.id,
             kind=ThreadKind.TICKET, subject_type="practice", subject_id="s",
@@ -128,7 +129,7 @@ class TestCloseNotifyConsumer:
         client = await _new_recipient(factory)
         master = await _new_recipient(factory)
         async with factory() as s:
-            thread = await create_or_get_thread(
+            thread, _ = await create_or_get_thread_detailed(
                 s, **intake_fields(), client=client,
                 operator_kind=OperatorKind.USER, operator_value=master,
                 kind=ThreadKind.DM,

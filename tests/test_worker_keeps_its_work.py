@@ -84,7 +84,7 @@ from app.engine.models import (
 from app.messaging.constants import OperatorKind, ThreadKind
 from app.messaging.models import Thread
 from app.messaging.status import auto_close_idle_threads_batch
-from app.messaging.threads import create_or_get_thread, post_message
+from app.messaging.threads import create_or_get_thread_detailed, post_message
 from tests.helpers import (
     create_recipient,
     create_section,
@@ -1210,7 +1210,7 @@ async def _idle_thread() -> tuple[UUID, UUID]:
         await create_recipient(s, recipient_id=customer,
                                telegram_id=next_tx1_telegram_id())
         section = await create_section(s, key=f"tx3-{uuid4().hex[:8]}")
-        thread = await create_or_get_thread(
+        thread, _ = await create_or_get_thread_detailed(
             s, **intake_fields(), client=customer,
             operator_kind=OperatorKind.SECTION, operator_value=section.id,
             kind=ThreadKind.TICKET, subject_type="practice",

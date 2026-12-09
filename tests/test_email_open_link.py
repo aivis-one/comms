@@ -234,7 +234,7 @@ _SHEET = {
 
 @pytest.fixture
 def sheet() -> None:
-    registry.register_templates("en", _SHEET, source="unit-h")
+    registry.register_templates("en", _SHEET)
 
 
 def _email(provider: _Provider, open_url: str = _URL) -> EmailFormatter:
@@ -321,7 +321,7 @@ class TestNoLabelField:
         ) is None  # the pair: the field is truly absent
         registry.register_templates("en", {"unit_event": {"email": {
             "subject": "S", "body": "B [{button_text}] {open_link}",
-        }}}, source="unit-h-no-label")
+        }}})
         fields = await _send({"action": "go"})
         assert fields["text"] == f"B [] {_URL}/open/go"
 
@@ -337,7 +337,7 @@ class TestTheRegistryBuildsIt:
     async def test_the_option_decides(self, enabled: str, link: str) -> None:
         from app.engine.formatters import _build_email, _Factories
 
-        registry.register_templates("en", _SHEET, source="unit-h")
+        registry.register_templates("en", _SHEET)
         provider = _Provider()
         source = _settings(
             email_open_enabled=enabled,

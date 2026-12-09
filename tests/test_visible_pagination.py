@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.messaging.constants import OperatorKind, ThreadKind
 from app.messaging.models import Thread
 from app.messaging.operators import claim_thread, list_visible_threads
-from app.messaging.threads import create_or_get_thread
+from app.messaging.threads import create_or_get_thread_detailed
 from tests.helpers import (
     create_recipient,
     create_section,
@@ -35,7 +35,7 @@ async def _rid(session: AsyncSession) -> UUID:
 
 async def _section_thread(session: AsyncSession, client: UUID, i: int) -> UUID:
     section = await create_section(session, key=f"pg-{uuid4().hex[:8]}")
-    thread = await create_or_get_thread(
+    thread, _ = await create_or_get_thread_detailed(
         session, **intake_fields(), client=client,
         operator_kind=OperatorKind.SECTION, operator_value=section.id,
         kind=ThreadKind.TICKET, subject_type="practice", subject_id=str(i),
@@ -188,7 +188,7 @@ class TestOperatorScopePagination:
             mine.append(tid)
         # a foreign user thread (mastered by someone else) stays invisible
         other = await _rid(db_session)
-        await create_or_get_thread(
+        await create_or_get_thread_detailed(
             db_session, **intake_fields(), client=client,
             operator_kind=OperatorKind.USER, operator_value=other,
             kind=ThreadKind.DM,

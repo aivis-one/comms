@@ -351,7 +351,6 @@ def _profile(root: Path) -> Path:
 def startup_profile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root = _profile(tmp_path / "profile")
     monkeypatch.setattr(settings, "templates_dir", str(root))
-    monkeypatch.setattr(settings, "templates_overlay_dir", "")
     for flag in channel_flag_keys():
         monkeypatch.setattr(settings, flag.lower(), "false")
     return root

@@ -36,10 +36,8 @@ from app.core.config import settings
 from app.core.exceptions import ProfileError
 from app.profile.email_html import MAX_EMAIL_HTML_BYTES
 from app.profile.loader import (
-    FileOverlaySource,
     FileProfileSource,
     install_profile_from_settings,
-    load_overlay,
     load_profile,
     validate_profile,
     validate_texts,
@@ -170,7 +168,6 @@ class TestTheFrame:
 
 @pytest.fixture
 def deploy(monkeypatch: pytest.MonkeyPatch) -> Any:
-    monkeypatch.setattr(settings, "templates_overlay_dir", "")
     monkeypatch.setattr(settings, "languages", "en,ru")
     monkeypatch.setattr(settings, "default_language", "en")
     monkeypatch.setattr(settings, "login_email_enabled", "false")
@@ -291,15 +288,6 @@ class TestOnePath:
         with pytest.raises(ProfileError) as refused:
             deploy(root, texts)
         assert any(word in f for f in refused.value.findings)
-
-    def test_an_overlay_touches_no_frame(self, tmp_path: Path) -> None:
-        texts = _set(tmp_path)
-        profile = load_profile(FileProfileSource(_root(tmp_path), texts))
-        overlay = _write(tmp_path / "overlay", {
-            "en": {"email_frame": {"footer": "<p>x</p>"}},
-        })
-        with pytest.raises(ProfileError, match="email_frame"):
-            load_overlay(FileOverlaySource(overlay), profile)
 
 
 # =============================================================================

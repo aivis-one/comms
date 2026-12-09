@@ -42,7 +42,6 @@ from app.audience.models import Recipient
 from app.core.channels import (
     EMAIL_REGIONS,
     ChannelState,
-    channel_optional_keys,
     evaluate_channels,
 )
 from app.core.config import _EMAIL_API_BASE_URLS, Settings
@@ -295,79 +294,18 @@ class TestRegionIsDefaultedNotDeciding:
         assert source.email_api_base_url == _EMAIL_API_BASE_URLS[region]
 
     @pytest.mark.parametrize(
-        "region", ["eu-west", "europe", "EU", "us-east-1", " eu"],
+        "region", ["eu-west", "europe", "EU", "us-east-1", " eu", ""],
     )
     def test_unknown_region_refuses_startup(self, region: str) -> None:
         with pytest.raises(ValueError, match="EMAIL_MAILGUN_REGION"):
             _settings(email_mailgun_region=region)
 
-    def test_an_empty_region_means_the_default(self) -> None:
-        """A defaulted key has no empty state, so an empty value is a
-        key nobody wrote -- not a value and not a typo.
-
-        This is why the empty string is NOT in the refusal list above
-        (it was the one shape that list never carried): after the rule
-        it is a default, and a test that expected a refusal would pin
-        the opposite of the intended behaviour.
-        """
-        source = _settings(email_mailgun_region="")
-        assert source.email_mailgun_region == _settings().email_mailgun_region
-        # The pair to "startup was not refused": the value that came
-        # out is a real region and it resolves. Without it this test
-        # would also pass on a field that stayed empty.
-        assert source.email_mailgun_region in EMAIL_REGIONS
-        assert source.email_api_base_url == _EMAIL_API_BASE_URLS[
-            source.email_mailgun_region
-        ]
-
-    def test_an_empty_region_in_the_environment_means_the_default(
-        self, monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """The shape the defect actually had: the key spelled out in
-        the env with nothing after the '='. pydantic-settings stores
-        that as "" instead of falling back to the default -- a
-        constructor argument travels the same path afterwards, but only
-        this test reproduces what an integrator writes when they
-        uncomment a line and clear its value.
-
-        Before the rule, the empty value survived into the field and
-        the region -> base-address lookup raised a bare KeyError in the
-        WORKER, while the API -- which never reads the region -- kept
-        reporting the channel live.
-        """
-        monkeypatch.setenv("EMAIL_MAILGUN_REGION", "")
-        source = _settings()
-        assert source.email_mailgun_region in EMAIL_REGIONS
-        assert source.email_api_base_url == _EMAIL_API_BASE_URLS[
-            source.email_mailgun_region
-        ]
-
     def test_a_whitespace_region_still_refuses_startup(self) -> None:
-        """"Empty means unwritten" is about what was NOT written. A
-        space WAS written, and reading it as the default would swallow
+        """A space WAS written: reading it as the default would swallow
         an integrator's typo instead of naming it.
         """
         with pytest.raises(ValueError, match="EMAIL_MAILGUN_REGION"):
             _settings(email_mailgun_region="   ")
-
-    @pytest.mark.parametrize("key", channel_optional_keys())
-    def test_every_defaulted_key_reads_empty_as_unwritten(
-        self, key: str,
-    ) -> None:
-        """One rule, not a patch for the region: whichever defaulted
-        key a channel declares next is carried by the same
-        normalization, because the list it walks IS this registry.
-        """
-        name = key.lower()
-        assert getattr(_settings(**{name: ""}), name) == getattr(
-            _settings(), name,
-        )
-        # The pair: "the two agree" says nothing if both are "". From
-        # P5-2 to W4-2 one defaulted key had "" AS its default, and the
-        # pair was what that default meant; W4-2 replaced it with the seam
-        # of the product's storage, which is no key of a channel. Every
-        # defaulted key left has a default of its own.
-        assert getattr(_settings(), name) != ""
 
     def test_an_unknown_region_is_not_read_while_email_is_off(self) -> None:
         """Was test_unknown_region_refuses_even_without_the_channel: a

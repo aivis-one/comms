@@ -41,7 +41,6 @@ def _settle_environment() -> None:
     os.environ.pop("COMMS_PROCESS", None)
     os.environ["DATABASE_URL"] = "postgresql+asyncpg://openapi@localhost/openapi"
     os.environ["COMMS_SERVICE_TOKEN"] = "openapi-generator"
-    os.environ["COMMS_SERVICE_TOKEN_NEXT"] = ""
     os.environ["LANGUAGES"] = "en"
     os.environ["DEFAULT_LANGUAGE"] = "en"
 

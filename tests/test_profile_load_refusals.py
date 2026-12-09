@@ -17,7 +17,6 @@
 #   P4  title and body checked apart                -> TestTelegramMarkup
 #   P5  an unsupported tag let through              -> TestTheParser
 #   P6  an end tag of another tag let through       -> TestTheParser
-#   P7  the overlay's text not checked              -> TestTelegramMarkup
 #   P8  no warning for an unknown directory         -> TestTheProfileDirectory
 #   P9  a .yml in templates/ let through            -> TestTheProfileDirectory
 #   P10 a file in the profile's root refused        -> TestTheProfileDirectory
@@ -33,12 +32,7 @@ import yaml
 from structlog.testing import capture_logs
 
 from app.core.exceptions import ProfileError
-from app.profile.loader import (
-    FileOverlaySource,
-    FileProfileSource,
-    load_overlay,
-    load_profile,
-)
+from app.profile.loader import FileProfileSource, load_profile
 from app.profile.telegram_html import telegram_html_problem
 
 _FIXTURE = Path(__file__).resolve().parent / "fixtures" / "profile"
@@ -90,22 +84,10 @@ class TestBlankBaseText:
         load_profile(FileProfileSource(
             _profile(tmp_path, unit_event__telegram__title=" T ")))
 
-    def test_the_pair_the_overlay_keeps_its_own_words(self, tmp_path: Path) -> None:
-        """The overlay's blank text is refused as before, by its own
-        sentence."""
-        base = load_profile(FileProfileSource(_profile(tmp_path)))
-        overlay = tmp_path / "overlay"
-        overlay.mkdir()
-        (overlay / "en.yaml").write_text(
-            'unit_event: {telegram: {title: ""}}', encoding="utf-8")
-        with pytest.raises(ProfileError) as caught:
-            load_overlay(FileOverlaySource(overlay), base)
-        assert "is blank; an overlay text replaces the base text" in str(caught.value)
-
 
 class TestTelegramMarkup:
     """Item 2: the telegram title and body, as they are sent together,
-    in HTML Telegram parses -- or the profile is refused. P3, P4, P7."""
+    in HTML Telegram parses -- or the profile is refused. P3, P4."""
 
     @pytest.mark.parametrize(("changes", "words"), [
         ({"unit_event__telegram__body": "<b>{body}"}, 'start tag "b"'),
@@ -152,25 +134,6 @@ class TestTelegramMarkup:
     ) -> None:
         load_profile(FileProfileSource(_profile(
             tmp_path, unit_event__telegram__body=body)))
-
-    def test_the_overlay_text_is_checked_over_the_base(
-        self, tmp_path: Path,
-    ) -> None:
-        # The ru body closes the tag as well, for the base to load under
-        # the chain check (see test_a_tag_across_title_and_body_loads).
-        base = load_profile(FileProfileSource(_profile(
-            tmp_path, ru={"unit_event__telegram__body": "{body}</i>"},
-            unit_event__telegram__title="<i>{title}",
-            unit_event__telegram__body="{body}</i>",
-        )))
-        overlay = tmp_path / "overlay"
-        overlay.mkdir()
-        (overlay / "en.yaml").write_text(
-            'unit_event: {telegram: {body: "{body}!"}}', encoding="utf-8")
-        with pytest.raises(ProfileError) as caught:
-            load_overlay(FileOverlaySource(overlay), base)
-        assert "unit_event.telegram.title+body" in str(caught.value)
-        assert 'no end tag for the start tag "i"' in str(caught.value)
 
 
 class TestTheParser:

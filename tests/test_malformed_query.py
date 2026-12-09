@@ -52,7 +52,7 @@ from app.api.paging import encode_cursor, encode_seq_cursor
 from app.core.database import get_session_factory
 from app.main import app
 from app.messaging.constants import OperatorKind, ThreadKind
-from app.messaging.threads import create_or_get_thread
+from app.messaging.threads import create_or_get_thread_detailed
 from app.transport.events import parse_event
 from app.transport.handlers import handle_event
 from tests.helpers import create_recipient, intake_fields
@@ -114,7 +114,7 @@ async def world() -> _World:
         client = await create_recipient(session)
         operator = await create_recipient(session)
         await session.commit()
-        thread = await create_or_get_thread(
+        thread, _ = await create_or_get_thread_detailed(
             session,
             **intake_fields(),
             client=client.id,

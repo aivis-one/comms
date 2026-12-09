@@ -928,7 +928,7 @@ async def create_thread(
     if not created and thread.idempotency_key == key:
         # THE SAME KEY LOST THE RACE ON THE DEDUP INDEX (REV-3): Postgres
         # may report the conversation's own unique index before the
-        # key's, and create_or_get_thread then answers "found" with the
+        # key's, and create_or_get_thread_detailed then answers "found" with the
         # thread a concurrent request with THIS key inserted. That is the
         # key's business, not the dedup's: the key's rule (_replay) --
         # the same request is the creating request again (`created:

@@ -64,7 +64,6 @@ from app.messaging.read_state import (
 from app.messaging.status import auto_close_idle_threads_batch, set_status
 from app.messaging.threads import (
     _select_by_dedup_key,
-    create_or_get_thread,
     create_or_get_thread_detailed,
     post_message,
 )
@@ -107,7 +106,7 @@ async def _ticket(
 ) -> UUID:
     customer = customer or await _recipient()
     async with get_session_factory()() as s:
-        thread = await create_or_get_thread(
+        thread, _ = await create_or_get_thread_detailed(
             s, **intake_fields(), client=customer,
             operator_kind=OperatorKind.SECTION, operator_value=await _section(),
             kind=ThreadKind.TICKET, subject_type="practice",

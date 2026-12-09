@@ -20,7 +20,6 @@
 # MUTATIONS these tests were written against (each turns one red):
 #   R1  a field stands as "1" again                 -> TestTheMarkupAsSent
 #   R2  title and body from one locale              -> TestTheMarkupAsSent
-#   R3  the overlay checked without the chain       -> TestTheMarkupAsSent
 #   R4  keys not escaped                            -> TestKeysAreEscaped
 #   R5  no ceiling                                  -> TestDurations
 #   R6  the ceiling compared with >=                -> TestDurations
@@ -42,10 +41,8 @@ from app.core.exceptions import ProfileError
 from app.engine.formatters import TelegramFormatter
 from app.engine.models import Notification
 from app.profile.loader import (
-    FileOverlaySource,
     FileProfileSource,
     _check_answer_keep,
-    load_overlay,
     load_profile,
 )
 from app.profile.registry import registry
@@ -137,28 +134,6 @@ class TestTheMarkupAsSent:
             "en": _telegram(title="<i>{title}", body="{body}</i>"),
             "ru": _telegram(title="<i>{title}", body="{body}</i>"),
         })))
-
-    def test_an_en_overlay_breaks_ru_through_the_chain(
-        self, tmp_path: Path,
-    ) -> None:
-        """The overlay replaces the en body; ru takes it by the chain over
-        its own title -- checked over the base, for every locale."""
-        base = load_profile(FileProfileSource(_profile(tmp_path, {
-            "en": _telegram(title="<b>{title}", body="{body}</b>"),
-            "ru": _telegram(title="<b>{title}"),
-        })))
-        overlay = tmp_path / "overlay"
-        overlay.mkdir()
-        (overlay / "en.yaml").write_text(
-            'unit_event: {telegram: {title: "{title}", body: "{body}"}}',
-            encoding="utf-8",
-        )
-        with pytest.raises(ProfileError) as caught:
-            load_overlay(FileOverlaySource(overlay), base)
-        refusal = str(caught.value)
-        assert "overlay en.yaml" in refusal
-        assert "for a ru recipient" in refusal
-        assert 'no end tag for the start tag "b"' in refusal
 
 
 class TestKeysAreEscaped:

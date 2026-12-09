@@ -67,7 +67,7 @@ from app.messaging.operators import (
     list_visible_threads,
 )
 from app.messaging.rows import take_thread
-from app.messaging.threads import create_or_get_thread, post_message
+from app.messaging.threads import create_or_get_thread_detailed, post_message
 from app.notifier import notify_new_message
 from tests.helpers import (
     create_recipient,
@@ -132,7 +132,7 @@ async def _remove(section: _Section, operator: UUID, s: AsyncSession) -> None:
 async def _ticket(section: _Section, *, holder: UUID | None = None) -> UUID:
     customer = await _recipient()
     async with get_session_factory()() as s:
-        thread = await create_or_get_thread(
+        thread, _ = await create_or_get_thread_detailed(
             s, **intake_fields(), client=customer,
             operator_kind=OperatorKind.SECTION, operator_value=section.id,
             kind=ThreadKind.TICKET, subject_type="practice",

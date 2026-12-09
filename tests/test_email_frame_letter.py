@@ -14,7 +14,7 @@ per single line break, escaped) -- also when `html` does not render;
 letter's, {app_url} EMAIL_OPEN_URL with the option on and "" off;
 {frame_<name>} a string by the chain of the texts. The frame and its
 strings live in the registry: installed by install_profile, cleared by
-reset, untouched by the overlay. ESCAPING as Telegram's: the markup of
+reset. ESCAPING as Telegram's: the markup of
 the frame, of a string, of `html` as it is, every value escaped -- in
 text and in attributes; comms' own variables win over action_data's.
 THE STRINGS -- optional by one rule: a variable not there, null or ""
@@ -49,8 +49,6 @@ from app.engine.formatters import (
 )
 from app.profile.loader import (
     FileProfileSource,
-    TextOverlay,
-    install_overlay,
     install_profile,
     load_profile,
 )
@@ -89,9 +87,7 @@ _TRACKING = [
 
 
 def _sheet(locale: str = "en", **fields: str) -> None:
-    registry.register_templates(
-        locale, {"unit_event": {"email": dict(fields)}}, source="unit-m2",
-    )
+    registry.register_templates(locale, {"unit_event": {"email": dict(fields)}})
 
 
 def _frame(
@@ -363,11 +359,6 @@ class TestTheRegistry:
         assert registry.frame_string("en", "footer") == (
             profile.email_frame_strings["en"]["footer"]
         )
-        # The overlay leaves it as it is.
-        install_overlay(TextOverlay(root="unit", templates={
-            "en": {"unit_event": {"email": {"subject": "O"}}},
-        }))
-        assert registry.email_frame() == profile.email_frame
         # Reset clears it.
         registry.reset()
         assert registry.email_frame() is None

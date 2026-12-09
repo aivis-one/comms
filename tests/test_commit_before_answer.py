@@ -74,7 +74,7 @@ from app.messaging.models import (
     ThreadReadState,
 )
 from app.messaging.operators import claim_thread
-from app.messaging.threads import create_or_get_thread, post_message
+from app.messaging.threads import create_or_get_thread_detailed, post_message
 from app.transport import consumer as consumer_module
 from app.transport.consumer import StreamConsumer
 from tests.helpers import (
@@ -262,7 +262,7 @@ async def _section(key: str | None = None) -> UUID:
 async def _ticket(*, holder: UUID | None = None) -> tuple[UUID, UUID]:
     customer = await _recipient()
     async with get_session_factory()() as s:
-        thread = await create_or_get_thread(
+        thread, _ = await create_or_get_thread_detailed(
             s, **intake_fields(), client=customer,
             operator_kind=OperatorKind.SECTION, operator_value=await _section(),
             kind=ThreadKind.TICKET, subject_type="practice",

@@ -79,7 +79,7 @@ async def mark_read(
     its outbox has users that exist for it and not yet for comms, and
     a read pointer for one of them is a plain request. So: a missing
     recipient is a clean 404, symmetric with how operators.claim
-    validates the assignee referent and how create_or_get_thread
+    validates the assignee referent and how create_or_get_thread_detailed
     validates client / operator.
 
     THE THREAD IS TAKEN, FOR KEY SHARE (TK-2): a pointer is a child of

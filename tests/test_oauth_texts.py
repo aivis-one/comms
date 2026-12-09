@@ -169,7 +169,6 @@ class TestTheCoverage:
         assert validated  # the pair: something to say
         monkeypatch.setattr(settings, "templates_dir", str(root))
         monkeypatch.setattr(settings, "templates_texts_dir", str(texts))
-        monkeypatch.setattr(settings, "templates_overlay_dir", "")
         monkeypatch.setattr(settings, "languages", "en,ru")
         monkeypatch.setattr(settings, "oauth_enabled", "true")
         try:
@@ -189,7 +188,6 @@ class TestTheCoverage:
         root = make_profile(tmp_path / "p", VELO, {"en": page_texts("en"), "ru": ru})
         monkeypatch.setattr(settings, "templates_dir", str(root))
         monkeypatch.setattr(settings, "templates_texts_dir", "")
-        monkeypatch.setattr(settings, "templates_overlay_dir", "")
         monkeypatch.setattr(settings, "languages", "en,ru")
         monkeypatch.setattr(settings, "oauth_enabled", "true")
         try:

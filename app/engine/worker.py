@@ -21,15 +21,11 @@
 # app.messaging.
 # =============================================================================
 
-import structlog
-
 from app.core.config import settings
 from app.engine.processor import (
     expire_overdue_notifications,
     purge_expired_llm_answers,
 )
-
-logger = structlog.get_logger()
 
 
 async def run_engine_maintenance() -> int:

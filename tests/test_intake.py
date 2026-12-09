@@ -503,9 +503,9 @@ class TestTwoFingerprints:
         sender = await create_recipient(db_session)
         client = await create_recipient(db_session)
         from app.messaging.constants import OperatorKind, ThreadKind
-        from app.messaging.threads import create_or_get_thread, post_message
+        from app.messaging.threads import create_or_get_thread_detailed, post_message
 
-        thread = await create_or_get_thread(
+        thread, _ = await create_or_get_thread_detailed(
             db_session,
                 **intake_fields(), client=client.id, operator_kind=OperatorKind.USER,
             operator_value=sender.id, kind=ThreadKind.DM,

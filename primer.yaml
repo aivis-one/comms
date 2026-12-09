@@ -14,10 +14,6 @@
 # from keys of this file by compose (W1-2): DATABASE_URL from
 # POSTGRES_PASSWORD, REDIS_URL from COMMS_EVENTS_PASSWORD.
 #
-# Not here, on purpose: COMMS_SERVICE_TOKEN_NEXT -- the machine has no
-# change of key yet (Primer's letter of 12.11); comms accepts it when set,
-# nothing sets it.
-#
 # The machine this file needs: 0.1.21 or newer -- the first whose loader
 # takes `secret` of a derived value (TELEGRAM_BOT_ID below); an older one
 # refuses the file. The schema has no field for it: the contract says so

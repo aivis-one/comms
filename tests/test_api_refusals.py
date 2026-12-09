@@ -64,7 +64,7 @@ from app.forgetting import forget_recipient
 from app.main import app
 from app.messaging.constants import OperatorKind, ThreadKind
 from app.messaging.models import Section
-from app.messaging.threads import create_or_get_thread
+from app.messaging.threads import create_or_get_thread_detailed
 from app.profile.registry import registry
 from app.transport.events import parse_event
 from tests.helpers import (
@@ -608,7 +608,7 @@ class TestClaimRefusals:
         async with get_session_factory()() as s:
             section = await create_section(s, key=f"api2-{uuid4().hex[:8]}")
             await declare_member(s, section, member)
-            thread = await create_or_get_thread(
+            thread, _ = await create_or_get_thread_detailed(
                 s, **intake_fields(), client=customer,
                 operator_kind=OperatorKind.SECTION, operator_value=section.id,
                 kind=ThreadKind.TICKET, subject_type="practice",
@@ -626,7 +626,7 @@ class TestClaimRefusals:
     async def test_a_user_thread(self, client: AsyncClient) -> None:
         master, customer = await _recipient(), await _recipient()
         async with get_session_factory()() as s:
-            thread = await create_or_get_thread(
+            thread, _ = await create_or_get_thread_detailed(
                 s, **intake_fields(), client=customer,
                 operator_kind=OperatorKind.USER, operator_value=master,
                 kind=ThreadKind.DM,

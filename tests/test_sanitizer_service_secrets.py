@@ -4,18 +4,16 @@
 #
 # SEC-1 held the repr of the settings to the secrets read from DATA
 # (tests/test_settings_secrets.py); the sanitizer kept a list written
-# from memory, and two secrets of the service passed it whole:
-#   - COMMS_SERVICE_TOKEN_NEXT -- its name ends in `next`, not in a
-#     credential word;
-#   - LLM_KEY_SETS -- its name ends in `sets`, and its value is a JSON
-#     object of sets whose `key` is any string the operator was given,
-#     not only the `sk-` shape; even under a known name, an unquoted
-#     value was cut at its first `,` `]` or `}`, and the JSON after it
-#     stayed.
+# from memory, and a secret of the service passed it whole:
+# LLM_KEY_SETS -- its name ends in `sets`, and its value is a JSON
+# object of sets whose `key` is any string the operator was given, not
+# only the `sk-` shape; even under a known name, an unquoted value was
+# cut at its first `,` `]` or `}`, and the JSON after it stayed.
 # Here:
-#   - TestTheTwoForms: both secrets, in every form the current token is
-#     hidden in, and the value of LLM_KEY_SETS as the environment holds it
-#     (app/core/channels.py parse_llm_key_sets: an object of sets);
+#   - TestTheTwoForms: the token in every form it is hidden in, the name
+#     of LLM_KEY_SETS as a field of the log, and its value as the
+#     environment holds it (app/core/channels.py parse_llm_key_sets: an
+#     object of sets);
 #   - TestTheGuard: every secret of the instance, by the data SEC-1 reads,
 #     written as NAME=<value>, comes out without its value -- a new secret
 #     whose name the sanitizer does not know is red without an edit here;
@@ -23,8 +21,6 @@
 #
 # MUTATIONS these tests were written against (each turns the test
 # named red):
-#   M1  comms_service_token_next out of _KEY        -> TestTheTwoForms,
-#                                                      TestTheGuard
 #   M2  llm_key_sets out of _KEY                    -> TestTheTwoForms,
 #                                                      TestTheGuard
 #   M3  no branch for a value opening with [ or {   -> TestTheTwoForms
@@ -105,19 +101,14 @@ _TOKEN_FORMS = [
 
 class TestTheTwoForms:
     @pytest.mark.parametrize("form", _TOKEN_FORMS)
-    @pytest.mark.parametrize(
-        "name", ["COMMS_SERVICE_TOKEN", "COMMS_SERVICE_TOKEN_NEXT",
-                 "comms_service_token_next"],
-    )
-    def test_the_next_token_as_the_current_one(self, name: str, form: str) -> None:
-        """The current token is the pair: the form is one the sanitizer
-        hides at all."""
+    @pytest.mark.parametrize("name", ["COMMS_SERVICE_TOKEN"])
+    def test_the_token_in_every_form(self, name: str, form: str) -> None:
         cleaned = _once(form.format(n=name, v=_SECRET))
         assert _SECRET not in cleaned
         assert name in cleaned and "[redacted]" in cleaned
 
     @pytest.mark.parametrize(
-        "name", ["COMMS_SERVICE_TOKEN_NEXT", "LLM_KEY_SETS", "llm_key_sets"],
+        "name", ["LLM_KEY_SETS", "llm_key_sets"],
     )
     def test_a_field_of_the_log_by_its_name(self, name: str) -> None:
         assert is_secret_name(name)
@@ -195,7 +186,7 @@ class TestTheTwoForms:
         assert _once("LLM_KEY_SETS=[redacted] then") == "LLM_KEY_SETS=[redacted] then"
 
     @pytest.mark.parametrize(
-        "text", ["LLM_KEY_SETS=", "COMMS_SERVICE_TOKEN_NEXT=", "LLM_KEY_SETS= "],
+        "text", ["LLM_KEY_SETS=", "LLM_KEY_SETS= "],
     )
     def test_no_value_nothing_to_take(self, text: str) -> None:
         assert sanitize_text(text) == text
@@ -266,7 +257,7 @@ class TestTheGuard:
 class TestNotASecret:
     @pytest.mark.parametrize("name", [
         "next_cursor", "keys", "idempotency_key", "correlation_key",
-        "key_sets", "token_next", "token_status", "comms_service_token_next_at",
+        "key_sets", "token_next", "token_status",
         "llm_key_sets_count", "llm_sets",
     ])
     def test_a_name(self, name: str) -> None:
@@ -289,7 +280,6 @@ class TestNotASecret:
         "{'key_id': 'k', 'keyword': 'w'}",
         '"key": 7',
         "GET /api/v1/notifications/by-key?key=k-1 HTTP/1.1",
-        "COMMS_SERVICE_TOKEN_NEXT is set without COMMS_SERVICE_TOKEN",
         "LLM_KEY_SETS on this deploy does not define the set",
     ])
     def test_a_text(self, text: str) -> None:

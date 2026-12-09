@@ -42,8 +42,7 @@ API_TITLE = "COMMS Service"
 API_DESCRIPTION = (
     "The internal API of comms, for the product's backend alone.\n\n"
     "EVERY ROUTE TAKES THE SERVICE TOKEN, `Authorization: Bearer "
-    "<COMMS_SERVICE_TOKEN>` (the next token, COMMS_SERVICE_TOKEN_NEXT, is "
-    "taken beside it while they are rotated). Without it: 401 "
+    "<COMMS_SERVICE_TOKEN>`. Without it: 401 "
     "`unauthorized`, before anything else of the request is read -- an "
     "unknown path or method included.\n\n"
     "WHAT COMMS TAKES ON TRUST. comms checks the token and nothing else: "
@@ -179,7 +178,7 @@ def openapi_document(app: FastAPI) -> dict[str, Any]:
         _SECURITY_SCHEME: {
             "type": "http",
             "scheme": "bearer",
-            "description": "COMMS_SERVICE_TOKEN (or COMMS_SERVICE_TOKEN_NEXT).",
+            "description": "COMMS_SERVICE_TOKEN.",
         },
     }
     document["security"] = [{_SECURITY_SCHEME: []}]

@@ -18,7 +18,7 @@ from app.core.exceptions import NotFoundError, ValidationError
 from app.messaging.constants import OperatorKind, ThreadKind
 from app.messaging.models import Message, Thread
 from app.messaging.operators import SubjectRef, claim_thread, retag_thread
-from app.messaging.threads import create_or_get_thread, post_message
+from app.messaging.threads import create_or_get_thread_detailed, post_message
 from tests.helpers import (
     create_recipient,
     create_section,
@@ -39,7 +39,7 @@ async def _make_section_thread(
     subject_id: str,
     client_id: UUID,
 ) -> Thread:
-    return await create_or_get_thread(
+    thread, _ = await create_or_get_thread_detailed(
         session, **intake_fields(),
         client=client_id,
         operator_kind=OperatorKind.SECTION,
@@ -48,6 +48,7 @@ async def _make_section_thread(
         subject_type="practice",
         subject_id=subject_id,
     )
+    return thread
 
 
 class TestRetagSection:
@@ -146,7 +147,7 @@ class TestRetagFrozen:
         client = await _rid(db_session)
         master = await _rid(db_session)
         section = await create_section(db_session, key="rt-frozen")
-        user_thread = await create_or_get_thread(
+        user_thread, _ = await create_or_get_thread_detailed(
             db_session, **intake_fields(), client=client,
             operator_kind=OperatorKind.USER, operator_value=master,
             kind=ThreadKind.DM,

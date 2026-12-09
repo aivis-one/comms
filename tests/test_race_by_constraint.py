@@ -79,7 +79,6 @@ from app.messaging.models import Message, Thread
 from app.messaging.operators import SubjectRef, retag_thread
 from app.messaging.threads import (
     _DEDUP_INDEX_NAMES,
-    create_or_get_thread,
     create_or_get_thread_detailed,
 )
 from tests.helpers import (
@@ -419,7 +418,7 @@ class TestEachWritersOwnRace:
     async def test_post_messages(self) -> None:
         client, operator = await _committed_pair()
         async with get_session_factory()() as session:
-            thread = await create_or_get_thread(
+            thread, _ = await create_or_get_thread_detailed(
                 session, **intake_fields(), client=client,
                 operator_kind=OperatorKind.USER, operator_value=operator,
                 kind=ThreadKind.TICKET,
@@ -467,12 +466,12 @@ class TestEachWritersOwnRace:
             for n in (1, 2)
         ]
         taken, moving = [
-            await create_or_get_thread(
+            (await create_or_get_thread_detailed(
                 db_session, **intake_fields(), client=client,
                 operator_kind=OperatorKind.SECTION, operator_value=section.id,
                 kind=ThreadKind.TICKET, subject_type="practice",
                 subject_id=subject,
-            )
+            ))[0]
             for section, subject in zip(sections, ("p1", "p2"), strict=True)
         ]
         with pytest.raises(ValidationError, match="duplicate"):

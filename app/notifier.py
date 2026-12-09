@@ -61,17 +61,6 @@ logger = structlog.get_logger()
 
 _CLOSE_NOTIFY_BATCH_SIZE = 500
 
-# -- Abstract chat notification TYPE keys comms emits. The profile
-# attaches a preference category to each; this service reads that
-# category out of the registry at gate time and never compares it to a
-# name of its own. Canonical home is app/core/constants.py
-# (Release-Hardening: the profile loader validates the same three keys
-# at startup and must not import this module); the legacy TYPE_* names
-# stay as the stable notifier API. --
-TYPE_PARTICIPANT_MESSAGE = MSG_TYPE_PARTICIPANT_MESSAGE
-TYPE_SUPPORT_MESSAGE = MSG_TYPE_SUPPORT_MESSAGE
-TYPE_THREAD_CLOSED = MSG_TYPE_THREAD_CLOSED
-
 # Navigational action for the inbox deep-link (comms-defined name; the
 # product proxy interprets it). Phase 3a deep-link encoding carries AT
 # MOST ONE param, <= 64 chars: "open_thread" (11) + "__" + a UUID fits.
@@ -234,7 +223,7 @@ async def notify_new_message(
             thread=thread,
             message=message,
             recipient=thread.client,
-            type_key=TYPE_PARTICIPANT_MESSAGE,
+            type_key=MSG_TYPE_PARTICIPANT_MESSAGE,
         )
         if participant is not None:
             created.append(participant)
@@ -245,7 +234,7 @@ async def notify_new_message(
             thread=thread,
             message=message,
             recipient=thread.assignee,
-            type_key=TYPE_SUPPORT_MESSAGE,
+            type_key=MSG_TYPE_SUPPORT_MESSAGE,
         )
         if support is not None:
             created.append(support)
@@ -282,7 +271,7 @@ async def notify_new_message(
                 thread=thread,
                 message=message,
                 recipient=operator,
-                type_key=TYPE_SUPPORT_MESSAGE,
+                type_key=MSG_TYPE_SUPPORT_MESSAGE,
             )
             if pooled is not None:
                 created.append(pooled)
@@ -303,7 +292,7 @@ async def _emit_close_notification(
     """
     key = _close_idempotency_key(thread.id, when)
     fields = {
-        "type": TYPE_THREAD_CLOSED,
+        "type": MSG_TYPE_THREAD_CLOSED,
         "title": _THREAD_CLOSED_TITLE,
         "body": _THREAD_CLOSED_BODY,
         "target_type": TargetType.USER.value,

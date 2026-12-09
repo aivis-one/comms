@@ -459,7 +459,6 @@ class TestTheStart:
         self, monkeypatch: pytest.MonkeyPatch, enabled: str, refused: bool,
     ) -> None:
         monkeypatch.setattr(settings, "templates_dir", str(_FIXTURE))
-        monkeypatch.setattr(settings, "templates_overlay_dir", "")
         monkeypatch.setattr(settings, "login_email_enabled", enabled)
         registry.reset()
         if refused:

@@ -27,8 +27,8 @@ import pytest
 from sqlalchemy import select, text
 
 from app.core.database import get_session_factory
+from app.engine.constants import ACTIVE_STATUSES
 from app.engine.models import Notification
-from app.engine.service import _ACTIVE_STATUSES
 
 _INDEX = "ix_notifications_correlation"
 _JOBS = 20_000
@@ -41,7 +41,7 @@ def _cancel_sql() -> str:
         .where(
             Notification.type.in_(_TYPES),
             Notification.correlation == "practice:7",
-            Notification.status.in_(_ACTIVE_STATUSES),
+            Notification.status.in_(ACTIVE_STATUSES),
         )
         .order_by(Notification.id)
         .with_for_update()

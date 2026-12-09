@@ -2,7 +2,7 @@
 # E -- the inbox's own sheet: in_app title and body, per recipient
 # =============================================================================
 #
-# The loader takes an in_app sheet (base and overlay), checked as every
+# The loader takes an in_app sheet, checked as every
 # channel's; app/engine/formatters.py InAppFormatter renders it for the
 # recipient at the send, kept in in_app_texts (migration 0047) in the
 # transaction of the SENT -- and again when the delivery is closed from
@@ -12,7 +12,6 @@
 #
 # MUTATIONS these tests were written against (each turns one red):
 #   E1  the base refuses an in_app sheet again       -> TestTheSheet
-#   E2  the overlay refuses an in_app sheet          -> TestTheSheet
 #   E3  an in_app leaf goes unchecked                -> TestTheSheet
 #       (the set of texts of D reads it as the profile does: TestTheSheet)
 #   E4  rendered in the default language, not theirs -> TestTheInbox
@@ -69,18 +68,14 @@ from app.engine.models import (
 )
 from app.engine.processor import process_pending_notifications
 from app.engine.service import create_notification, list_recipient_deliveries
-from app.engine.template_engine import explain_texts
 from app.profile.loader import (
-    FileOverlaySource,
     FileProfileSource,
-    install_overlay,
     install_profile,
-    load_overlay,
     load_profile,
     texts_coverage_problems,
     validate_texts,
 )
-from app.profile.registry import TextLayer, registry
+from app.profile.registry import registry
 from tests.conftest import FIXTURE_PROFILE_DIR
 from tests.helpers import add_to_group, intake_fields, sql_shape
 from tests.test_transition_journal import _open_gates, _poisoned_rollup
@@ -244,25 +239,6 @@ class TestTheSheet:
         templates = {"en": {"e_inbox": {"in_app": {"title": "t"}}}}
         (missing,) = texts_coverage_problems(templates, ["en", "ru"])
         assert "ru.yaml: e_inbox.in_app is missing" in missing
-
-    def test_the_overlay_replaces_an_in_app_leaf(self, tmp_path: Path) -> None:
-        base_dir = _profile(tmp_path)
-        overlay_dir = tmp_path / "overlay"
-        overlay_dir.mkdir()
-        (overlay_dir / "en.yaml").write_text(
-            'e_inbox: {in_app: {title: "OVL {who}"}}', encoding="utf-8",
-        )
-        base = load_profile(FileProfileSource(base_dir))
-        overlay = load_overlay(FileOverlaySource(overlay_dir), base)
-        registry.reset()
-        try:
-            install_profile(base)
-            install_overlay(overlay)
-            texts = explain_texts("e_inbox", "in_app")
-            assert texts["title"].layer is TextLayer.OVERLAY
-            assert texts["body"].layer is TextLayer.PROFILE
-        finally:
-            registry.reset()
 
 
 # -----------------------------------------------------------------------------

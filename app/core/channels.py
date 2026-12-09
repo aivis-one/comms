@@ -728,13 +728,14 @@ def evaluate_channels(
         missing = [k for k in spec.keys if k not in present]
         malformed: list[str] = []
         # Defaulted keys are never missing, but a spelled-out value of
-        # the wrong shape is still a refusal.
+        # the wrong shape is still a refusal -- an empty one included: a
+        # defaulted key has no empty state.
         checked = present + [
-            k for k in spec.optional_validators if values.get(k) or ""
+            k for k in spec.optional_validators if values.get(k) is not None
         ]
         for key in checked:
             value = values[key] or ""
-            if value.strip() == "":
+            if value and value.strip() == "":
                 malformed.append(f"{key} consists only of whitespace")
                 continue
             validator = spec.validators.get(key) or (

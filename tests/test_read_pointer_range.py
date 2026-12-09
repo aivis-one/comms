@@ -21,7 +21,7 @@ from httpx import AsyncClient
 
 from app.core.database import get_session_factory
 from app.messaging.constants import OperatorKind, ThreadKind
-from app.messaging.threads import create_or_get_thread
+from app.messaging.threads import create_or_get_thread_detailed
 from tests.helpers import create_recipient, intake_fields
 
 
@@ -30,7 +30,7 @@ async def _thread() -> tuple[UUID, UUID]:
         client = await create_recipient(session)
         operator = await create_recipient(session)
         await session.commit()
-        thread = await create_or_get_thread(
+        thread, _ = await create_or_get_thread_detailed(
             session,
             **intake_fields(),
             client=client.id,

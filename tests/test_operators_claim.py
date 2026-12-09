@@ -20,7 +20,7 @@ from app.core.exceptions import NotFoundError
 from app.messaging.constants import OperatorKind, ThreadKind
 from app.messaging.models import Thread
 from app.messaging.operators import claim_thread, resolve_operator
-from app.messaging.threads import create_or_get_thread
+from app.messaging.threads import create_or_get_thread_detailed
 from tests.helpers import (
     create_recipient,
     create_section,
@@ -38,7 +38,7 @@ async def _section_thread(session: AsyncSession) -> UUID:
     """An unassigned section thread (claimable)."""
     client_id = await _recipient(session)
     section = await create_section(session, key=f"sec-{uuid4().hex[:8]}")
-    thread = await create_or_get_thread(
+    thread, _ = await create_or_get_thread_detailed(
         session, **intake_fields(),
         client=client_id,
         operator_kind=OperatorKind.SECTION,
@@ -77,7 +77,7 @@ class TestUserThreadPreAssign:
     ) -> None:
         client_id = await _recipient(db_session)
         master_id = await _recipient(db_session)
-        thread = await create_or_get_thread(
+        thread, _ = await create_or_get_thread_detailed(
             db_session, **intake_fields(),
             client=client_id,
             operator_kind=OperatorKind.USER,
@@ -128,7 +128,7 @@ class TestClaim:
         IS NULL` miss, so claim returns False and the master stays."""
         client_id = await _recipient(db_session)
         master_id = await _recipient(db_session)
-        thread = await create_or_get_thread(
+        thread, _ = await create_or_get_thread_detailed(
             db_session, **intake_fields(),
             client=client_id,
             operator_kind=OperatorKind.USER,
@@ -167,7 +167,7 @@ class TestConcurrentClaim:
                     telegram_id=next_phase4b_telegram_id(),
                 )
             section = await create_section(session, key="race-sec")
-            thread = await create_or_get_thread(
+            thread, _ = await create_or_get_thread_detailed(
                 session, **intake_fields(),
                 client=client_id,
                 operator_kind=OperatorKind.SECTION,

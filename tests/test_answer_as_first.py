@@ -41,7 +41,7 @@ from app.core.exceptions import IdempotencyConflictError
 from app.messaging.constants import OperatorKind, ThreadKind
 from app.messaging.membership import set_membership
 from app.messaging.models import Thread
-from app.messaging.threads import create_or_get_thread
+from app.messaging.threads import create_or_get_thread_detailed
 from tests.helpers import (
     create_recipient,
     create_section,
@@ -65,7 +65,7 @@ async def _section_thread() -> tuple[UUID, str, UUID]:
         section = await create_section(session, key=key)
         await declare_member(session, section, operator.id)
         await session.commit()
-        thread = await create_or_get_thread(
+        thread, _ = await create_or_get_thread_detailed(
             session,
             **intake_fields(),
             client=client.id,
@@ -129,7 +129,7 @@ class TestClaim:
             customer = await create_recipient(session)
             master = await create_recipient(session)
             await session.commit()
-            thread = await create_or_get_thread(
+            thread, _ = await create_or_get_thread_detailed(
                 session,
                 **intake_fields(),
                 client=customer.id,

@@ -21,8 +21,8 @@
 #   the target_type column does not already carry.
 #
 # EXTENSIBILITY:
-#   New target types register via register_resolver(). Each resolver
-#   receives (session, target_value) and returns list[UUID].
+#   A target type is a key of _RESOLVERS. Each resolver receives
+#   (session, target_value) and returns list[UUID].
 # =============================================================================
 
 from collections.abc import Awaitable, Callable
@@ -158,8 +158,3 @@ _RESOLVERS: dict[str, Resolver] = {
     TargetType.GROUP: _resolve_group,
     TargetType.ALL: _resolve_all,
 }
-
-
-def register_resolver(target_type: str, resolver: Resolver) -> None:
-    """Register a resolver for a custom target type (extension point)."""
-    _RESOLVERS[target_type] = resolver

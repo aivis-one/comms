@@ -123,23 +123,6 @@ _NOT_BLANK = re.compile(the("notBlank")["pattern"])
 
 _SCALAR_TYPES = (str, int, float, bool, type(None))
 
-# The boundary mirrors the COLUMN, and does so by reading the column's
-# own constant rather than by repeating its number (R-2 item 1). The
-# previous local constant here said 200 and its comment claimed the
-# column was String(200); the column is MAX_GROUP_KEY_LEN, and a key
-# between the two passed this parser and died on the INSERT -- six
-# retries and a DLQ entry for what is a naming error in one field. A
-# number copied by hand is a number that drifts; the comment that
-# justified the copy outlived the value it justified.
-_MAX_GROUP_KEY_LEN = MAX_GROUP_KEY_LEN
-
-# sections.key is String(MAX_SECTION_KEY_LEN); mirror at the boundary so
-# an over-long key is a terminal validation error here rather than a
-# database error mid-transaction.
-_MAX_SECTION_KEY_LEN = MAX_SECTION_KEY_LEN
-_MAX_SECTION_LABEL_LEN = MAX_SECTION_LABEL_LEN
-
-
 # ---------------------------------------------------------------------------
 # Parsed event dataclasses (what handlers.py consumes)
 # ---------------------------------------------------------------------------
@@ -914,7 +897,7 @@ def _validate_target(
     if target_type == TargetType.GROUP:
         value = _string(
             target_value, "target_value", event,
-            max_len=_MAX_GROUP_KEY_LEN,
+            max_len=MAX_GROUP_KEY_LEN,
         )
         return str(target_type), value
     # ALL: "*" by convention -- anything else is a producer bug worth
@@ -1334,7 +1317,7 @@ def _parse_group_changed(data: dict[str, Any]) -> GroupChanged:
 
     group_key = _string(
         _require(data, "group_key", event), "group_key", event,
-        max_len=_MAX_GROUP_KEY_LEN,
+        max_len=MAX_GROUP_KEY_LEN,
     )
     recipient_id = _uuid(
         _require(data, "recipient_id", event), "recipient_id", event,
@@ -1356,7 +1339,7 @@ def _parse_section_membership_changed(
 
     section_key = _string(
         _require(data, "section_key", event), "section_key", event,
-        max_len=_MAX_SECTION_KEY_LEN,
+        max_len=MAX_SECTION_KEY_LEN,
     )
     # The label is carried because this event may be the FIRST mention
     # of a section: operators are hired before anybody writes in. The
@@ -1365,7 +1348,7 @@ def _parse_section_membership_changed(
     # later never renames anything.
     section_label = _string(
         _require(data, "section_label", event), "section_label", event,
-        max_len=_MAX_SECTION_LABEL_LEN,
+        max_len=MAX_SECTION_LABEL_LEN,
     )
     operator_id = _uuid(
         _require(data, "operator_id", event), "operator_id", event,

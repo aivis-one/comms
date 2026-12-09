@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.messaging.constants import OperatorKind, ThreadKind
 from app.messaging.operators import claim_thread, list_visible_threads
-from app.messaging.threads import create_or_get_thread
+from app.messaging.threads import create_or_get_thread_detailed
 from tests.helpers import (
     create_recipient,
     create_section,
@@ -45,30 +45,30 @@ class TestVisibility:
         section = await create_section(db_session, key="vis-sec")
 
         # user threads -- pre-assigned to their master
-        t_user_a = await create_or_get_thread(
+        t_user_a, _ = await create_or_get_thread_detailed(
             db_session, **intake_fields(), client=client,
             operator_kind=OperatorKind.USER, operator_value=a,
             kind=ThreadKind.DM,
         )
-        t_user_b = await create_or_get_thread(
+        t_user_b, _ = await create_or_get_thread_detailed(
             db_session, **intake_fields(), client=client,
             operator_kind=OperatorKind.USER, operator_value=b,
             kind=ThreadKind.DM,
         )
 
         # section threads
-        t_sec_free = await create_or_get_thread(
+        t_sec_free, _ = await create_or_get_thread_detailed(
             db_session, **intake_fields(), client=client,
             operator_kind=OperatorKind.SECTION, operator_value=section.id,
             kind=ThreadKind.TICKET, subject_type="practice", subject_id="free",
         )
-        t_sec_a = await create_or_get_thread(
+        t_sec_a, _ = await create_or_get_thread_detailed(
             db_session, **intake_fields(), client=client,
             operator_kind=OperatorKind.SECTION, operator_value=section.id,
             kind=ThreadKind.TICKET, subject_type="practice", subject_id="a",
         )
         await claim_thread(db_session, thread_id=t_sec_a.id, operator=a)
-        t_sec_b = await create_or_get_thread(
+        t_sec_b, _ = await create_or_get_thread_detailed(
             db_session, **intake_fields(), client=client,
             operator_kind=OperatorKind.SECTION, operator_value=section.id,
             kind=ThreadKind.TICKET, subject_type="practice", subject_id="b",
@@ -105,12 +105,12 @@ class TestVisibility:
         stranger = await _rid(db_session)
         section = await create_section(db_session, key="vis-sec2")
 
-        await create_or_get_thread(
+        await create_or_get_thread_detailed(
             db_session, **intake_fields(), client=client,
             operator_kind=OperatorKind.USER, operator_value=master,
             kind=ThreadKind.DM,
         )
-        t_free = await create_or_get_thread(
+        t_free, _ = await create_or_get_thread_detailed(
             db_session, **intake_fields(), client=client,
             operator_kind=OperatorKind.SECTION, operator_value=section.id,
             kind=ThreadKind.TICKET, subject_type="practice", subject_id="f2",

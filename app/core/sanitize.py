@@ -26,7 +26,7 @@ from typing import Any
 #   REDIS_URL           redis://:<pw>@host:6379/0 (EMPTY user --
 #                       the form deploy/docker-compose.yml builds) userinfo
 #   COMMS_SERVICE_TOKEN Authorization: Bearer <t>; bare hex         header,
-#   and _NEXT           (R-4: the name of the next one in the key)  bearer, hex
+#                                                                  bearer, hex
 #   TELEGRAM_BOT_TOKEN  .../bot<id>:<secret>/sendMessage inside an
 #                       aiohttp error text (aiogram wraps it as
 #                       "<ClientError class>: <error>")            telegram
@@ -102,8 +102,8 @@ from typing import Any
 #        private_key, credential/credentials -- REV-4b; cookie,
 #        session_id/sessionid, passphrase, pgpassword,
 #        secret_access_key -- REV-6; and the names of this service
-#        that end in no such word: comms_service_token_next,
-#        llm_key_sets -- R-4; login_code_pepper -- A-1; never a bare
+#        that end in no such word: llm_key_sets -- R-4;
+#        login_code_pepper -- A-1; never a bare
 #        "key": idempotency_key and correlation_key are on every line
 #        comms writes) with any
 #        prefix joined by _ or - (access_token, db_password,
@@ -211,7 +211,7 @@ _KEY = (
     r"(?:password|passwd|pwd|token|secret|api[_-]?key|apikey|authorization"
     r"|secret[_-]?key|private[_-]?key|credentials?"
     r"|cookie|session[_-]?id|passphrase|pgpassword|secret[_-]?access[_-]?key"
-    r"|comms[_-]service[_-]token[_-]next|llm[_-]key[_-]sets"
+    r"|llm[_-]key[_-]sets"
     r"|login[_-]code[_-]pepper)"
 )
 _REDACTED = "[redacted]"

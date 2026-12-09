@@ -2686,8 +2686,6 @@ _CLOSING_STEP = {
     NotificationStatus.CANCELLED: JournalStep.CANCEL,
 }
 
-_ACTIVE_STATUSES = ACTIVE_STATUSES
-
 
 async def withdraw_recipient(session: AsyncSession, recipient_id: UUID) -> int:
     """Close a deleted recipient's deliveries (F1.4, forgetting).
@@ -2838,7 +2836,7 @@ async def close_notifications(
     await wait_for_attempts(session)
     stmt = (
         select(Notification)
-        .where(condition, Notification.status.in_(_ACTIVE_STATUSES))
+        .where(condition, Notification.status.in_(ACTIVE_STATUSES))
         .order_by(Notification.id)
         .with_for_update()
     )

@@ -69,8 +69,6 @@
 # app/main.py, app/worker.py and app/consumer.py). Not a host path, a
 # named volume, `volumes_from` or a copy in the image: one copy, the
 # product's, bound by the machine (W4-1).
-# The text overlay (TEMPLATES_OVERLAY_DIR) has no form here: the machine
-# has no kind of data for it, and comms runs on the profile alone.
 # =============================================================================
 
 # What the three shared processes read from the instance, by the keys of

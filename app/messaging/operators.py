@@ -209,7 +209,7 @@ async def claim_thread(
     # Validate the operator referent in code: the assignee FK (RESTRICT)
     # would otherwise surface a raw IntegrityError -> 500 on a bad
     # operator; a missing referent is a clean 404 (symmetric with how
-    # create_or_get_thread validates its client / operator referents).
+    # create_or_get_thread_detailed validates its client / operator referents).
     if not await recipient_exists(session, operator):
         raise NotFoundError(f"operator recipient {operator} does not exist")
 

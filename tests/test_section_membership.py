@@ -46,7 +46,7 @@ from app.messaging.operators import (
     list_visible_threads,
 )
 from app.messaging.sections import get_or_create_section
-from app.messaging.threads import create_or_get_thread, post_message
+from app.messaging.threads import create_or_get_thread_detailed, post_message
 from app.notifier import notify_new_message
 from tests.helpers import (
     create_recipient,
@@ -67,13 +67,14 @@ async def _rid(session: AsyncSession) -> UUID:
 async def _section_thread(
     session: AsyncSession, *, client: UUID, section_id: UUID
 ):
-    return await create_or_get_thread(
+    thread, _ = await create_or_get_thread_detailed(
         session, **intake_fields(),
         client=client,
         operator_kind=OperatorKind.SECTION,
         operator_value=section_id,
         kind=ThreadKind.TICKET,
     )
+    return thread
 
 
 async def _visible_ids(
