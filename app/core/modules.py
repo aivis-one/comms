@@ -51,8 +51,8 @@
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from urllib.parse import urlsplit
 
+from app.core.addresses import AddressFlaw, https_address
 from app.core.channels import FLAG_VALUES, channel_spec, telegram_bot_id_problem
 
 
@@ -82,58 +82,15 @@ class ModuleSpec:
     modules_any: tuple[str, ...] = ()
 
 
-# The characters an address of the link may carry (R-4): the visible
-# ASCII -- no control character, no space, nothing outside ASCII (a host
-# beyond it is written in punycode).
-_VISIBLE_ASCII = re.compile(r"[\x21-\x7e]+")
-# Of them, the ones a link breaks on: inside an attribute of a letter's
-# HTML (the quote, the angle brackets) or read as a path by one client and
-# as a host's end by another (the backslash).
-_BREAKS_A_LINK = frozenset('\\"<>')
-
-
 def https_address_problem(value: str) -> str | None:
-    """The rule of an https address comms is given: the scheme https, a
-    host, no query, no fragment, no user or password; a path is lawful.
-    Since R-4 also: visible ASCII alone, none of \\ " < >, a port -- if
-    any -- readable and of 1-65535. A trailing slash is neither asked nor
-    refused. The problem names the rule, never the value. A value of
-    whitespace alone is the keys' rule to name. Held by EMAIL_OPEN_URL (H)
-    and by the two seams of `oauth` (OAUTH_ISSUER, OAUTH_RESOURCE_URL)."""
-    if not value.strip():
-        return None
-    if any(character.isspace() for character in value):
-        return "must have no space or line break"
-    if not _VISIBLE_ASCII.fullmatch(value):
-        return "must be of visible ASCII characters alone"
-    if any(character in _BREAKS_A_LINK for character in value):
-        return 'must carry none of \\ " < >'
-    try:
-        parts = urlsplit(value)
-        host = parts.hostname
-        port = parts.port
-    except ValueError:
-        return "is not an address"
-    if port == 0:
-        return "must name a port of 1-65535"
-    if parts.scheme != "https":
-        return "must use the scheme https"
-    if not host:
-        return "must name a host"
-    if parts.username is not None or parts.password is not None:
-        return "must carry no user or password"
-    if "?" in value:
-        return "must carry no query"
-    if "#" in value:
-        return "must carry no fragment"
-    return None
-
-
-def email_open_url_problem(value: str) -> str | None:
-    """The rule of EMAIL_OPEN_URL (H): the address of the product's app a
-    letter's link opens under -- https_address_problem (no user or
-    password: they would go out in every letter)."""
-    return https_address_problem(value)
+    """The rule of a seam that is an https address -- EMAIL_OPEN_URL (H),
+    OAUTH_ISSUER and OAUTH_RESOURCE_URL: app/core/addresses.py
+    https_address, a path lawful, no query (no user or password either:
+    EMAIL_OPEN_URL would carry them out in every letter). The problem
+    names the rule, never the value. Called on a value that is not
+    whitespace alone: that is the keys' rule to name."""
+    found = https_address(value)
+    return found.rule if isinstance(found, AddressFlaw) else None
 
 
 # A label of a host name: lower-case letters, digits and hyphens, 1-63,
@@ -224,7 +181,7 @@ MODULE_SPECS: tuple[ModuleSpec, ...] = (
     # The link "Open" of a letter (H): <EMAIL_OPEN_URL>/open/<value>, the
     # value of the job's action_data by the rule of Telegram's deep link.
     # Off -- no link, the address not read; on -- the address is needed
-    # and held to its form (email_open_url_problem). An option of its
+    # and held to its form (https_address_problem). An option of its
     # own, not an empty value: the machine refuses an empty value of a
     # key of an option that is on (the contract's form 4.4, part H).
     ModuleSpec(
@@ -232,7 +189,7 @@ MODULE_SPECS: tuple[ModuleSpec, ...] = (
         flag="EMAIL_OPEN_ENABLED",
         keys=("EMAIL_OPEN_URL",),
         channels=("email",),
-        channel_key_checks=(("EMAIL_OPEN_URL", email_open_url_problem),),
+        channel_key_checks=(("EMAIL_OPEN_URL", https_address_problem),),
     ),
     # The door of the AI clients (O-1, v4.6): a person signs an AI client
     # in on comms' own page, by one of the sign-ins -- so it needs one of
@@ -369,7 +326,8 @@ def _spec_problems(spec: ModuleSpec, values: Mapping[str, str | None]) -> list[s
     lines.extend(_modules_any_problem(spec, values))
     for key, check in spec.channel_key_checks if channels_on else ():
         value = values.get(key) or ""
-        problem = check(value) if value else None
+        # Whitespace alone is the keys' rule to name, below.
+        problem = check(value) if value.strip() else None
         if problem is not None:
             lines.append(f"  {key}: {problem}")
     missing = [key for key in spec.keys if (values.get(key) or "") == ""]

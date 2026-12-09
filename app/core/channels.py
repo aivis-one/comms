@@ -64,13 +64,14 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
-from urllib.parse import urlsplit
 
 from aiogram.utils.token import (
     TokenValidationError,
     extract_bot_id,
     validate_token,
 )
+
+from app.core.addresses import AddressFlaw, https_address
 
 # A validator returns None for a well-formed value, or a short
 # human-readable description of what the value should look like. It
@@ -182,26 +183,23 @@ def telegram_bot_id_problem(token: str) -> str | None:
     )
 
 
-def _telegram_url(value: str) -> str | None:
-    """An https URL with a host and exactly one path segment (the bot).
+def _bot_link_problem(value: str) -> str | None:
+    """TELEGRAM_BOT_URL: an https address (app/core/addresses.py
+    https_address) whose path is one segment, the bot's username, with
+    no trailing slash -- `https://<host>/<username>`, the form
+    `comms derive bot-url` writes and holds itself to (app/cli.py). The
+    rule, never the value.
 
     The host is deliberately NOT pinned: the canonical short-link host
     is not reachable everywhere, and deploys use its official aliases.
     """
-    parts = urlsplit(value)
-    segments = [s for s in parts.path.split("/") if s]
-    if (
-        parts.scheme != "https"
-        or not parts.netloc
-        or len(segments) != 1
-        or parts.query
-        or parts.fragment
-    ):
+    found = https_address(value, segments=1)
+    if found is AddressFlaw.SEGMENTS:
         return (
-            "expected an https URL with a host and exactly one path "
-            f"segment, the bot username (got {value!r})"
+            "must have one path segment, the bot's username, and no "
+            "trailing slash"
         )
-    return None
+    return found.rule if isinstance(found, AddressFlaw) else None
 
 
 # -- email ------------------------------------------------------------------
@@ -342,25 +340,6 @@ class _DuplicateNameError(ValueError):
     """A JSON object of LLM_KEY_SETS names one key twice."""
 
 
-def _llm_endpoint(value: str) -> str | None:
-    """An https base URL with a host; no credentials, query or fragment
-    (the key travels in a header, never in the address)."""
-    parts = urlsplit(value)
-    if (
-        parts.scheme != "https"
-        or not parts.hostname
-        or parts.username is not None
-        or parts.password is not None
-        or parts.query
-        or parts.fragment
-    ):
-        return (
-            "expected an https base URL with a host and no credentials, "
-            "query or fragment (the adapter appends /chat/completions)"
-        )
-    return None
-
-
 def _is_set_name(name: str) -> bool:
     return (
         len(name) <= _LLM_SET_NAME_MAX
@@ -425,9 +404,12 @@ def _llm_set_complaints(position: int, name: str, body: Any) -> list[str]:
         elif any(ch.isspace() for ch in value):
             complaints.append(f"{where}: {fname} must not contain spaces")
         elif fname == "endpoint":
-            complaint = _llm_endpoint(value)
-            if complaint is not None:
-                complaints.append(f"{where}: endpoint: {complaint}")
+            # An https address, a path lawful (the adapter appends
+            # /chat/completions); no query, and no user or password: the
+            # key travels in a header, never in the address.
+            found = https_address(value)
+            if isinstance(found, AddressFlaw):
+                complaints.append(f"{where}: endpoint: {found.rule}")
     if "gateway" in body and not isinstance(body["gateway"], bool):
         complaints.append(
             f"{where}: gateway must be a JSON boolean, true or false "
@@ -561,7 +543,7 @@ CHANNEL_SPECS: tuple[ChannelSpec, ...] = (
         keys=("TELEGRAM_BOT_TOKEN", "TELEGRAM_BOT_URL"),
         validators={
             "TELEGRAM_BOT_TOKEN": _telegram_token,
-            "TELEGRAM_BOT_URL": _telegram_url,
+            "TELEGRAM_BOT_URL": _bot_link_problem,
         },
         # aiogram's session takes ONE timeout, and aiohttp counts it
         # over the whole request (aiohttp ClientTimeout(total=...)):

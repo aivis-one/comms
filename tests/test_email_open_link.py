@@ -30,7 +30,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.core.config import Settings, format_startup_error
-from app.core.modules import MODULE_SPECS, email_open_url_problem
+from app.core.modules import MODULE_SPECS, https_address_problem
 from app.engine.formatters import (
     AddressLetter,
     EmailFormatter,
@@ -161,7 +161,7 @@ class TestTheOption:
         assert spec.keys == ("EMAIL_OPEN_URL",)
         assert spec.channels == ("email",)
         assert spec.channel_key_checks == (
-            ("EMAIL_OPEN_URL", email_open_url_problem),
+            ("EMAIL_OPEN_URL", https_address_problem),
         )
 
     @pytest.mark.parametrize("url", [

@@ -360,7 +360,7 @@ class Settings(BaseSettings):
     login_code_pepper: str = Field(default="", repr=False)
     # The link "Open" of a letter (H), alike: with EMAIL_OPEN_ENABLED
     # false the address is not read -- no link; with true it is required
-    # and held to its form (app/core/modules.py email_open_url_problem).
+    # and held to its form (app/core/modules.py https_address_problem).
     email_open_enabled: str | None = None
     email_open_url: str = ""
     # The door of the AI clients (O-1, v4.6), alike: with OAUTH_ENABLED

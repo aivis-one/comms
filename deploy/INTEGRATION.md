@@ -2574,7 +2574,7 @@ exists -- `404` `not_found`, as any unknown route.
 | field | value |
 |---|---|
 | `provider` | required: `"telegram"`, the one provider |
-| `redirect_uri` | required: an `https` URL with a host and no fragment, 1..2048 characters -- the product's return address. comms keeps it with the attempt and sends it on the code exchange itself. comms has no list of allowed addresses: that list is the bot's Redirect URIs in BotFather (below), and Telegram refuses an address not on it at step 5 |
+| `redirect_uri` | required: 1..2048 characters, the scheme `https`, a host, a port of 1-65535, a path and a query if you want them, no fragment, no user or password; visible ASCII characters alone (a host beyond ASCII in punycode), none of the backslash, the double quote or the angle brackets -- the product's return address. comms keeps it with the attempt and sends it on the code exchange itself. comms has no list of allowed addresses: that list is the bot's Redirect URIs in BotFather (below), and Telegram refuses an address not on it at step 5 |
 | `bot_access` | optional, `false`: `true` asks Telegram for the scope `telegram:bot_access` too -- the bot's right to write to the person after the sign-in |
 
 Any other field, or a value of another JSON type (`"true"` is no
@@ -2646,7 +2646,7 @@ The answer, the person:
 | `telegram.first_name` | a string or `null`: the token's `given_name`, else its `name` |
 | `telegram.last_name` | a string or `null`: `family_name` |
 | `telegram.username` | a string or `null`: `preferred_username` |
-| `telegram.photo_url` | a string or `null`: `picture` when it is an `https` URL with a host, else `null` |
+| `telegram.photo_url` | a string or `null`: `picture` when it is an address with the scheme `https`, a host, a port of 1-65535, a path and a query if any, no fragment, no user or password, of visible ASCII characters alone and none of the backslash, the double quote or the angle brackets; else `null` |
 | `telegram.bot_access_granted` | a boolean: this sign-in gave the bot the right to write to the person. `true` only when `start` asked (`bot_access: true`) and Telegram's answer to the code exchange either names no `scope` -- then the scope granted is the one asked (RFC 6749 §5.1) -- or names one that holds `telegram:bot_access`. It says nothing of a right the person gave the bot otherwise |
 
 Every key is always there: a value that may be `null` is `null`, never

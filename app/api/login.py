@@ -15,9 +15,11 @@
 # THE BODY, refused as a 422 `validation` naming the field when it is
 # not this -- nothing is kept of a refused start:
 #   provider      "telegram", the one provider of v4.2;
-#   redirect_uri  https, a host, no fragment, at most REDIRECT_URI_MAX;
-#                 kept with the attempt for the code exchange. comms has
-#                 no list of allowed addresses: the product's own;
+#   redirect_uri  an https address (app/core/addresses.py https_address)
+#                 -- a path and a query lawful -- at most
+#                 REDIRECT_URI_MAX; kept with the attempt for the code
+#                 exchange. comms has no list of allowed addresses: the
+#                 product's own;
 #   bot_access    a bool, false when absent: true asks Telegram for the
 #                 scope telegram:bot_access too.
 # The refusal names the rule, never the value that broke it.
@@ -45,7 +47,6 @@
 # =============================================================================
 
 from typing import Any, Literal
-from urllib.parse import urlsplit
 
 import structlog
 from fastapi import APIRouter
@@ -61,6 +62,7 @@ from pydantic import (
 
 from app.api.deps import DbSession
 from app.api.errors import ErrorClass, error_response
+from app.core.addresses import AddressFlaw, https_address
 from app.core.channels import telegram_bot_id
 from app.core.config import settings
 from app.login.attempts import PROVIDER_TELEGRAM, REDIRECT_URI_MAX, start_attempt
@@ -77,19 +79,6 @@ STATE_PATTERN = r"^[A-Za-z0-9_-]{43}$"
 CODE_MAX = 2048
 
 
-def _redirect_uri_problem(value: str) -> str | None:
-    """Why `value` is not a return address comms takes, or None."""
-    if "#" in value:
-        return "must have no fragment"
-    try:
-        parts = urlsplit(value)
-    except ValueError:
-        return "must be an https URL with a host"
-    if parts.scheme != "https" or not parts.hostname:
-        return "must be an https URL with a host"
-    return None
-
-
 class LoginStartIn(BaseModel):
     """The body of a start."""
 
@@ -102,9 +91,9 @@ class LoginStartIn(BaseModel):
     @field_validator("redirect_uri")
     @classmethod
     def _an_https_return_address(cls, value: str) -> str:
-        problem = _redirect_uri_problem(value)
-        if problem is not None:
-            raise ValueError(problem)
+        found = https_address(value, query=True)
+        if isinstance(found, AddressFlaw):
+            raise ValueError(found.rule)
         return value
 
 

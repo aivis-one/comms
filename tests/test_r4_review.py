@@ -7,7 +7,7 @@
 # entries a call -- XRANGE hands each with its fields, so the batch is
 # the sweep's memory (review 5); the memory itself is measured on a real
 # redis outside the suite (fakeredis hands its own objects, no copy).
-# app/core/modules.py email_open_url_problem refuses the forms of review
+# app/core/modules.py https_address_problem refuses the forms of review
 # 4.7: no visible ASCII, a backslash, a quote, an angle bracket, a port
 # unreadable or out of 1-65535 -- the key named, the value never.
 #

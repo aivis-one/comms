@@ -7,15 +7,19 @@
 # Metadata Documents, draft-ietf-oauth-client-id-metadata-document).
 # Three steps, each a word when it refuses -- never a value:
 #
-#   check_client_id  the address: https, port 443 or none, a path (not
-#                    "/", no dot segment), no query, fragment or userinfo,
-#                    at most CLIENT_ID_MAX characters of RFC 3986, and its
-#                    host one of the instance's hosts -- equal, case aside;
+#   check_client_id  the address: at most CLIENT_ID_MAX characters of
+#                    RFC 3986, an https address (app/core/addresses.py
+#                    https_address) with a path (not "/", no dot
+#                    segment), no query, port 443 or none, and its host
+#                    one of the instance's hosts -- equal, case aside;
 #   fetch_document   the request: no redirect, FETCH_TIMEOUT_SECONDS for
 #                    the whole of it, BODY_MAX_BYTES read at most, 200, a
 #                    JSON object -- from a PUBLIC address only;
 #   read_document    the document: its client_id the address byte for
-#                    byte, its redirect_uris, the two optional fields.
+#                    byte, its redirect_uris, the two optional fields --
+#                    an address of them of RFC 3986's characters and an
+#                    https address with a query lawful (a redirect_uri
+#                    http too, on a loopback host).
 #                    What it says of its way into /token
 #                    (token_endpoint_auth_method) is no reason to refuse
 #                    it, and comms does not read it (the form of 4.6, ed.
@@ -72,9 +76,11 @@ from collections.abc import Collection
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
-from urllib.parse import SplitResult, urlsplit
+from urllib.parse import SplitResult
 
 import httpx
+
+from app.core.addresses import AddressFlaw, https_address
 
 # The address, at most (the form, section 3).
 CLIENT_ID_MAX = 2048
@@ -101,9 +107,6 @@ _V6_TUNNELS = (
     ipaddress.IPv6Network("2002::/16"),
     ipaddress.IPv6Network("2001::/32"),
 )
-
-# The hosts of a loopback redirect_uri (RFC 8252 section 7.3: any port).
-_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 
 class NotAClient(StrEnum):
@@ -138,6 +141,18 @@ class NotAClient(StrEnum):
     LOGO_URI = "logo_uri"
 
 
+# The word of a client_id for the rule of an address it breaks
+# (check_client_id); every other rule broken is of its characters.
+_CLIENT_ID_WORDS: dict[AddressFlaw, NotAClient] = {
+    AddressFlaw.PORT: NotAClient.PORT,
+    AddressFlaw.SCHEME: NotAClient.SCHEME,
+    AddressFlaw.HOST: NotAClient.HOST,
+    AddressFlaw.USERINFO: NotAClient.USERINFO,
+    AddressFlaw.QUERY: NotAClient.QUERY,
+    AddressFlaw.FRAGMENT: NotAClient.FRAGMENT,
+    AddressFlaw.PATH: NotAClient.PATH,
+}
+
 # The document could not be had: the network, the time, an answer other
 # than 200. A copy of it still serves (app/oauth/copies.py). Every other
 # word of the request is an answer -- one that is not a document, or a
@@ -166,26 +181,18 @@ def check_client_id(
         return NotAClient.TOO_LONG
     if not _CHARACTERS.fullmatch(client_id):
         return NotAClient.CHARACTERS
+    found = https_address(client_id, root=False)
+    if isinstance(found, AddressFlaw):
+        return _CLIENT_ID_WORDS.get(found, NotAClient.CHARACTERS)
+    if found.port not in (None, 443):
+        return NotAClient.PORT
+    # The path as written: httpx removes dot segments as it parses.
+    if any(segment.lower() in _DOT_SEGMENTS for segment in found.path.split("/")):
+        return NotAClient.DOT_SEGMENT
     try:
         url = httpx.URL(client_id)
     except httpx.InvalidURL:
         return NotAClient.CHARACTERS
-    if url.scheme != "https":
-        return NotAClient.SCHEME
-    if "#" in client_id:
-        return NotAClient.FRAGMENT
-    if "?" in client_id:
-        return NotAClient.QUERY
-    if url.userinfo or "@" in urlsplit(client_id).netloc:
-        return NotAClient.USERINFO
-    if url.port not in (None, 443):
-        return NotAClient.PORT
-    # The path as written: httpx removes dot segments as it parses.
-    path = urlsplit(client_id).path
-    if path in ("", "/"):
-        return NotAClient.PATH
-    if any(segment.lower() in _DOT_SEGMENTS for segment in path.split("/")):
-        return NotAClient.DOT_SEGMENT
     allowed = {host.strip().lower() for host in hosts if host.strip()}
     if url.host not in allowed:
         return NotAClient.HOST
@@ -306,7 +313,9 @@ def read_document(client_id: str, document: dict[str, Any]) -> Client | NotAClie
     if "client_name" in document and not (isinstance(name, str) and name):
         return NotAClient.CLIENT_NAME
     logo = document.get("logo_uri")
-    if "logo_uri" in document and not (isinstance(logo, str) and _https(logo)):
+    if "logo_uri" in document and not (
+        isinstance(logo, str) and _address(logo, loopback_http=False) is not None
+    ):
         return NotAClient.LOGO_URI
     return Client(
         client_id=client_id,
@@ -328,38 +337,24 @@ def redirect_uri_allowed(client: Client, requested: str) -> bool:
     return any(_loopback_key(uri) == asked for uri in client.redirect_uris)
 
 
-def _parts(uri: str) -> SplitResult | None:
-    """The parts of a redirect or logo address -- or None for one that is
-    not an absolute address without userinfo and fragment, or whose port
-    does not parse."""
-    if not _CHARACTERS.fullmatch(uri) or "#" in uri:
+def _address(uri: str, *, loopback_http: bool) -> SplitResult | None:
+    """The parts of a redirect or logo address -- RFC 3986's characters,
+    then an https address with a query lawful (http on a loopback host
+    too, when `loopback_http`) -- or None."""
+    if not _CHARACTERS.fullmatch(uri):
         return None
-    try:
-        parts = urlsplit(uri)
-        _ = parts.port  # raises on a port that is not a number
-    except ValueError:
-        return None
-    if not parts.hostname or "@" in parts.netloc:
-        return None
-    return parts
-
-
-def _https(uri: str) -> bool:
-    parts = _parts(uri)
-    return parts is not None and parts.scheme == "https"
+    found = https_address(uri, query=True, loopback_http=loopback_http)
+    return None if isinstance(found, AddressFlaw) else found
 
 
 def _redirect_form(uri: str) -> bool:
     """https anywhere, or http on a loopback host with any port."""
-    return _https(uri) or _loopback_key(uri) is not None
+    return _address(uri, loopback_http=True) is not None
 
 
-def _loopback_key(uri: str) -> tuple[str, str, str] | None:
+def _loopback_key(uri: str) -> tuple[str | None, str, str] | None:
     """A loopback redirect_uri without its port: host, path, query."""
-    parts = _parts(uri)
+    parts = _address(uri, loopback_http=True)
     if parts is None or parts.scheme != "http":
         return None
-    host = parts.hostname
-    if host not in _LOOPBACK_HOSTS:
-        return None
-    return host, parts.path, parts.query
+    return parts.hostname, parts.path, parts.query

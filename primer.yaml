@@ -100,7 +100,7 @@ env:
   LOGIN_CODE_PEPPER: { source: minted, when: login_email }
   # The address of the product's app the link opens under: https, a
   # host, no query or fragment (app/core/modules.py
-  # email_open_url_problem). Off, the machine writes its literal in it.
+  # https_address_problem). Off, the machine writes its literal in it.
   EMAIL_OPEN_URL: { source: param, when: email_open }
   # The point of the product's object store (W4-2): `<alias>:<port>`, the
   # one place a letter's audio link may point -- `http://<it>/...` (protocol

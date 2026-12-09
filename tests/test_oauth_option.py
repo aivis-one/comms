@@ -27,7 +27,6 @@ from app.core.config import Settings, format_startup_error
 from app.core.modules import (
     MODULE_SPECS,
     client_hosts_problem,
-    email_open_url_problem,
     https_address_problem,
 )
 
@@ -302,12 +301,3 @@ class TestTheRules:
 
     def test_whitespace_alone_is_the_keys_rule(self) -> None:
         assert client_hosts_problem("   ") is None
-
-    @pytest.mark.parametrize("value", [
-        "https://a.example/", "http://a.example/", "https://a.example/?q",
-        "https://u@a.example/", "https://a.example:0/", "   ", "a b",
-    ])
-    def test_email_open_keeps_its_rule(self, value: str) -> None:
-        """The rule moved to https_address_problem; the link "Open" holds
-        the same one, cell for cell."""
-        assert email_open_url_problem(value) == https_address_problem(value)

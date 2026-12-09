@@ -402,7 +402,7 @@ class TestKeySets:
                 json.dumps({"llm.gw": {"endpoint": "http://a.invalid/v1",
                                        "key": "k", "model": "m",
                                        "gateway": True}}),
-                "set 'llm.gw': endpoint: expected an https base URL",
+                "set 'llm.gw': endpoint: must use the scheme https",
             ),
             (
                 json.dumps({"LLM Text": {}}),

@@ -57,11 +57,11 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import Any
-from urllib.parse import urlsplit
 
 import jwt
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 
+from app.core.addresses import AddressFlaw, https_address
 from app.core.config import TELEGRAM_LOGIN_ISSUER
 from app.login.attempts import BOT_ACCESS_SCOPE, PROVIDER_TELEGRAM
 
@@ -293,16 +293,13 @@ def _text(value: object) -> str | None:
     return value
 
 
-def _https(value: object) -> str | None:
-    """A photo's address: https with a host, or nothing."""
+def _photo(value: object) -> str | None:
+    """A photo's address: an https address (app/core/addresses.py
+    https_address) -- a query lawful -- or nothing."""
     text = _text(value)
     if text is None:
         return None
-    try:
-        parts = urlsplit(text)
-    except ValueError:
-        return None
-    return text if parts.scheme == "https" and parts.hostname else None
+    return None if isinstance(https_address(text, query=True), AddressFlaw) else text
 
 
 def identity_from_claims(
@@ -317,7 +314,7 @@ def identity_from_claims(
         first_name=_text(claims.get("given_name")) or _text(claims.get("name")),
         last_name=_text(claims.get("family_name")),
         username=_text(claims.get("preferred_username")),
-        photo_url=_https(claims.get("picture")),
+        photo_url=_photo(claims.get("picture")),
         bot_access_granted=bot_access_granted,
         verified_at=verified_at,
     )
