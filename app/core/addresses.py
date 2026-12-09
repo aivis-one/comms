@@ -31,10 +31,19 @@
 # own words from the word: a refusal of the start naming the key, a 422
 # naming the field, a client's NotAClient, a photo left out.
 #
+# A HOST NAME (is_host_name) -- a host given alone, no scheme, port or
+# path: labels by RFC 1123 -- lower-case letters, digits and hyphens, 1 to
+# 63, no hyphen at either end, none empty -- joined by dots, at most 253
+# characters, no trailing dot; two labels or more, the last not of digits
+# alone (a number is no name). By the place: `one_label` takes one word
+# too (an alias of compose), `ipv4` an IPv4 address (four decimal octets
+# of 0-255, no leading zero).
+#
 # Imports nothing of comms: app/core/channels.py, below app/core/modules.py,
 # uses it too.
 # =============================================================================
 
+import ipaddress
 import re
 from enum import StrEnum
 from urllib.parse import SplitResult, urlsplit
@@ -129,3 +138,26 @@ def https_address(
         if len(pieces) != segments or not all(pieces):
             return AddressFlaw.SEGMENTS
     return parts
+
+
+# A label of a host name (the header).
+_HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+_HOST_NAME_MAX = 253
+
+
+def is_host_name(value: str, *, one_label: bool = False, ipv4: bool = False) -> bool:
+    """Whether `value` is a host name of its place (the header)."""
+    if ipv4:
+        try:
+            ipaddress.IPv4Address(value)
+        except ValueError:
+            pass
+        else:
+            return True
+    labels = value.split(".")
+    return (
+        len(value) <= _HOST_NAME_MAX
+        and (one_label or len(labels) >= 2)
+        and all(_HOST_LABEL.fullmatch(label) for label in labels)
+        and not labels[-1].isdigit()
+    )

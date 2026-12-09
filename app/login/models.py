@@ -22,7 +22,7 @@ from datetime import datetime
 from sqlalchemy import Boolean, DateTime, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.core.constants import FINGERPRINT_LEN
+from app.core.constants import FINGERPRINT_LEN, MAX_EMAIL_LEN
 from app.core.database import Base
 
 
@@ -80,8 +80,10 @@ class LoginCode(Base):
     # sign_in, verify, reset or link (app/login/codes.py Purpose).
     purpose: Mapped[str] = mapped_column(String(8), nullable=False)
     # The address as it was entered -- the letter goes there; NULL once
-    # the attempt is taken or dead (ADDRESS_MAX of app/login/codes.py).
-    address: Mapped[str | None] = mapped_column(String(320), nullable=True)
+    # the attempt is taken or dead.
+    address: Mapped[str | None] = mapped_column(
+        String(MAX_EMAIL_LEN), nullable=True,
+    )
     # HMAC of the address in lower case: the limits and the lock.
     address_key: Mapped[str] = mapped_column(
         String(FINGERPRINT_LEN), nullable=False,

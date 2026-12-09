@@ -111,8 +111,8 @@ LOCK_TIME = timedelta(hours=1)
 # The attempt: 32 random bytes, 43 characters of base64url.
 ATTEMPT_BYTES = 32
 # The widths of what a product gives, at most (the columns are as wide:
-# migration 0043; a link's key is kept as its HMAC).
-ADDRESS_MAX = 320
+# migration 0043; a link's key is kept as its HMAC). The address's is
+# MAX_EMAIL_LEN of app/core/constants.py.
 LINK_LABEL_MAX = 200
 LINK_KEY_MAX = 128
 

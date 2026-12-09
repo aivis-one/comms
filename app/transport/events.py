@@ -88,11 +88,11 @@ from app.core.constants import (
     MAX_TYPE_KEY_LEN,
     MIN_TELEGRAM_ID,
 )
+from app.core.email_address import EmailFlaw, email_address
 from app.core.exceptions import ValidationError
 from app.core.sanitize import exception_text
 from app.core.storable import UNSTORABLE, storable
 from app.engine.constants import ADDRESS_TARGET, TargetType
-from app.engine.formatters import strict_email_address_problem
 from app.engine.service import stream_fingerprint
 from app.messaging.constants import MAX_SECTION_KEY_LEN, MAX_SECTION_LABEL_LEN
 from app.profile.email_html import FORBIDDEN_TAGS, MAX_EMAIL_HTML_BYTES
@@ -859,9 +859,9 @@ def _validate_target(
     THE TARGET "address" (G2) only where `address` -- a request
     (notification_request), never a cancel: a job to an address keeps
     no address to match. Its value is one e-mail address by the strict
-    rule (R-1, app/engine/formatters.py strict_email_address_problem):
-    exactly one @, no whitespace, nothing unprintable, none of the
-    brackets, quote, backslash, colon, comma, semicolon, at most
+    rule (R-1, app/core/email_address.py): exactly one @, no whitespace,
+    nothing unprintable, none of the brackets, quote, backslash, colon,
+    comma, semicolon, a domain of labels none empty, at most
     MAX_EMAIL_LEN; a refusal names the field and
     the rule, never the value -- the address is a person's.
 
@@ -872,11 +872,11 @@ def _validate_target(
     refusal here names the field and the width, never the value.
     """
     if address and target_type == ADDRESS_TARGET:
-        problem = strict_email_address_problem(target_value)
-        if problem is not None:
+        found = email_address(target_value)
+        if isinstance(found, EmailFlaw):
             raise ValidationError(
                 f"{event}: field 'target_value' must be one e-mail address "
-                f"when target_type is {ADDRESS_TARGET}: it {problem}"
+                f"when target_type is {ADDRESS_TARGET}: it {found.rule}"
             )
         return ADDRESS_TARGET, target_value
     if target_type not in (

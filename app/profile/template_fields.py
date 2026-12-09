@@ -33,6 +33,8 @@ import re
 from _string import formatter_field_name_split
 from string import Formatter
 
+from app.core.email_address import EmailFlaw, email_address
+
 # The widest field and the longest precision a template may ask for.
 MAX_TEMPLATE_SPEC_WIDTH = 4096
 
@@ -57,18 +59,18 @@ _MASKED = "***"
 def mask_email(value: object) -> str:
     """An e-mail address masked by the one rule of comms (G2): the first
     character of the local part and `***`, `@`, the first character of
-    the domain and `***`, then the domain's last label --
-    `anna.k@example.com` -> `a***@e***.com`. A value that does not look
-    like an address -- not a string, no `@` or more than one, an empty
-    part, a domain without a dot or with an empty label at either end --
-    prints `***`: nothing of it shows."""
-    if not isinstance(value, str) or value.count("@") != 1:
+    the domain and `***`, then the domain's last label when it has more
+    than one -- `anna.k@example.com` -> `a***@e***.com`, `a@localhost` ->
+    `a***@l***`. A value that is not an address by the strict rule
+    (app/core/email_address.py) -- not a string, a space, a bracket, an
+    @ not exactly once, an empty part or label -- prints `***`: nothing
+    of it shows."""
+    found = email_address(value)
+    if isinstance(found, EmailFlaw):
         return _MASKED
-    local, domain = value.split("@")
-    labels = domain.split(".")
-    if not local or len(labels) < 2 or not labels[0] or not labels[-1]:
-        return _MASKED
-    return f"{local[0]}{_MASKED}@{domain[0]}{_MASKED}.{labels[-1]}"
+    labels = found.domain.split(".")
+    last = f".{labels[-1]}" if len(labels) > 1 else ""
+    return f"{found.local[0]}{_MASKED}@{found.domain[0]}{_MASKED}{last}"
 
 
 def spec_too_wide(spec: str) -> bool:

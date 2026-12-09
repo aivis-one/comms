@@ -86,7 +86,6 @@
 import argparse
 import asyncio
 import os
-import re
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -97,6 +96,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from sqlalchemy.pool import NullPool
 
+from app.core.addresses import is_host_name
 from app.core.channels import channel_spec, telegram_bot_id
 
 if TYPE_CHECKING:
@@ -124,10 +124,6 @@ COUNT_SQL = (
 
 # Seconds getMe may take, the telegram channel's client total.
 GET_ME_TIMEOUT: float = channel_spec("telegram").client_timeouts["timeout"]
-
-# A host name and nothing more: lowercase labels, at least two, no scheme,
-# port, path or address -- the form the link is built on.
-_HOST = re.compile(r"(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")
 
 
 class RefusedError(Exception):
@@ -163,7 +159,10 @@ def _link_host(environ: Mapping[str, str]) -> str:
     host = environ.get(LINK_HOST_VARIABLE, "")
     if host == "":
         raise DeriveRefusedError(f"{LINK_HOST_VARIABLE} is not set")
-    if not _HOST.fullmatch(host):
+    # A host name and nothing more (app/core/addresses.py is_host_name):
+    # two labels or more, no scheme, port, path or address -- the form the
+    # link is built on.
+    if not is_host_name(host):
         raise DeriveRefusedError(
             f"{LINK_HOST_VARIABLE} is not a host name: lowercase labels "
             f"joined by dots, no scheme, port or path"

@@ -68,6 +68,7 @@ from app.core.constants import (
     MAX_BODY_LEN,
     MAX_CATEGORY_LEN,
     MAX_CORRELATION_LEN,
+    MAX_EMAIL_LEN,
     MAX_IDEMPOTENCY_KEY_LEN,
     MAX_LLM_SET_NAME_LEN,
     MAX_TARGET_VALUE_LEN,
@@ -757,7 +758,9 @@ class ProductAddressLetter(Base):
     )
     # NULL once the job has its outcome; never empty
     # (ck_address_letters_address).
-    address: Mapped[str | None] = mapped_column(String(320), nullable=True)
+    address: Mapped[str | None] = mapped_column(
+        String(MAX_EMAIL_LEN), nullable=True,
+    )
     # One of the instance's LANGUAGES.
     language: Mapped[str] = mapped_column(String(3), nullable=False)
 
@@ -917,7 +920,9 @@ class LoginLetter(Base):
         primary_key=True,
     )
     # NULL once the job has its outcome (ck_login_letters_cleared).
-    address: Mapped[str | None] = mapped_column(String(320), nullable=True)
+    address: Mapped[str | None] = mapped_column(
+        String(MAX_EMAIL_LEN), nullable=True,
+    )
     # Six digits, masked; NULL with the address.
     code: Mapped[str | None] = mapped_column(String(6), nullable=True)
     # A link's only; NULL once the job has its outcome.

@@ -48,11 +48,10 @@
 # message, fixed in one pass.
 # =============================================================================
 
-import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
-from app.core.addresses import AddressFlaw, https_address
+from app.core.addresses import AddressFlaw, https_address, is_host_name
 from app.core.channels import FLAG_VALUES, channel_spec, telegram_bot_id_problem
 
 
@@ -93,26 +92,10 @@ def https_address_problem(value: str) -> str | None:
     return found.rule if isinstance(found, AddressFlaw) else None
 
 
-# A label of a host name: lower-case letters, digits and hyphens, 1-63,
-# no hyphen at either end.
-_HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
-_HOST_NAME_MAX = 253
 _HOST_NAME_FORM = (
     "lower-case letters, digits and hyphens in labels joined by dots; no "
     "space, scheme, path, port or address"
 )
-
-
-def _is_host_name(item: str) -> bool:
-    """A DNS name of two labels or more, the last not of digits alone (an
-    IPv4 address is no name), at most 253 characters, no trailing dot."""
-    labels = item.split(".")
-    return (
-        len(item) <= _HOST_NAME_MAX
-        and len(labels) >= 2
-        and all(_HOST_LABEL.fullmatch(label) for label in labels)
-        and not labels[-1].isdigit()
-    )
 
 
 def client_hosts_problem(value: str) -> str | None:
@@ -130,7 +113,7 @@ def client_hosts_problem(value: str) -> str | None:
     for number, item in enumerate(value.split(","), start=1):
         if item == "":
             empty.append(number)
-        elif not _is_host_name(item):
+        elif not is_host_name(item):
             not_names.append(number)
         elif item in seen:
             repeats.append(f"item {number} repeats item {seen[item]}")

@@ -156,9 +156,10 @@ text, not a hole in one (see "What it can change" under
 own, for every channel's template: `{new_address:mask_email}` prints
 the address masked by one rule -- the first character of the part
 before the `@` and `***`, the `@`, the first character of the domain and
-`***`, then the domain's last label: `anna.k@example.com` prints
-`a***@e***.com`. A value that does not look like an address (no `@` or
-more than one, an empty part, a domain without a dot) prints `***`. The
+`***`, then the domain's last label when it has more than one:
+`anna.k@example.com` prints `a***@e***.com`, `a@localhost` prints
+`a***@l***`. A value that is not an address by the strict rule of an
+address (the target `address` of `notification_request`) prints `***`. The
 start and `comms validate` know it; written with anything beside it
 (`{x:mask_email:>9}`) it is refused as any spec Python does not take.
 
@@ -1330,7 +1331,7 @@ never interprets.
 | `idempotency_key` | required | envelope | string, 1..200 -- names the request (see below) |
 | `type` | required | envelope | string, 1..50, declared by the profile; the profile routes it to its channels |
 | `target_type` | by type | envelope | `user` \| `group` \| `all` \| `address` -- required for a type delivered to people, refused for an llm type (section 11); `address` only for a type that declares `address_target` (section 3) |
-| `target_value` | by type | envelope | a recipient uuid, a group key (1..100), `*`, or one email address, matching `target_type`; at most 200 characters in any form but the address, which takes up to 320 by the strict rule of an address -- exactly one `@` with a name before it and a domain after it, no space or other whitespace, no character that does not print, none of `<` `>` `(` `)` `"` `\` `:` `,` `;` `[` `]`; forms RFC 5321 allows -- a quoted name, a domain as an IP literal in brackets -- are refused by decision, so that the letter goes where it is read to go (the same rule as the sign-in's `address`, `POST /api/v1/login/email/start`) -- a uuid is kept and compared as sent, never rewritten; the address is not kept in the job (section 3, `address_target`); with `target_type` or not at all |
+| `target_value` | by type | envelope | a recipient uuid, a group key (1..100), `*`, or one email address, matching `target_type`; at most 200 characters in any form but the address, which takes up to 320 by the strict rule of an address -- exactly one `@` with a name before it and a domain after it, the domain of labels joined by dots none of them empty, no space or other whitespace, no character that does not print, none of `<` `>` `(` `)` `"` `\` `:` `,` `;` `[` `]`; forms RFC 5321 allows -- a quoted name, a domain as an IP literal in brackets -- are refused by decision, so that the letter goes where it is read to go (the same rule as the sign-in's `address`, `POST /api/v1/login/email/start`) -- a uuid is kept and compared as sent, never rewritten; the address is not kept in the job (section 3, `address_target`); with `target_type` or not at all |
 | `language` | optional | envelope | one of the instance's `LANGUAGES`, the language of a letter to an address -- only with `target_type: address`, refused with any other; without it, the default language |
 | `scheduled_at` | optional | envelope | ISO 8601 with a zone -- "not before"; at most 3650 days ahead of the intake, refused under the key past that |
 | `expiry_at` | optional | envelope | ISO 8601 with a zone; in the future and after `scheduled_at`; wins over the profile's `expires_after` |
@@ -2834,7 +2835,7 @@ own: a request of yours of the type `login.email_code` is refused.
 | field | | what |
 |---|---|---|
 | `purpose` | required | `sign_in`, `verify`, `reset` or `link` -- one mechanism; your template tells them apart |
-| `address` | required | one address by the strict rule: exactly one `@` with a name before it and a domain after it, no whitespace, nothing unprintable, none of `<` `>` `(` `)` `"` `\` `:` `,` `;` `[` `]`, at most 320 characters -- the forms RFC 5321 allows besides (a quoted name, a domain as an IP literal) are refused by decision. The letter goes to it as you sent it; the `subject` is it in lower case |
+| `address` | required | one address by the strict rule: exactly one `@` with a name before it and a domain after it, the domain of labels joined by dots none of them empty, no whitespace, nothing unprintable, none of `<` `>` `(` `)` `"` `\` `:` `,` `;` `[` `]`, at most 320 characters -- the forms RFC 5321 allows besides (a quoted name, a domain as an IP literal) are refused by decision. The letter goes to it as you sent it; the `subject` is it in lower case |
 | `link_label` | a link's | for `link`, required, 1..200: what the link binds, for the letter -- the mailbox's holder can refuse it; refused for another purpose |
 | `link_key` | a link's | for `link`, required, 1..128: your opaque, stable key of what is bound; the limit of a link counts by it; refused for another purpose |
 | `client_ip` | optional | the browser's IP, as you see it -- comms sees no browser. Without it there is no limit by IP |

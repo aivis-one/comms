@@ -71,7 +71,8 @@ from aiogram.utils.token import (
     validate_token,
 )
 
-from app.core.addresses import AddressFlaw, https_address
+from app.core.addresses import AddressFlaw, https_address, is_host_name
+from app.core.email_address import EmailFlaw, email_address
 
 # A validator returns None for a well-formed value, or a short
 # human-readable description of what the value should look like. It
@@ -218,69 +219,31 @@ def _bot_link_problem(value: str) -> str | None:
 # domain-literal fence allows (arch doc 2.6 / decision 13).
 EMAIL_REGIONS: tuple[str, ...] = ("eu", "us")
 
-_CRLF = ("\r", "\n")
 
 
 def _email_region(value: str) -> str | None:
-    """One of the known regions, spelled exactly."""
+    """One of the known regions, spelled exactly. Not the value: a
+    secret pasted a line too low would be repeated (the Validator's
+    rule)."""
     if value not in EMAIL_REGIONS:
-        return (
-            f"expected one of {', '.join(EMAIL_REGIONS)} "
-            f"(got {value!r})"
-        )
-    return None
-
-
-def _address_shape(value: str) -> str | None:
-    """A bare addr-spec: one @, non-empty both sides, no spaces."""
-    local, sep, domain = value.partition("@")
-    if not sep or not local or not domain:
-        return "an address needs one @ with text on both sides"
-    if "@" in domain:
-        return "an address must not carry more than one @"
-    if any(ch.isspace() for ch in value):
-        return "an address must not contain spaces"
-    if "." not in domain:
-        return "the domain part needs a dot"
+        return f"expected one of {', '.join(EMAIL_REGIONS)}"
     return None
 
 
 def _email_sender(value: str) -> str | None:
-    """Either a bare address or a display-name form.
-
-    CR/LF is checked over the WHOLE value BEFORE any parsing: a header
-    injection must not depend on how the angle brackets happened to
-    split. The display-name form is allowed on purpose -- a signed
-    sender is materially better for deliverability, which is the whole
-    reason a provider is used at all.
-    """
-    if any(ch in value for ch in _CRLF):
-        return (
-            "expected an address, or the form 'Name <address>'; the "
-            "value carries a line break"
-        )
-    if value.endswith(">"):
-        name, _, rest = value.partition("<")
-        if not name.strip() or ">" in rest[:-1]:
-            return (
-                "expected an address, or the form 'Name <address>' with "
-                "a non-empty name and one pair of angle brackets"
-            )
-        complaint = _address_shape(rest[:-1])
-        return None if complaint is None else f"inside <>: {complaint}"
-    if "<" in value or ">" in value:
-        return (
-            "expected an address, or the form 'Name <address>' -- angle "
-            "brackets must wrap the address and close at the end"
-        )
-    complaint = _address_shape(value)
-    if complaint is None:
-        return None
-    # The expected form belongs in EVERY complaint, not only in the ones
-    # about brackets: this is a startup refusal on a value the provider
-    # itself might have accepted, and "wrong shape" without the shape
-    # leaves the integrator guessing.
-    return f"expected an address, or the form 'Name <address>' -- {complaint}"
+    """EMAIL_FROM_ADDRESS: an address by the strict rule with a dot in
+    its domain, bare or as `Name <address>` (app/core/email_address.py,
+    `display_name` and `dotted_domain`) -- CR/LF asked of the whole value
+    before it is split. The display-name form is allowed on purpose: a
+    signed sender is materially better for deliverability, which is the
+    whole reason a provider is used at all. The expected form is in
+    every refusal: this is a startup refusal on a value the provider
+    itself might have accepted, and "wrong shape" without the shape
+    leaves the integrator guessing."""
+    found = email_address(value, display_name=True, dotted_domain=True)
+    if isinstance(found, EmailFlaw):
+        return f"expected an address, or the form 'Name <address>': {found.rule}"
+    return None
 
 
 # -- llm --------------------------------------------------------------------
@@ -369,6 +332,14 @@ def _quotable(name: str) -> str:
     return "a name not repeated (it may be a secret)"
 
 
+def llm_set_label(position: int, name: str) -> str:
+    """How a refusal names a set: `set 'llm.text'` when its name may be
+    quoted (_quotable), else by its place, `set #2` -- never a value
+    pasted into a name's place."""
+    quoted = _quotable(name)
+    return f"set {quoted}" if quoted.startswith("'") else f"set #{position}"
+
+
 def _llm_set_complaints(position: int, name: str, body: Any) -> list[str]:
     """What is wrong with one set, each complaint naming the set and
     the field -- never a value."""
@@ -378,8 +349,7 @@ def _llm_set_complaints(position: int, name: str, body: Any) -> list[str]:
             f"name is lower-case words joined by dots (e.g. 'llm.text'), "
             f"at most {_LLM_SET_NAME_MAX} characters"
         ]
-    quoted = _quotable(name)
-    where = f"set {quoted}" if quoted.startswith("'") else f"set #{position}"
+    where = llm_set_label(position, name)
     if not isinstance(body, dict):
         return [
             f"{where}: expected an object with the fields "
@@ -492,20 +462,20 @@ def _llm_key_sets(value: str) -> str | None:
 # storage, and every link is refused. The prefix itself is built in
 # app/core/config.py, the one file allowed a scheme.
 
-_HOST_RE = re.compile(r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?\Z")
 _PORT_RE = re.compile(r"[1-9][0-9]{0,4}\Z")
 
 
 def storage_address_problem(value: str) -> str | None:
     """What is wrong with PRODUCT_STORAGE_ADDRESS, or None when it reads
     as an address: `<host>:<port>` exactly as the machine gives it -- a
-    lower-case name (or an IPv4 address) without a trailing dot, and a
-    port from 1 to 65535 without a leading zero. Not normalized: the
-    links are compared with it as it is spelled."""
+    host name (app/core/addresses.py is_host_name), one word (an alias
+    of compose) or an IPv4 address too, and a port from 1 to 65535
+    without a leading zero. Not normalized: the links are compared with
+    it as it is spelled."""
     host, sep, port = value.rpartition(":")
     if (
         not sep
-        or _HOST_RE.match(host) is None
+        or not is_host_name(host, one_label=True, ipv4=True)
         or _PORT_RE.match(port) is None
         or int(port) > 65535
     ):

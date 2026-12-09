@@ -203,7 +203,7 @@ class TestTheMask:
         ("anna.k@example.com", "a***@e***.com"),
         ("x@mail.example.co.uk", "x***@m***.uk"),
         ("anna", "***"),
-        ("a@b", "***"),
+        ("a@b", "a***@b***"),
         ("@x.com", "***"),
         ("a@.com", "***"),
         ("a@b.", "***"),

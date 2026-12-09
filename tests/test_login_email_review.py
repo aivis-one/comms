@@ -34,9 +34,10 @@ from app.api.login_email import EmailStartIn
 from app.core.config import settings
 from app.core.constants import LOGIN_LETTER_TYPE
 from app.core.database import get_session_factory
+from app.core.email_address import EmailAddress, EmailFlaw, email_address
 from app.core.exceptions import ValidationError
 from app.engine.constants import ADDRESS_TARGET, DeliveryChannel
-from app.engine.formatters import has_address, strict_email_address_problem
+from app.engine.formatters import has_address
 from app.engine.login_letter import start_code_with_letter
 from app.engine.service import create_notification
 from app.login.codes import (
@@ -257,7 +258,7 @@ class TestTheAddress:
 
     @pytest.mark.parametrize("address", _TAKEN, ids=repr)
     def test_taken_by_both(self, address: str) -> None:
-        assert strict_email_address_problem(address) is None
+        assert isinstance(email_address(address), EmailAddress)
         assert EmailStartIn(purpose="sign_in", address=address).address == address
         assert _validate_target(
             ADDRESS_TARGET, address, "notification_request", address=True,
@@ -269,7 +270,7 @@ class TestTheAddress:
     def test_the_address_book_keeps_its_rule(self, address: str) -> None:
         """G14: the rule of a recipient's address is another and has not
         changed -- it takes what the strict rule refuses."""
-        assert strict_email_address_problem(address) is not None
+        assert isinstance(email_address(address), EmailFlaw)
         assert has_address(DeliveryChannel.EMAIL, telegram_id=None, email=address)
 
 

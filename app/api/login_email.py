@@ -18,10 +18,10 @@
 # is not this -- nothing is kept of a refused start, nothing is corrected:
 #   purpose     sign_in, verify, reset or link;
 #   address     one address by the strict rule (R-1,
-#               app/engine/formatters.py strict_email_address_problem):
-#               exactly one @, no whitespace, nothing unprintable, none of
-#               < > ( ) " \ : , ; [ ] -- the letter goes to it as
-#               entered --, at most ADDRESS_MAX;
+#               app/core/email_address.py): exactly one @, no whitespace,
+#               nothing unprintable, none of < > ( ) " \ : , ; [ ], a
+#               domain of labels none empty -- the letter goes to it as
+#               entered --, at most MAX_EMAIL_LEN;
 #   link_label  a link's, and only a link's: at most LINK_LABEL_MAX;
 #   link_key    likewise, at most LINK_KEY_MAX;
 #   client_ip   optional, an IP address (any spelling: the limit reads one);
@@ -67,10 +67,10 @@ from pydantic import (
 from app.api.errors import ErrorClass, error_response
 from app.api.login import STATE_PATTERN
 from app.core.config import settings
-from app.engine.formatters import strict_email_address_problem
+from app.core.constants import MAX_EMAIL_LEN
+from app.core.email_address import EmailFlaw, email_address
 from app.engine.login_letter import start_code_with_letter
 from app.login.codes import (
-    ADDRESS_MAX,
     LINK_KEY_MAX,
     LINK_LABEL_MAX,
     CodeAccepted,
@@ -97,7 +97,7 @@ class EmailStartIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     purpose: Literal["sign_in", "verify", "reset", "link"]
-    address: StrictStr = Field(min_length=1, max_length=ADDRESS_MAX)
+    address: StrictStr = Field(min_length=1, max_length=MAX_EMAIL_LEN)
     # validate_default: the rule of a link's fields is asked when they
     # are absent too -- a link without them is refused naming them.
     link_label: StrictStr | None = Field(
@@ -114,12 +114,12 @@ class EmailStartIn(BaseModel):
     @field_validator("address")
     @classmethod
     def _an_address_of_the_channel(cls, value: str) -> str:
-        # The strict rule (R-1, app/engine/formatters.py
-        # strict_email_address_problem): the code goes to this address
-        # and it is what is proved -- one address, read alike by all.
-        problem = strict_email_address_problem(value)
-        if problem is not None:
-            raise ValueError(f"must be one email address: {problem}")
+        # The strict rule (R-1, app/core/email_address.py): the code goes
+        # to this address and it is what is proved -- one address, read
+        # alike by all.
+        found = email_address(value)
+        if isinstance(found, EmailFlaw):
+            raise ValueError(f"must be one email address: {found.rule}")
         return value
 
     @field_validator("link_label", "link_key")

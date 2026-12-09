@@ -74,6 +74,7 @@ from app.core.channels import (
     channel_optional_keys,
     channel_spec,
     evaluate_channels,
+    llm_set_label,
     parse_llm_key_sets,
     storage_address_problem,
 )
@@ -917,9 +918,9 @@ class Settings(BaseSettings):
             return []
         sets, _ = parse_llm_key_sets(self.llm_key_sets)
         return [
-            f"LLM_KEY_SETS: set {name!r} names a free route (a model id "
-            f"ending in ':free'); free routes are refused"
-            for name, key_set in sets.items()
+            f"LLM_KEY_SETS: {llm_set_label(position, name)} names a free "
+            f"route (a model id ending in ':free'); free routes are refused"
+            for position, (name, key_set) in enumerate(sets.items(), start=1)
             if key_set.model.endswith(":free")
         ]
 

@@ -1219,10 +1219,11 @@ class TestRecipientAddress:
         """THE PAIR to the separator cases above, and the reason both
         halves live in one test.
 
-        The tidy-looking fix for separators is to reuse _address_shape
-        (app/core/channels.py) -- it would pass every separator case
-        while quietly taking two AGREED behaviours with it, because it
-        also demands exactly one @ and a dot in the domain. Each half
+        The tidy-looking fix for separators is to read the book by the
+        sender's rule (app/core/email_address.py without `book`, with
+        `dotted_domain`) -- it would pass every separator case while
+        quietly taking two AGREED behaviours with it, because it also
+        demands exactly one @ and a dot in the domain. Each half
         here catches one of those two extra rules: a double @ is the
         provider's judgement (it lands in the 400 class, costing one
         message and nobody's privacy), and a dotless domain is legal in
