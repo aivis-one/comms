@@ -108,6 +108,15 @@ def _claims(**changes: Any) -> dict[str, Any]:
     return claims
 
 
+async def _signed(claims: dict[str, Any]) -> str:
+    """A token signed as comms-auth signs one: in the session of the
+    request, committed after (app/oauth/keys.py sign_access_token)."""
+    async with get_session_factory()() as session:
+        token = await sign_access_token(session, claims)
+        await session.commit()
+    return token
+
+
 async def _published() -> dict[str, Any]:
     async with get_session_factory()() as session:
         found = await public_jwks(session)
@@ -283,7 +292,7 @@ class TestTheSignature:
         verifies the token, the claims as given."""
         await ensure_keys()
         (current,) = _by_state(await _rows())["current"]
-        token = await sign_access_token(_claims())
+        token = await _signed(_claims())
         header = jwt.get_unverified_header(token)
         assert header["kid"] == current and header["alg"] == "ES256"
         assert _verify(token, _jwk_of(await _published(), current)) == _claims(
@@ -294,7 +303,7 @@ class TestTheSignature:
     async def test_another_key_does_not_verify_it(self) -> None:
         await ensure_keys()
         (upcoming,) = _by_state(await _rows())["next"]
-        token = await sign_access_token(_claims())
+        token = await _signed(_claims())
         with pytest.raises(jwt.InvalidSignatureError):
             _verify(token, _jwk_of(await _published(), upcoming))
         stranger = jwt.PyJWK.from_dict(
@@ -312,7 +321,7 @@ class TestTheSignature:
         await _age_current(KEY_LIFETIME + timedelta(minutes=1))
         await ensure_keys()
         states = _by_state(await _rows())
-        token = await sign_access_token(_claims())
+        token = await _signed(_claims())
         assert jwt.get_unverified_header(token)["kid"] == states["current"][0]
 
     @pytest.mark.parametrize("exp", ["later", None, 1.5, True], ids=repr)
@@ -321,7 +330,7 @@ class TestTheSignature:
         time: the parametrization is read at collection."""
         await ensure_keys()
         with pytest.raises(ValueError, match="ACCESS_TOKEN_LIFETIME"):
-            await sign_access_token(_claims(exp=exp))
+            await _signed(_claims(exp=exp))
 
     @pytest.mark.parametrize(
         "past", [60, 86_400], ids=["a-minute-past", "a-day-past"],
@@ -336,7 +345,7 @@ class TestTheSignature:
         await ensure_keys()
         exp = int(time.time() + ACCESS_TOKEN_LIFETIME.total_seconds()) + past
         with pytest.raises(ValueError, match="ACCESS_TOKEN_LIFETIME"):
-            await sign_access_token(_claims(exp=exp))
+            await _signed(_claims(exp=exp))
 
     async def test_the_edge_of_the_lifetime_on_a_still_clock(
         self, monkeypatch: pytest.MonkeyPatch,
@@ -356,7 +365,7 @@ class TestTheSignature:
                 return float(still)
         monkeypatch.setattr(keys, "time", _Clock)
         edge = still + int(ACCESS_TOKEN_LIFETIME.total_seconds())
-        token = await sign_access_token(_claims(iat=still, exp=edge))
+        token = await _signed(_claims(iat=still, exp=edge))
         kid = jwt.get_unverified_header(token)["kid"]
         verified = jwt.decode(
             token, jwt.PyJWK(_jwk_of(await _published(), kid)).key,
@@ -365,22 +374,22 @@ class TestTheSignature:
         )
         assert verified["exp"] == edge
         with pytest.raises(ValueError, match="ACCESS_TOKEN_LIFETIME"):
-            await sign_access_token(_claims(iat=still, exp=edge + 1))
+            await _signed(_claims(iat=still, exp=edge + 1))
 
     async def test_no_exp_is_refused(self) -> None:
         claims = _claims()
         del claims["exp"]
         with pytest.raises(ValueError):
-            await sign_access_token(claims)
+            await _signed(claims)
 
     async def test_without_a_current_key(self) -> None:
         with pytest.raises(NoSigningKeyError):
-            await sign_access_token(_claims())
+            await _signed(_claims())
 
     async def test_the_private_key_is_not_in_the_refusal(self) -> None:
         await ensure_keys()
         with pytest.raises(ValueError) as refused:
-            await sign_access_token(_claims(exp="x"))
+            await _signed(_claims(exp="x"))
         assert "PRIVATE" not in str(refused.value)
 
 
@@ -500,15 +509,17 @@ class TestTheRace:
         assert len(states["current"]) == len(states["next"]) == 1
 
     async def test_the_change_waits_for_a_signature_in_flight(self) -> None:
-        """K8: a signer holds the current key (the signer's read, FOR
-        SHARE, its transaction open); the change waits for it, so the key
-        retires after the signature -- and the previous key outlives the
-        token by its lifetime."""
+        """K8: a signer holds the current key (its signature in its
+        caller's transaction, FOR SHARE, the transaction open); the change
+        waits for it, so the key retires after the signature -- and the
+        previous key outlives the token by its lifetime. Was the signer's
+        read alone (keys._SIGNER) until O-8 put the signature in its
+        caller's session: now the signature itself."""
         await ensure_keys()
         await _age_current(KEY_LIFETIME + timedelta(minutes=1))
         factory = get_session_factory()
         async with factory() as signer:
-            await signer.execute(keys._SIGNER)
+            await sign_access_token(signer, _claims())
             changing = asyncio.create_task(ensure_keys())
             await _until_one_waits()
             assert not changing.done()

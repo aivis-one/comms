@@ -50,6 +50,16 @@ WINDOW_SECONDS = 600.0
 # every page and form of it, 3 to 6 for a whole sign-in: 30 in 10 minutes
 # from one address (O-6b, the dispatcher's gate).
 SIGNIN_STEPS = 30
+# /token and /revoke together (O-8, the dispatcher's gate): 600 in 10
+# minutes from one address. Their clients call from their servers, and one
+# address of a platform carries every connection of the instance to it --
+# a refresh per live connection every 10 minutes, and the exchanges.
+# KNOWN CEILING: past about 600 connections of one platform in use at once
+# its refreshes are refused with 429 and its people lose the tools until
+# the window empties. A code or a token of 256 bits is not guessed; the
+# limit spares the database, not a secret. To mend: a higher number, or a
+# limit by the connection instead of the address.
+TOKEN_CALLS = 600
 # The keys kept at most.
 MAX_KEYS = 50_000
 

@@ -22,7 +22,8 @@
 #
 # "THE PREVIOUS KEY LIVES ACCESS_TOKEN_LIFETIME AFTER ITS LAST SIGNATURE",
 # BY THE ORDER OF LOCKS, NOT BY A CLOCK MARGIN: sign_access_token reads the
-# current key FOR SHARE and signs before its transaction ends; the change
+# current key FOR SHARE in its caller's transaction and signs before that
+# transaction ends; the change
 # takes the same row FOR UPDATE first -- it waits for every signature in
 # flight -- and only then writes retired_at = clock_timestamp(). So every
 # signature by a key comes before its retired_at, and a token's exp is at
@@ -34,10 +35,18 @@
 # restart that overlaps, run one after the other, the second finding the
 # keys the first made -- then the rows of the live keys FOR UPDATE in the
 # order of their state ('current' before 'next'). sign_access_token takes
-# the current row FOR SHARE and nothing else; the publication takes no
-# lock. No one takes the advisory lock after a row, nor a row it does not
-# hold the advisory lock for but the signature's one row: no cycle, no
-# deadlock to build.
+# the current row FOR SHARE, last, in the transaction of its caller
+# (app/oauth/tokens.py: after the rows of a code, a person, a connection,
+# none of which ensure_keys takes); the publication takes no lock. No one
+# takes the advisory lock after a row, nor a row it does not hold the
+# advisory lock for but the signature's one row: no cycle, no deadlock to
+# build.
+#
+# THE SIGNATURE TAKES NO CONNECTION OF ITS OWN: it is signed in the session
+# of the request that issues the token. A session of its own would be a
+# second connection while the request's transaction holds the first -- N
+# requests at once would want 2N of comms-auth's pool and, past it, wait
+# on one another.
 #
 # NOTHING IS LOGGED HERE, and the private part is never in a repr or an
 # error: the rows are read as bytes and turned into a key object only to
@@ -185,12 +194,15 @@ async def keep_keys(session: AsyncSession) -> None:
     await session.execute(_EXPIRE)
 
 
-async def sign_access_token(claims: Mapping[str, Any]) -> str:
+async def sign_access_token(
+    session: AsyncSession, claims: Mapping[str, Any],
+) -> str:
     """An access token of `claims` (iss, aud, sub, client_id, scope, iat,
     exp, jti -- the caller's), signed by the current key, its kid in the
-    header. Raises ValueError for an `exp` that is not a number of seconds
-    at most ACCESS_TOKEN_LIFETIME from now, NoSigningKeyError without a current
-    key."""
+    header -- in `session`, its row FOR SHARE until the caller's
+    transaction ends (the header). Raises ValueError for an `exp` that is
+    not a number of seconds at most ACCESS_TOKEN_LIFETIME from now,
+    NoSigningKeyError without a current key."""
     exp = claims.get("exp")
     limit = time.time() + ACCESS_TOKEN_LIFETIME.total_seconds()
     if not isinstance(exp, int) or isinstance(exp, bool) or exp > limit:
@@ -198,21 +210,17 @@ async def sign_access_token(claims: Mapping[str, Any]) -> str:
             "an access token lives at most ACCESS_TOKEN_LIFETIME: exp must be "
             "an integer no later than that from now"
         )
-    async with get_session_factory()() as session:
-        row = (await session.execute(_SIGNER)).one_or_none()
-        if row is None:
-            await session.rollback()
-            raise NoSigningKeyError
-        key = serialization.load_der_private_key(bytes(row.private_key), None)
-        # Every row is a key _new_key made: P-256, by the table's CHECKs
-        # and the one writer.
-        assert isinstance(key, ec.EllipticCurvePrivateKey)
-        # Signed under the lock, before the commit (the header).
-        token = jwt.encode(
-            dict(claims), key, algorithm=ALGORITHM, headers={"kid": row.kid},
-        )
-        await session.commit()
-    return token
+    row = (await session.execute(_SIGNER)).one_or_none()
+    if row is None:
+        raise NoSigningKeyError
+    key = serialization.load_der_private_key(bytes(row.private_key), None)
+    # Every row is a key _new_key made: P-256, by the table's CHECKs and
+    # the one writer.
+    assert isinstance(key, ec.EllipticCurvePrivateKey)
+    # Signed under the lock, before the caller's commit (the header).
+    return jwt.encode(
+        dict(claims), key, algorithm=ALGORITHM, headers={"kid": row.kid},
+    )
 
 
 async def public_jwks(session: AsyncSession) -> dict[str, list[dict[str, str]]]:

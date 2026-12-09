@@ -607,6 +607,14 @@ MIGRATION_OWNED_CHECKS = frozenset({
     "ck_oauth_authorization_codes_key",
     "ck_oauth_authorization_codes_challenge",
     "ck_oauth_authorization_codes_lifetime",
+    # A connection of an AI client (O-8, migration 0056): a right at
+    # least, revoked after it was made; its refresh tokens: their key,
+    # their 30 days, used after they were made.
+    "ck_oauth_connections_scopes",
+    "ck_oauth_connections_revoked",
+    "ck_oauth_refresh_tokens_key",
+    "ck_oauth_refresh_tokens_lifetime",
+    "ck_oauth_refresh_tokens_used",
 })
 
 

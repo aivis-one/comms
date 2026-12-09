@@ -19,8 +19,10 @@
 #     consumer, and -- each behind its own cadence gate -- the
 #     notification retention pass (engine.processor), the thread
 #     auto-close pass (messaging.processor), the purges of the sign-in
-#     attempts (login.attempts, login.codes) and of the copies of the AI
-#     clients' documents (oauth.copies).
+#     attempts (login.attempts, login.codes) and of the door's rows past
+#     their time: the copies of the AI clients' documents (oauth.copies),
+#     the requests, sessions and codes (oauth.authorize, oauth.signin,
+#     oauth.consent), the refresh tokens (oauth.tokens).
 # Keeping the loops and both cadence gates here is what lets `engine`
 # stay MESSAGING-FREE (Phase 4b, edit 3 / the DAG hygiene of 3b): the
 # only place that imports both engine and messaging is this entrypoint.
@@ -130,6 +132,8 @@ from app.oauth.copies import PURGE_INTERVAL_SECONDS as DOCUMENT_PURGE_SECONDS
 from app.oauth.copies import purge_client_documents
 from app.oauth.signin import PURGE_INTERVAL_SECONDS as SESSION_PURGE_SECONDS
 from app.oauth.signin import purge_sessions
+from app.oauth.tokens import PURGE_INTERVAL_SECONDS as TOKEN_PURGE_SECONDS
+from app.oauth.tokens import purge_refresh_tokens
 from app.profile.loader import (
     install_profile_from_settings,
     lanes_mixing_llm,
@@ -153,6 +157,7 @@ _last_document_purge_at: float | None = None
 _last_request_purge_at: float | None = None
 _last_session_purge_at: float | None = None
 _last_code_purge_at: float | None = None
+_last_token_purge_at: float | None = None
 
 
 def reset_retention_gate() -> None:
@@ -201,6 +206,12 @@ def reset_code_purge_gate() -> None:
     _last_code_purge_at = None
 
 
+def reset_token_purge_gate() -> None:
+    """Reset the cadence gate of the purge of the refresh tokens (tests)."""
+    global _last_token_purge_at
+    _last_token_purge_at = None
+
+
 def reset_session_purge_gate() -> None:
     """Reset the cadence gate of the purge of the sessions of the door's
     page (tests)."""
@@ -240,6 +251,7 @@ async def run_maintenance_pass() -> int:
     global _last_retention_at, _last_auto_close_at, _last_login_purge_at
     global _last_login_code_purge_at, _last_document_purge_at
     global _last_request_purge_at, _last_session_purge_at, _last_code_purge_at
+    global _last_token_purge_at
 
     # EACH PASS ON ITS OWN (TX-3): a pass that fails is logged with its
     # class and place and the others still run in this cycle -- before,
@@ -352,6 +364,16 @@ async def run_maintenance_pass() -> int:
     )
     if due and await _isolated("code_purge", purge_codes) is not None:
         _last_code_purge_at = now
+
+    # The purge of the refresh tokens past their time, used or not (O-8),
+    # alike and on its own, whatever `oauth`.
+    now = time.monotonic()
+    due = (
+        _last_token_purge_at is None
+        or now - _last_token_purge_at >= TOKEN_PURGE_SECONDS
+    )
+    if due and await _isolated("token_purge", purge_refresh_tokens) is not None:
+        _last_token_purge_at = now
 
     return done
 

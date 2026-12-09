@@ -113,7 +113,7 @@ _PATHS = [
     "/", "/health", "/ready", "/api/v1/recipients/r-1/inbox", "/api/v1/threads",
     "/api/v1/login/start",
     "/.well-known/oauth-authorization-server", "/authorize", "/signin", "/consent",
-    "/token",
+    "/token", "/revoke",
     "/.well-known/jwks.json",
     "/docs", "/openapi.json", "/no/such/thing",
 ]
@@ -125,26 +125,33 @@ _METADATA = "/.well-known/oauth-authorization-server"
 _AUTHORIZE = "/authorize"
 _SIGNIN = "/signin"
 _CONSENT = "/consent"
+_TOKEN = "/token"
+_REVOKE = "/revoke"
 # With the option on, the sign-in by a code on (_OPTIONS): its first page
-# and its two forms (O-6b), the consent (O-7). Was [["GET", _JWKS]] for
-# "on" until O-6 added its metadata and the start of a request, then
-# without the sign-in until O-6b, without the consent until O-7.
+# and its two forms (O-6b), the consent (O-7), the tokens (O-8). Was
+# [["GET", _JWKS]] for "on" until O-6 added its metadata and the start of
+# a request, then without the sign-in until O-6b, without the consent
+# until O-7, without /token and /revoke until O-8.
 _AUTH_ROUTES = {
     "off": [],
     "on": [
         ["GET", _JWKS], ["GET", _METADATA], ["GET", _AUTHORIZE], ["GET", _SIGNIN],
-        ["GET", _CONSENT], ["POST", _CONSENT],
+        ["GET", _CONSENT], ["POST", _CONSENT], ["POST", _TOKEN], ["POST", _REVOKE],
         ["POST", "/signin/email"], ["POST", "/signin/email/code"],
     ],
 }
 # /authorize and /signin with no query, /consent with no session: comms'
-# page, 400.
+# page, 400; /token and /revoke with a form of no client_id (urllib's
+# "{}" urlencoded): invalid_client, 401.
 _ON_ANSWERS = {
     **{f"{method} {path}": 405 for method in ("POST", "HEAD")
        for path in (_JWKS, _METADATA, _AUTHORIZE, _SIGNIN)},
     f"GET {_JWKS}": 200, f"GET {_METADATA}": 200, f"GET {_AUTHORIZE}": 400,
     f"GET {_SIGNIN}": 400, f"GET {_CONSENT}": 400, f"POST {_CONSENT}": 400,
     f"HEAD {_CONSENT}": 405,
+    **{f"{method} {path}": 405 for method in ("GET", "HEAD")
+       for path in (_TOKEN, _REVOKE)},
+    f"POST {_TOKEN}": 401, f"POST {_REVOKE}": 401,
 }
 
 

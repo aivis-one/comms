@@ -23,9 +23,10 @@
 # ITS METADATA AND THE START OF A REQUEST (O-6): GET
 # /.well-known/oauth-authorization-server (RFC 8414, the form's section 2):
 # `issuer` -- OAUTH_ISSUER without its trailing `/` -- and the addresses
-# under it; /token and /revoke are named before they answer (O-8): RFC
-# 8414 requires the token endpoint, and the option is off until the
-# release. No `authorization_response_iss_parameter_supported`: comms
+# under it, /token and /revoke among them (O-8); the revocation, as the
+# token endpoint, takes no client authentication (`none`: without the
+# field RFC 8414 would mean client_secret_basic). No
+# `authorization_response_iss_parameter_supported`: comms
 # gives no `iss` in the answer of /authorize in 4.6 (the form, edition 7).
 # GET /authorize (app/oauth/authorize.py): its refusals before the client
 # is known are a page of comms, in the browser's language
@@ -54,6 +55,19 @@
 # the request taken once, the session ended, and a code of authorization
 # with the rights granted -- or access_denied -- to the client's
 # redirect_uri. Each step is held to the sign-in's limit.
+#
+# THE TOKENS (O-8, app/oauth/tokens.py): POST /token exchanges a code
+# (authorization_code) or refreshes a connection (refresh_token); POST
+# /revoke revokes a connection by its refresh token (RFC 7009). The client
+# is public: its client_id in the form, and no other authentication -- an
+# Authorization header, a client_secret or a client_assertion is
+# invalid_client, 401, as a form without a client_id. The forms are
+# urlencoded, each field once (RFC 6749 section 3.2); the answers JSON,
+# never kept (no-store); the refusals the words of RFC 6749 section 5.2
+# and invalid_target (RFC 8707). Both are held to one limit by the
+# client's address of their own (app/oauth/limits.py TOKEN_CALLS); one too
+# many is 429 with Retry-After. An exception is the one handler's 500 (the
+# next paragraph), as everywhere here.
 #
 # ONE HANDLER OF ITS ERRORS (O-6b): every exception of any address is
 # logged by its class and place and answered by FALLBACK_PAGE, 500 -- a
@@ -95,7 +109,12 @@ from urllib.parse import parse_qsl, urlsplit
 
 import structlog
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import (
+    HTMLResponse,
+    JSONResponse,
+    RedirectResponse,
+    Response,
+)
 
 from app.core.config import AUTH_PROCESS, settings
 from app.core.constants import MAX_EMAIL_LEN
@@ -139,8 +158,13 @@ from app.oauth.consent import (
     to_grant,
 )
 from app.oauth.copies import client_of
-from app.oauth.keys import CHECK_INTERVAL_SECONDS, ensure_keys, public_jwks
-from app.oauth.limits import SIGNIN_STEPS, AddressLimit
+from app.oauth.keys import (
+    ACCESS_TOKEN_LIFETIME,
+    CHECK_INTERVAL_SECONDS,
+    ensure_keys,
+    public_jwks,
+)
+from app.oauth.limits import SIGNIN_STEPS, TOKEN_CALLS, AddressLimit
 from app.oauth.page import (
     ALLOW,
     DECISION_FIELD,
@@ -173,6 +197,7 @@ from app.oauth.signin import (
     person_by_email,
     person_by_telegram,
 )
+from app.oauth.tokens import INVALID_SCOPE, Issued, exchange, refresh, revoke
 from app.profile.loader import install_profile_from_settings
 from app.profile.oauth import OAuthDoor
 from app.profile.registry import registry
@@ -286,6 +311,7 @@ async def metadata() -> dict[str, Any]:
         "authorization_endpoint": f"{issuer}/authorize",
         "token_endpoint": f"{issuer}/token",
         "revocation_endpoint": f"{issuer}/revoke",
+        "revocation_endpoint_auth_methods_supported": ["none"],
         "jwks_uri": f"{issuer}/.well-known/jwks.json",
         "scopes_supported": list(_door().grants.scopes),
         "response_types_supported": ["code"],
@@ -296,10 +322,11 @@ async def metadata() -> dict[str, Any]:
     }
 
 
-# The limits of this process (app/oauth/limits.py): of /authorize, and of
-# the steps of the sign-in.
+# The limits of this process (app/oauth/limits.py): of /authorize, of
+# the steps of the sign-in, of /token and /revoke together.
 LIMIT = AddressLimit()
 SIGNIN_LIMIT = AddressLimit(requests=SIGNIN_STEPS)
+TOKEN_LIMIT = AddressLimit(requests=TOKEN_CALLS)
 
 
 def _language(request: Request) -> str:
@@ -709,6 +736,123 @@ async def consent_decided_route(request: Request) -> Response:
     return sent
 
 
+# ---------------------------------------------------------------------------
+# the tokens (O-8, the header; app/oauth/tokens.py)
+# ---------------------------------------------------------------------------
+
+# The body of a form of /token or /revoke, at most: a client_id and a
+# redirect_uri of 2048 characters each, a resource, a code and its
+# verifier, percent-encoded.
+_TOKEN_FORM_MAX_BYTES = 16384
+_TOKEN_FORM_MAX_FIELDS = 12
+# What a public client never sends: another way of its authentication.
+_CLIENT_SECRETS = ("client_secret", "client_assertion", "client_assertion_type")
+# Never kept by anyone between the client and comms (RFC 6749 section 5.1).
+_NOT_KEPT = {"Cache-Control": "no-store", "Pragma": "no-cache"}
+
+
+def _answer(status: int, body: Mapping[str, Any] | None, **headers: str) -> Response:
+    if body is None:
+        return Response(status_code=status, headers={**_NOT_KEPT, **headers})
+    return JSONResponse(
+        dict(body), status_code=status, headers={**_NOT_KEPT, **headers},
+    )
+
+
+def _refusal(error: str, status: int = 400) -> Response:
+    return _answer(status, {"error": error})
+
+
+async def _token_form(request: Request) -> dict[str, str] | Response:
+    """The fields of a form of /token or /revoke, each once, and the client
+    public -- else the refusal."""
+    wait = TOKEN_LIMIT.call(_client_host(request), time.monotonic())
+    if wait is not None:
+        return _answer(
+            429, {"error": "temporarily_unavailable"}, **{"Retry-After": str(wait)},
+        )
+    kind = request.headers.get("content-type", "").split(";")[0].strip()
+    body = await request.body()
+    if kind != "application/x-www-form-urlencoded" or len(body) > _TOKEN_FORM_MAX_BYTES:
+        return _refusal("invalid_request")
+    try:
+        pairs = parse_qsl(
+            body.decode("utf-8"), keep_blank_values=True,
+            max_num_fields=_TOKEN_FORM_MAX_FIELDS,
+        )
+    except (UnicodeDecodeError, ValueError):
+        return _refusal("invalid_request")
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        return _refusal("invalid_request")
+    if (
+        "authorization" in request.headers
+        or any(name in fields for name in _CLIENT_SECRETS)
+        or not fields.get("client_id")
+    ):
+        return _refusal("invalid_client", 401)
+    return fields
+
+
+def _issued(issued: Issued) -> Response:
+    return _answer(200, {
+        "access_token": issued.access_token, "token_type": "Bearer",
+        "expires_in": int(ACCESS_TOKEN_LIFETIME.total_seconds()),
+        "refresh_token": issued.refresh_token, "scope": " ".join(issued.scopes),
+    })
+
+
+async def token_route(request: Request) -> Response:
+    """POST /token: a code exchanged, or a connection refreshed."""
+    fields = await _token_form(request)
+    if isinstance(fields, Response):
+        return fields
+    grant = fields.get("grant_type")
+    door, issuer = _door(), _issuer()
+    if grant == "authorization_code":
+        code, verifier = fields.get("code"), fields.get("code_verifier")
+        redirect_uri = fields.get("redirect_uri")
+        if not code or not verifier or not redirect_uri:
+            return _refusal("invalid_request")
+        outcome = await exchange(
+            code=code, verifier=verifier, client_id=fields["client_id"],
+            redirect_uri=redirect_uri, resource=fields.get("resource"),
+            door=door, issuer=issuer,
+        )
+    elif grant == "refresh_token":
+        token = fields.get("refresh_token")
+        if not token:
+            return _refusal("invalid_request")
+        scope = None if "scope" not in fields else fields["scope"].split(" ")
+        if scope is not None and ("" in scope or len(set(scope)) != len(scope)):
+            return _refusal(INVALID_SCOPE)
+        outcome = await refresh(
+            token=token, client_id=fields["client_id"], scope=scope,
+            resource=fields.get("resource"), door=door, issuer=issuer,
+            resource_url=settings.oauth_resource_url,
+        )
+    else:
+        return _refusal("unsupported_grant_type" if grant else "invalid_request")
+    if isinstance(outcome, Issued):
+        logger.info("oauth_token_issued", grant=grant)
+        return _issued(outcome)
+    logger.info("oauth_token_refused", grant=grant, error=outcome.error)
+    return _refusal(outcome.error)
+
+
+async def revoke_route(request: Request) -> Response:
+    """POST /revoke (RFC 7009): 200 whatever the token, once the form is
+    good."""
+    fields = await _token_form(request)
+    if isinstance(fields, Response):
+        return fields
+    token = fields.get("token")
+    if not token:
+        return _refusal("invalid_request")
+    await revoke(token=token, client_id=fields["client_id"])
+    return _answer(200, None)
+
+
 # Its addresses exist only with the option on (the header).
 if settings.oauth_enabled == "true":
     app.add_api_route("/.well-known/jwks.json", jwks, methods=["GET"])
@@ -719,6 +863,8 @@ if settings.oauth_enabled == "true":
     app.add_api_route("/signin", signin_route, methods=["GET"])
     app.add_api_route(CONSENT_PATH, consent_route, methods=["GET"])
     app.add_api_route(CONSENT_PATH, consent_decided_route, methods=["POST"])
+    app.add_api_route("/token", token_route, methods=["POST"])
+    app.add_api_route("/revoke", revoke_route, methods=["POST"])
     if settings.login_enabled == "true":
         app.add_api_route("/signin/telegram", signin_telegram_route, methods=["POST"])
         app.add_api_route(

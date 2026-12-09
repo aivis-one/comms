@@ -187,7 +187,10 @@ class TestTheMetadata:
     async def test_the_fields_of_the_form(self, browser: AsyncClient) -> None:
         """Mq7, Mq9. Section 2 of the form, edition 7: no `iss` in the
         answer of /authorize, so no field says it; the issuer without its
-        `/`, every address under it; the rights of the profile."""
+        `/`, every address under it; the rights of the profile; the
+        revocation, as the token endpoint, without client authentication
+        (O-8: without the field RFC 8414 means client_secret_basic -- was
+        absent until O-8 made /revoke answer)."""
         answer = await browser.get("/.well-known/oauth-authorization-server")
         assert answer.status_code == 200
         issuer = "https://auth.unit.example"
@@ -196,6 +199,7 @@ class TestTheMetadata:
             "authorization_endpoint": f"{issuer}/authorize",
             "token_endpoint": f"{issuer}/token",
             "revocation_endpoint": f"{issuer}/revoke",
+            "revocation_endpoint_auth_methods_supported": ["none"],
             "jwks_uri": f"{issuer}/.well-known/jwks.json",
             "scopes_supported": VELO_SCOPES,
             "response_types_supported": ["code"],

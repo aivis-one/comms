@@ -16,14 +16,16 @@
 # held to a limit by the client's address, in memory (app/oauth/limits.py).
 # comms keeps no personal data here -- a client's document is the client's
 # public card, not a person's; a request names a client, never a person;
-# a session and a code name a person of the address book by the product's
-# id alone.
+# a session, a code and a connection name a person of the address book by
+# the product's id alone.
 #
 # The sign-in on its page (app/oauth/signin.py, O-6b) finds the person in
 # the address book and keeps a session; the sign-ins themselves are
 # app/login's, called as they are.
 # The consent (app/oauth/consent.py, O-7) shows the rights to grant and
-# gives the code of authorization.
+# gives the code of authorization. The tokens (app/oauth/tokens.py, O-8)
+# exchange the code for a connection and its tokens, refresh and revoke
+# it; the access tokens are signed by the keys of app/oauth/keys.py.
 #
 # Rank 3 of the package graph (app/__init__.py): it imports core, the
 # profile (rank 1), login and audience (rank 2).

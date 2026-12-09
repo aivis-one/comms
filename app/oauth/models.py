@@ -1,6 +1,7 @@
 # =============================================================================
 # COMMS Service -- the models of the door: a client's document kept (O-5),
-# the signing keys (O-4), a request of /authorize kept (O-6)
+# the signing keys (O-4), a request of /authorize kept (O-6), a session
+# (O-6b), a code (O-7), a connection and its refresh tokens (O-8)
 # =============================================================================
 #
 # ClientDocument -- the copy of an AI client's document, by its address:
@@ -40,6 +41,15 @@
 # resource, the person -- for 60 seconds. Its CHECKs are the migration's
 # (migrations/versions/2026_12_09_0055_oauth_codes.py); its writers are in
 # app/oauth/consent.py; it is exchanged once by /token (O-8).
+#
+# Connection -- an AI client connected to a person by the exchange of a
+# code (O-8): the person, the client, the rights the person granted, when
+# it was made and when it was revoked. RefreshToken -- a refresh token of a
+# connection, by the SHA-256 of the token: the live one, and the used ones
+# until their time, by which a used one presented again is known. Their
+# CHECKs are the migration's
+# (migrations/versions/2026_12_09_0056_oauth_tokens.py); their writers are
+# in app/oauth/tokens.py.
 # =============================================================================
 
 from datetime import datetime
@@ -178,3 +188,42 @@ class AuthorizationCode(Base):
     expires_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False,
     )
+
+
+class Connection(Base):
+    """An AI client connected to a person (app/oauth/tokens.py)."""
+
+    __tablename__ = "oauth_connections"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    recipient_id: Mapped[UUID] = mapped_column(
+        ForeignKey("recipients.id", ondelete="CASCADE"), nullable=False,
+        index=True,
+    )
+    client_id: Mapped[str] = mapped_column(String(2048), nullable=False)
+    # The rights the person granted, each once, sorted.
+    scopes: Mapped[list[str]] = mapped_column(ARRAY(Text), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False,
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class RefreshToken(Base):
+    """A refresh token of a connection (app/oauth/tokens.py)."""
+
+    __tablename__ = "oauth_refresh_tokens"
+
+    # SHA-256, hex, of the token.
+    key_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    connection_id: Mapped[UUID] = mapped_column(
+        ForeignKey("oauth_connections.id", ondelete="CASCADE"), nullable=False,
+        index=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False,
+    )
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, index=True,
+    )
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
