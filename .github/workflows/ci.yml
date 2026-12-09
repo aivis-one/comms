@@ -133,10 +133,15 @@ jobs:
         run: pytest --collect-only -q
 
       # THE THREE PARTS (CI-2), the one place they are written. Parts 1
-      # and 2 are lists of files, the slow ones the step `Suite time by
-      # file` names, in two halves; part 3 is every other file -- `tests`
-      # without them (--ignore), so a new test file is in part 3 by
-      # itself. Held here: the parts
+      # and 2 are lists of the slowest files, by the time the step `Suite
+      # time by file` of `test` prints, the slowest first; part 3 is every
+      # other file -- `tests` without them (--ignore), so a new test file
+      # is in part 3 by itself. The run waits for its longest job, and
+      # `test` and `image` take the same parts: the three are made to take
+      # one time, part 1 shorter than the others by the steps `image` runs
+      # in part 1 alone (`if: matrix.part == 1`, ~2 min). A part grown
+      # longer than the others is evened by moving files between the lists.
+      # Held here: the parts
       # together collect as many nodes as the whole suite and share no
       # file. By count and by file, not by node id: one id is made at
       # collection from the clock (tests/test_changes_feed.py, the
@@ -146,13 +151,20 @@ jobs:
         id: parts
         env:
           PART_1: >-
-            tests/test_lane_wake.py
-            tests/test_lane_jobs.py
-            tests/test_unread_index.py
-          PART_2: >-
             tests/test_waiting_probe.py
+            tests/test_count.py
+            tests/test_lane_jobs.py
+            tests/test_log_line.py
+            tests/test_derive.py
+            tests/test_comms_auth.py
             tests/test_h9_release.py
-            tests/test_json_null.py
+            tests/test_log_sanitizing.py
+          PART_2: >-
+            tests/test_sanitizer_hardening.py
+            tests/test_api_closed_by_default.py
+            tests/test_lane_wake.py
+            tests/test_profile_unfolded.py
+            tests/test_portion_select.py
         run: |
           set -o pipefail
           part3=tests
