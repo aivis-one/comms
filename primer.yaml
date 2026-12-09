@@ -77,8 +77,8 @@ env:
   TELEGRAM_BOT_URL: { source: derived, run: comms derive bot-url, when: telegram }
   # The bot's id, 9-10 digits, for the product (`provides`): no secret --
   # `secret: false` (the machine 0.1.21), so no bound of length, kept in
-  # the journal and out of the box's secrets. comms itself does not read
-  # it: no setting, no process gets it (deploy/docker-compose.yml).
+  # the journal and out of the box's secrets. comms-auth reads it (O-6b):
+  # the client id of the sign-in on its page, without the bot's token.
   TELEGRAM_BOT_ID: { source: derived, run: comms derive bot-id, secret: false, when: telegram }
   EMAIL_MAILGUN_API_KEY: { source: asked, when: email }
   EMAIL_MAILGUN_DOMAIN: { source: param, when: email }

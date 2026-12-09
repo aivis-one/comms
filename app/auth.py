@@ -34,6 +34,22 @@
 # first held to the limit by the client's address (app/oauth/limits.py):
 # one too many is 429, a page, with Retry-After.
 #
+# THE SIGN-IN (O-6b, app/oauth/signin.py): GET /signin?request=<token>
+# -- the request alive, the sign-ins the instance has on --; POST
+# /signin/telegram and GET /signin/telegram/return (`login`), POST
+# /signin/email and /signin/email/code (`login_email`), each route only
+# with its module on. Each step is held to the sign-in's limit by the
+# client's address (app/oauth/limits.py SIGNIN_STEPS); each form to the
+# form token of its browser. The person found -- one, active -- gets the
+# session's cookie and is sent to /consent (O-7); not found, a page, no
+# session. The functions of the sign-ins are comms-app's, called as they
+# are; the letter of a code is a job the worker sends (no key of the mail
+# here).
+#
+# ONE HANDLER OF ITS ERRORS (O-6b): every exception of any address is
+# logged by its class and place and answered by FALLBACK_PAGE, 500 -- a
+# constant, no text of the brand's, nothing that can fail to be drawn.
+#
 # ITS PROFILE (O-6): with the option on it is installed at the start as
 # the shared processes install it (app/profile/loader.py
 # install_profile_from_settings) -- the pages are drawn from its texts and
@@ -50,8 +66,8 @@
 #
 # ITS OWN KEYS (O-1b): compose starts it with COMMS_PROCESS=auth and its
 # keys alone (deploy/docker-compose.yml) -- the option `oauth`, whether
-# each sign-in is on, the database, the profile, its texts and the
-# languages (app/core/config.py PROCESS_KEYS);
+# each sign-in is on, the database, the profile, its texts, the
+# languages and the keys of the sign-ins (app/core/config.py PROCESS_KEYS);
 # the settings, built at import, refuse a key of another process given to
 # it, naming it. And it refuses to serve in another role (the lifespan
 # below): with the shared keys it would hold every secret of the instance.
@@ -60,27 +76,43 @@
 
 import asyncio
 import contextlib
+import ipaddress
+import re
 import time
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from typing import Any
+from urllib.parse import parse_qsl
 
 import structlog
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from app.core.config import AUTH_PROCESS, settings
+from app.core.constants import MAX_EMAIL_LEN
 from app.core.database import (
     ProcessRole,
     dispose_engine,
     get_session_factory,
     set_process_role,
 )
+from app.core.email_address import EmailFlaw, email_address
+from app.core.languages import is_instance_language
 from app.core.logging import setup_logging
 from app.core.sanitize import pipeline_error_of
 from app.core.schema import refuse_foreign_schema
+from app.engine.login_letter import start_code_with_letter
+from app.login.attempts import start_attempt
+from app.login.codes import (
+    CodeAccepted,
+    CodeRefused,
+    CodeWrong,
+    Purpose,
+    RateLimited,
+    check_code,
+)
+from app.login.complete import Refusal, SignInRefused, complete_sign_in
 from app.oauth.authorize import (
-    SERVER_ERROR,
     AuthorizePage,
     AuthorizeRedirect,
     Door,
@@ -88,8 +120,34 @@ from app.oauth.authorize import (
     authorize,
 )
 from app.oauth.keys import CHECK_INTERVAL_SECONDS, ensure_keys, public_jwks
-from app.oauth.limits import AddressLimit
-from app.oauth.page import PAGE_HEADERS, draw_page, error_content, page_language
+from app.oauth.limits import SIGNIN_STEPS, AddressLimit
+from app.oauth.page import (
+    FORM_FIELD,
+    FORM_PAGE_HEADERS,
+    PAGE_HEADERS,
+    choose_content,
+    code_content,
+    draw_page,
+    error_content,
+    page_language,
+    text_content,
+)
+from app.oauth.signin import (
+    CONSENT_PATH,
+    SESSION_COOKIE,
+    SESSION_LIFETIME,
+    SIGNIN_COOKIE,
+    SIGNIN_COOKIE_SECONDS,
+    TELEGRAM_RETURN_PATH,
+    NoPerson,
+    Person,
+    SignInCookie,
+    live_request,
+    new_token,
+    open_session,
+    person_by_email,
+    person_by_telegram,
+)
 from app.profile.loader import install_profile_from_settings
 from app.profile.oauth import OAuthDoor
 from app.profile.registry import registry
@@ -149,6 +207,28 @@ app = FastAPI(
     redoc_url=None,
 )
 
+# The page of an error of comms-auth's own (the header): a constant, in no
+# language of the brand's -- it is drawn when drawing failed.
+FALLBACK_PAGE = (
+    b'<!DOCTYPE html>\n<html>\n<head>\n<meta charset="utf-8">\n'
+    b"<title>500</title>\n</head>\n<body>\n<p>500</p>\n</body>\n</html>\n"
+)
+
+
+@app.middleware("http")
+async def one_handler_of_errors(
+    request: Request, call_next: Callable[[Request], Awaitable[Response]],
+) -> Response:
+    """Every exception of every address: one line, FALLBACK_PAGE, 500."""
+    try:
+        return await call_next(request)
+    except Exception as exc:
+        logger.error("comms_auth_error", error=pipeline_error_of(exc))
+        return Response(
+            FALLBACK_PAGE, status_code=500, media_type="text/html; charset=utf-8",
+            headers=dict(PAGE_HEADERS),
+        )
+
 
 async def jwks() -> dict[str, Any]:
     """The public signing keys (the form, section 2: `jwks_uri`)."""
@@ -191,8 +271,29 @@ async def metadata() -> dict[str, Any]:
     }
 
 
-# The limit of /authorize, of this process (app/oauth/limits.py).
+# The limits of this process (app/oauth/limits.py): of /authorize, and of
+# the steps of the sign-in.
 LIMIT = AddressLimit()
+SIGNIN_LIMIT = AddressLimit(requests=SIGNIN_STEPS)
+
+
+def _language(request: Request) -> str:
+    """The language of a page before the person is known: the browser's."""
+    return page_language(
+        request.headers.get("accept-language"),
+        settings.language_codes, settings.default_language,
+    )
+
+
+def _drawn(
+    door: OAuthDoor, language: str, status: int, content: str,
+    headers: Mapping[str, str] = PAGE_HEADERS,
+    extra: Mapping[str, str] | None = None,
+) -> HTMLResponse:
+    return HTMLResponse(
+        draw_page(door, language, content), status_code=status,
+        headers={**headers, **(extra or {})},
+    )
 
 
 def _page(
@@ -200,13 +301,10 @@ def _page(
     headers: dict[str, str] | None = None,
 ) -> HTMLResponse:
     """comms' error page, in the browser's language."""
-    language = page_language(
-        request.headers.get("accept-language"),
-        settings.language_codes, settings.default_language,
-    )
-    body = draw_page(door, language, error_content(door, language, error, client))
-    return HTMLResponse(
-        body, status_code=status, headers={**PAGE_HEADERS, **(headers or {})},
+    language = _language(request)
+    return _drawn(
+        door, language, status, error_content(door, language, error, client),
+        extra=headers,
     )
 
 
@@ -240,13 +338,283 @@ async def authorize_route(request: Request) -> Response:
         cause = failed.__cause__ or failed
         logger.error("oauth_authorize_error", error=pipeline_error_of(cause))
         return _redirect(failed.redirect.location)
-    except Exception as exc:
-        logger.error("oauth_authorize_error", error=pipeline_error_of(exc))
-        return _page(request, door, 500, SERVER_ERROR, "")
     if isinstance(outcome, AuthorizePage):
         return _page(request, door, 400, outcome.error, outcome.client)
     assert isinstance(outcome, AuthorizeRedirect)
     return _redirect(outcome.location)
+
+
+# ---------------------------------------------------------------------------
+# the sign-in (O-6b, the header; app/oauth/signin.py)
+# ---------------------------------------------------------------------------
+
+# The body of a form of the sign-in, at most: a form token, an address, a
+# code.
+_FORM_MAX_BYTES = 4096
+_CODE = re.compile(r"[0-9]{6}")
+# The word of OAuth of the sign-in's refusals on comms' page.
+_REFUSED = "invalid_request"
+_STATUS_OF = {
+    Refusal.PROVIDER_UNAVAILABLE: 502,
+    Refusal.ID_TOKEN_INVALID: 502,
+}
+
+
+def _cookie(response: Response, name: str, value: str, seconds: int) -> None:
+    response.set_cookie(
+        name, value, max_age=seconds, path="/", secure=True, httponly=True,
+        samesite="lax",
+    )
+
+
+def _no_cookie(response: Response, name: str) -> None:
+    response.delete_cookie(name, path="/", secure=True, httponly=True, samesite="lax")
+
+
+def _client_host(request: Request) -> str | None:
+    return request.client.host if request.client is not None else None
+
+
+def _client_ip(request: Request) -> str | None:
+    """The client's address for the code's limit by IP, when it is one."""
+    host = _client_host(request)
+    try:
+        ipaddress.ip_address(host or "")
+    except ValueError:
+        return None
+    return host
+
+
+def _single(values: list[tuple[str, str]], name: str) -> str | None:
+    found = [value for key, value in values if key == name]
+    return found[0] if len(found) == 1 else None
+
+
+async def _form_fields(request: Request) -> list[tuple[str, str]] | None:
+    """A form's fields: urlencoded, UTF-8, at most _FORM_MAX_BYTES -- else
+    None (a refusal)."""
+    kind = request.headers.get("content-type", "").split(";")[0].strip()
+    if kind != "application/x-www-form-urlencoded":
+        return None
+    body = await request.body()
+    if len(body) > _FORM_MAX_BYTES:
+        return None
+    try:
+        return parse_qsl(body.decode("utf-8"), keep_blank_values=True, max_num_fields=8)
+    except (UnicodeDecodeError, ValueError):
+        return None
+
+
+def _held(request: Request, door: OAuthDoor) -> Response | None:
+    """The sign-in's limit by the client's address: a step too many is
+    429 with Retry-After."""
+    wait = SIGNIN_LIMIT.call(_client_host(request), time.monotonic())
+    if wait is None:
+        return None
+    return _page(
+        request, door, 429, "temporarily_unavailable", "",
+        {"Retry-After": str(wait)},
+    )
+
+
+async def _form_step(
+    request: Request, door: OAuthDoor,
+) -> tuple[SignInCookie, list[tuple[str, str]]] | Response:
+    """A form of the sign-in: the limit, the browser's cookie, the form's
+    token -- the cookie's, else refused --, the request alive."""
+    held = _held(request, door)
+    if held is not None:
+        return held
+    fields = await _form_fields(request)
+    cookie = SignInCookie.read(request.cookies.get(SIGNIN_COOKIE))
+    if (
+        fields is None or cookie is None
+        or not cookie.holds_form(_single(fields, FORM_FIELD))
+        or await live_request(cookie.request) is None
+    ):
+        return _page(request, door, 400, _REFUSED, "")
+    return cookie, fields
+
+
+async def signin_route(request: Request) -> Response:
+    """GET /signin?request=<token>: the sign-ins on, for a request alive."""
+    door = _door()
+    held = _held(request, door)
+    if held is not None:
+        return held
+    token = _single(list(request.query_params.multi_items()), "request")
+    if await live_request(token) is None:
+        return _page(request, door, 400, _REFUSED, "")
+    assert token is not None
+    cookie = SignInCookie(request=token, form=new_token())
+    language = _language(request)
+    answer = _drawn(door, language, 200, choose_content(
+        door, language, cookie.form,
+        telegram=settings.login_enabled == "true",
+        email=settings.login_email_enabled == "true",
+    ), FORM_PAGE_HEADERS)
+    _cookie(answer, SIGNIN_COOKIE, cookie.value(), SIGNIN_COOKIE_SECONDS)
+    return answer
+
+
+async def _signed_in(
+    request: Request, door: OAuthDoor, cookie: SignInCookie,
+    found: Person | NoPerson, provider: str,
+) -> Response:
+    """The person proven: one, active -- the session and /consent; else
+    the page that they are not in the product, no session."""
+    if isinstance(found, NoPerson):
+        if found.found > 1:
+            logger.warning(
+                "oauth_signin_ambiguous", provider=provider, found=found.found,
+            )
+        logger.info("oauth_signin_refused", provider=provider, reason="no_person")
+        language = _language(request)
+        answer = _drawn(
+            door, language, 403, text_content(door, language, "not_in_product"),
+        )
+        _no_cookie(answer, SIGNIN_COOKIE)
+        return answer
+    language = (
+        found.locale
+        if found.locale is not None
+        and is_instance_language(found.locale, settings.language_codes)
+        else settings.default_language
+    )
+    key = await live_request(cookie.request)
+    token = None if key is None else await open_session(
+        recipient_id=found.recipient_id, request_key_hash=key, language=language,
+    )
+    if token is None:
+        logger.info("oauth_signin_refused", provider=provider, reason="request_dead")
+        return _page(request, door, 400, _REFUSED, "")
+    logger.info("oauth_signin_completed", provider=provider)
+    sent = _redirect(f"{_issuer()}{CONSENT_PATH}")
+    _no_cookie(sent, SIGNIN_COOKIE)
+    _cookie(sent, SESSION_COOKIE, token, int(SESSION_LIFETIME.total_seconds()))
+    return sent
+
+
+async def signin_telegram_route(request: Request) -> Response:
+    """POST /signin/telegram: an attempt of Telegram's sign-in, the browser
+    sent to Telegram with its state in the cookie."""
+    door = _door()
+    step = await _form_step(request, door)
+    if isinstance(step, Response):
+        return step
+    cookie, _ = step
+    async with get_session_factory()() as session:
+        started = await start_attempt(
+            session, redirect_uri=f"{_issuer()}{TELEGRAM_RETURN_PATH}",
+            bot_access=False, client_id=settings.telegram_bot_id,
+        )
+        await session.commit()
+    answer = _redirect(started.authorize_url)
+    _cookie(
+        answer, SIGNIN_COOKIE,
+        SignInCookie(cookie.request, cookie.form, started.state).value(),
+        SIGNIN_COOKIE_SECONDS,
+    )
+    return answer
+
+
+async def signin_telegram_return_route(request: Request) -> Response:
+    """GET /signin/telegram/return: Telegram's code for the cookie's
+    state -- the sign-in completed as comms-app completes it."""
+    door = _door()
+    held = _held(request, door)
+    if held is not None:
+        return held
+    query = list(request.query_params.multi_items())
+    state, code = _single(query, "state"), _single(query, "code")
+    cookie = SignInCookie.read(request.cookies.get(SIGNIN_COOKIE))
+    if cookie is None or not cookie.holds_attempt(state) or not code:
+        logger.info("oauth_signin_refused", provider="telegram", reason="not_bound")
+        return _page(request, door, 400, _REFUSED, "")
+    assert state is not None
+    outcome = await complete_sign_in(
+        state, code, client_id=settings.telegram_bot_id,
+        client_secret=settings.telegram_login_client_secret,
+    )
+    if isinstance(outcome, SignInRefused):
+        logger.info(
+            "oauth_signin_refused", provider="telegram",
+            reason=outcome.refusal.value, telegram_status=outcome.telegram_status,
+        )
+        return _page(
+            request, door, _STATUS_OF.get(outcome.refusal, 400),
+            outcome.refusal.value, "",
+        )
+    found = await person_by_telegram(outcome.identity.telegram_id)
+    return await _signed_in(request, door, cookie, found, "telegram")
+
+
+async def signin_email_route(request: Request) -> Response:
+    """POST /signin/email: a code sent to the address, its letter a job
+    of the worker's; the page of the code."""
+    door = _door()
+    step = await _form_step(request, door)
+    if isinstance(step, Response):
+        return step
+    cookie, fields = step
+    language = _language(request)
+    address = _single(fields, "address")
+    if (
+        address is None or len(address) > MAX_EMAIL_LEN
+        or isinstance(email_address(address), EmailFlaw)
+    ):
+        return _drawn(door, language, 400, choose_content(
+            door, language, cookie.form,
+            telegram=settings.login_enabled == "true", email=True, retry=True,
+        ), FORM_PAGE_HEADERS)
+    started = await start_code_with_letter(
+        purpose=Purpose.SIGN_IN, address=address,
+        client_ip=_client_ip(request), language=language,
+    )
+    if isinstance(started, RateLimited):
+        return _page(
+            request, door, 429, "temporarily_unavailable", "",
+            {"Retry-After": str(started.retry_after)},
+        )
+    answer = _drawn(
+        door, language, 200, code_content(door, language, cookie.form),
+        FORM_PAGE_HEADERS,
+    )
+    _cookie(
+        answer, SIGNIN_COOKIE,
+        SignInCookie(cookie.request, cookie.form, started.attempt).value(),
+        SIGNIN_COOKIE_SECONDS,
+    )
+    return answer
+
+
+async def signin_code_route(request: Request) -> Response:
+    """POST /signin/email/code: the code checked as comms-app checks it."""
+    door = _door()
+    step = await _form_step(request, door)
+    if isinstance(step, Response):
+        return step
+    cookie, fields = step
+    language = _language(request)
+    code = _single(fields, "code")
+    if not cookie.attempt:
+        return _page(request, door, 400, _REFUSED, "")
+    if code is None or not _CODE.fullmatch(code):
+        return _drawn(door, language, 400, code_content(
+            door, language, cookie.form, retry=True,
+        ), FORM_PAGE_HEADERS)
+    outcome = await check_code(cookie.attempt, code)
+    if isinstance(outcome, CodeWrong):
+        return _drawn(door, language, 400, code_content(
+            door, language, cookie.form, retry=True,
+        ), FORM_PAGE_HEADERS)
+    if isinstance(outcome, CodeRefused) or outcome.purpose is not Purpose.SIGN_IN:
+        reason = outcome.value if isinstance(outcome, CodeRefused) else "purpose"
+        logger.info("oauth_signin_refused", provider="email", reason=reason)
+        return _page(request, door, 400, _REFUSED, "")
+    assert isinstance(outcome, CodeAccepted)
+    found = await person_by_email(outcome.subject)
+    return await _signed_in(request, door, cookie, found, "email")
 
 
 # Its addresses exist only with the option on (the header).
@@ -256,3 +624,12 @@ if settings.oauth_enabled == "true":
         "/.well-known/oauth-authorization-server", metadata, methods=["GET"],
     )
     app.add_api_route("/authorize", authorize_route, methods=["GET"])
+    app.add_api_route("/signin", signin_route, methods=["GET"])
+    if settings.login_enabled == "true":
+        app.add_api_route("/signin/telegram", signin_telegram_route, methods=["POST"])
+        app.add_api_route(
+            TELEGRAM_RETURN_PATH, signin_telegram_return_route, methods=["GET"],
+        )
+    if settings.login_email_enabled == "true":
+        app.add_api_route("/signin/email", signin_email_route, methods=["POST"])
+        app.add_api_route("/signin/email/code", signin_code_route, methods=["POST"])

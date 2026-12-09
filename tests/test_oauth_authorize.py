@@ -38,6 +38,7 @@ from structlog.testing import capture_logs
 
 import app.auth as auth
 from app import worker
+from app.core.addresses import client_address_key
 from app.core.config import settings
 from app.core.database import get_session_factory
 from app.oauth import authorize as authorize_module
@@ -49,7 +50,7 @@ from app.oauth.authorize import (
 )
 from app.oauth.cimd import Client, NotAClient
 from app.oauth.copies import store_copy
-from app.oauth.limits import REQUESTS, WINDOW_SECONDS, AddressLimit, address_key
+from app.oauth.limits import REQUESTS, WINDOW_SECONDS, AddressLimit
 from app.oauth.page import page_language
 from app.profile.oauth import OAuthDoor, OAuthGrants, OAuthTexts
 from app.profile.registry import registry
@@ -102,7 +103,9 @@ def door(monkeypatch: pytest.MonkeyPatch) -> Iterator[OAuthDoor]:
 
 
 def _application() -> FastAPI:
+    """The routes of the test, with comms-auth's one handler of errors."""
     application = FastAPI()
+    application.middleware("http")(auth.one_handler_of_errors)
     application.add_api_route(
         "/.well-known/oauth-authorization-server", auth.metadata, methods=["GET"],
     )
@@ -438,13 +441,16 @@ class TestAFailure:
     async def test_a_failure_before_the_client(
         self, browser: AsyncClient, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
+        """comms-auth's one handler (O-6b): the fallback page, 500 -- was
+        the brand's page with `server_error` until O-6b, whose drawing
+        could fail in turn."""
         async def broken(*_: Any) -> None:
             raise RuntimeError(_SECRET)
 
         monkeypatch.setattr(authorize_module, "client_of", broken)
         answer = await browser.get("/authorize", params=_query())
         assert answer.status_code == 500
-        assert "<code>server_error</code>" in answer.text
+        assert answer.content == auth.FALLBACK_PAGE
         assert _SECRET not in answer.text
 
 
@@ -549,7 +555,7 @@ class TestTheLimit:
     def test_the_key(self, one: str, other: str, same: bool) -> None:
         """Mq20. An IPv6 address by its /64, an IPv4-mapped one as its
         IPv4."""
-        assert (address_key(one) == address_key(other)) is same
+        assert (client_address_key(one) == client_address_key(other)) is same
 
     def test_a_slash_64_shares_one_count(self) -> None:
         """Mq20: a client walking its /64 is one client."""

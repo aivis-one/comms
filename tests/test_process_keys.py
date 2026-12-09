@@ -78,6 +78,12 @@ _OWN_ACCEPTED = {
 }
 # The languages its pages are drawn in (O-6): the shared processes' keys.
 _OWN_LANGUAGES = ("LANGUAGES", "DEFAULT_LANGUAGE")
+# The keys of the sign-ins on its page (O-6b): the bot's id given alone --
+# it has no bot token -- and each sign-in module's keys.
+_OWN_SIGN_INS = (
+    "TELEGRAM_BOT_ID", *module_spec("login").keys, *module_spec("login_email").keys,
+)
+_BOT_ID = "123456789"
 _PROFILE = "/primer/data/profile"
 _DATABASE_URL = "postgresql+asyncpg://u:p@db/comms_unit"
 _LITERAL = "primer-switched-off"
@@ -96,6 +102,9 @@ _AUTH_OFF: dict[str, Any] = {
     "templates_texts_dir": "",
     "languages": "en,ru",
     "default_language": "en",
+    "telegram_bot_id": _LITERAL,
+    "telegram_login_client_secret": _LITERAL,
+    "login_code_pepper": _LITERAL,
 }
 _AUTH_ON: dict[str, Any] = {
     "oauth_enabled": "true",
@@ -103,12 +112,15 @@ _AUTH_ON: dict[str, Any] = {
     "oauth_issuer": "https://auth.unit.example/",
     "oauth_resource_url": "https://api.unit.example/mcp",
     "login_enabled": "true",
-    "login_email_enabled": "false",
+    "login_email_enabled": "true",
     "database_url": _DATABASE_URL,
     "templates_dir": _PROFILE,
     "templates_texts_dir": "",
     "languages": "en,ru",
     "default_language": "en",
+    "telegram_bot_id": _BOT_ID,
+    "telegram_login_client_secret": "unit" + "-client-secret",
+    "login_code_pepper": "unit" + "-pepper",
 }
 # Every key of another process: each key of primer.yaml `env` that is a
 # setting and not comms-auth's, and what compose builds but comms-auth's
@@ -145,11 +157,13 @@ class TestTheTable:
         its keys --, the flags of the sign-ins it needs -- what
         module_problems_of("oauth") reads -- and the database its keys
         live in (O-4), the profile, its texts and the languages its pages
-        are drawn in (O-6), no more, no less; each a setting, and a key of
+        are drawn in (O-6), the keys of the sign-ins on its page (O-6b),
+        no more, no less; each a setting, and a key of
         primer.yaml `env` the machine gives -- the database by the key
         compose builds it from -- or the variable of a kind of data the
         machine gives comms-auth itself (`accepts`, comms-auth among its
-        services). Was "and the database, each a key of `env`" until O-6;
+        services). Was without the sign-ins' keys until O-6b; "and the
+        database, each a key of `env`" until O-6;
         before it "what module_problems_of reads, each a key of `env`"
         until O-4 gave it the database. The pair: the two kinds are given
         to it (their variables, and that neither is a key of `env`, are
@@ -158,7 +172,7 @@ class TestTheTable:
         needed = [module_spec(name).flag for name in oauth.modules_any]
         assert sorted(_OWN) == sorted([
             oauth.flag, *oauth.keys, *needed, *_OWN_COMPOSED, *_OWN_ACCEPTED,
-            *_OWN_LANGUAGES,
+            *_OWN_LANGUAGES, *_OWN_SIGN_INS,
         ])
         assert len(_OWN) == len(set(_OWN))
         for key in _OWN:
@@ -169,15 +183,16 @@ class TestTheTable:
 
     def test_the_foreign_keys_are_the_secrets_of_the_others(self) -> None:
         """The pair of the parametrized refusals below: the keys comms-auth
-        must never hold are among the foreign ones. The database left them
-        with O-4 (its signing keys live there); the events' password did
+        must never hold are among the foreign ones -- the bot's token and
+        the mail's key among them: its sign-ins need neither (O-6b). The
+        database left them with O-4 (its signing keys live there), the
+        sign-ins' secret and pepper with O-6b; the events' password did
         not."""
-        assert "DATABASE_URL" in _OWN
+        assert {"DATABASE_URL", "LOGIN_CODE_PEPPER"} <= set(_OWN)
         assert {
             "COMMS_SERVICE_TOKEN", "REDIS_URL",
             "EMAIL_MAILGUN_API_KEY", "LLM_KEY_SETS", "TELEGRAM_BOT_TOKEN",
-            "PRODUCT_STORAGE_ADDRESS", "LOGIN_CODE_PEPPER",
-            "TELEGRAM_LOGIN_CLIENT_SECRET",
+            "PRODUCT_STORAGE_ADDRESS",
         } <= set(_FOREIGN)
         assert set(_FOREIGN).isdisjoint(_OWN)
 
@@ -210,6 +225,13 @@ class TestTheStartOfAuth:
         given = {name: value for name, value in keys.items() if name != key.lower()}
         if key in _OWN_ACCEPTED:
             assert _auth(**given)
+        elif key in _OWN_SIGN_INS:
+            # O-6b: read with the option and its sign-in on -- both are in
+            # _AUTH_ON.
+            if keys["oauth_enabled"] == "true":
+                assert key in _auth_refusal(**given)
+            else:
+                assert _auth(**given).oauth_enabled == "false"
         elif key in _OWN_LANGUAGES:
             if keys["oauth_enabled"] == "true":
                 assert f"{key} is not set" in _auth_refusal(**given)
@@ -227,6 +249,34 @@ class TestTheStartOfAuth:
             assert f"  missing: {key}\n" in _auth_refusal(**given)
         else:
             assert _auth(**given).oauth_enabled == "false"
+
+    @pytest.mark.parametrize("bot_id", [
+        "", "primer-switched-off", "12345678901234567890",
+        "\uff11\uff12\uff13", "-1", "12 3",
+    ])
+    def test_the_bot_ids_form(self, bot_id: str) -> None:
+        """O-6b: the bot's id is its client id at Telegram -- 1 to 19
+        ASCII digits, the one form of app/core/channels.py; named, never
+        its value. The pair: _AUTH_ON's id starts."""
+        text = _auth_refusal(**{**_AUTH_ON, "telegram_bot_id": bot_id})
+        assert "TELEGRAM_BOT_ID is not 1 to 19 ASCII digits" in text
+        assert _auth(**_AUTH_ON).telegram_bot_id == _BOT_ID
+
+    @pytest.mark.parametrize("module", ["login", "login_email"])
+    def test_a_sign_in_off_reads_none_of_its_keys(self, module: str) -> None:
+        """Its keys are read with its sign-in on alone: off, the literal of
+        the machine is taken."""
+        off = {
+            "login": {
+                "login_enabled": "false", "telegram_bot_id": _LITERAL,
+                "telegram_login_client_secret": " ",
+            },
+            "login_email": {"login_email_enabled": "false", "login_code_pepper": " "},
+        }[module]
+        assert _auth(**{**_AUTH_ON, **off}).oauth_enabled == "true"
+        # The pair: on, the same values refuse it.
+        on = {key: value for key, value in off.items() if not key.endswith("enabled")}
+        assert _auth_refusal(**{**_AUTH_ON, **on})
 
     @pytest.mark.parametrize("key", _FOREIGN)
     @pytest.mark.parametrize("keys", [_AUTH_OFF, _AUTH_ON], ids=["off", "on"])

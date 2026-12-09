@@ -320,17 +320,20 @@ class TestDerived:
                 assert "secret" not in source, key
         assert set(NOT_SECRET) < set(_DERIVED)
 
-    def test_the_bot_id_is_given_to_the_product(self) -> None:
-        """Was test_the_bot_id_waits_for_the_machine: the machine refused
-        a derived value shorter than 16 characters until 0.1.21 took
-        `secret: false` (O-1c). Now the key is in `env`, its command
-        exists, and it is a seam comms gives -- the last of `provides`.
-        comms itself does not read it: no setting
-        (test_nothing_else_of_env_is_passed keeps it out of compose)."""
+    def test_the_bot_id_is_given_to_the_product_and_read(self) -> None:
+        """The key is in `env`, its command exists, and it is a seam comms
+        gives -- the last of `provides` (O-1c) -- and a setting since O-6b:
+        comms-auth reads it, the client id of the sign-in on its page,
+        having no bot token (test_every_setting_of_env_reaches_every_process
+        holds it in compose). Was test_the_bot_id_is_given_to_the_product,
+        "no setting", until O-6b; before it
+        test_the_bot_id_waits_for_the_machine, until the machine 0.1.21
+        took `secret: false`."""
         assert "bot-id" in cli._VALUES
         assert "TELEGRAM_BOT_ID" in _ENV
         assert _PROVIDES[-1] == "TELEGRAM_BOT_ID"
-        assert "TELEGRAM_BOT_ID" not in _DEFAULTS
+        assert "TELEGRAM_BOT_ID" in _DEFAULTS
+        assert "TELEGRAM_BOT_ID" in PROCESS_KEYS[AUTH_PROCESS]
 
 
 # ---------------------------------------------------------------------------

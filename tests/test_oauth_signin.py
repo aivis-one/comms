@@ -1,0 +1,707 @@
+"""O-6b: the sign-in on the door's page and its session.
+
+comms-auth's routes of the sign-in (app/auth.py), mounted with its one
+handler of errors on an application of the test, as the box gives them:
+the profile with the letter of a code and the door installed, the option's
+values, both sign-ins on. A request of /authorize is kept as /authorize
+keeps it; a person is in the address book by a snapshot. Telegram is not
+called: its attempt is started for real (the address it sends the browser
+to is read), its completion is replaced by the outcome a test names. The
+code's letter is the worker's job, written for real; its code is read off
+the start.
+
+Mutations (one run, each red here): a form without its token taken (Ms1),
+an inactive person signed in (Ms2), a session of 31 minutes (Ms3), a dead
+request read (Ms4), a step past the limit (Ms5), the page of an error that
+breaks itself (Ms6), the one key of an address not by /64 (Ms7, in
+tests/test_oauth_authorize.py and tests/test_login_codes.py too),
+Telegram's state not held to the cookie (Ms8), the first of two people
+taken (Ms9), the address found without the rule of a code (Ms10), a cookie
+without one of its flags (Ms11), a forgotten person signed in (Ms12).
+"""
+
+import asyncio
+import hashlib
+import re
+from collections.abc import AsyncIterator, Iterator
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, urlsplit
+from uuid import UUID, uuid4
+
+import pytest
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient, Response
+from sqlalchemy import select, text
+from sqlalchemy.exc import IntegrityError
+from structlog.testing import capture_logs
+
+import app.auth as auth
+from app import worker
+from app.core.config import settings
+from app.core.constants import LOGIN_LETTER_TYPE
+from app.core.database import get_session_factory
+from app.engine.login_letter import start_code_with_letter
+from app.engine.models import Notification
+from app.forgetting import forget_recipient
+from app.login.codes import CodeStarted
+from app.login.complete import Refusal, SignedIn, SignInRefused
+from app.login.identity import TelegramIdentity
+from app.oauth.authorize import keep_request
+from app.oauth.limits import AddressLimit
+from app.oauth.signin import (
+    SESSION_COOKIE,
+    SIGNIN_COOKIE,
+    SignInCookie,
+    purge_sessions,
+)
+from app.profile.loader import FileProfileSource, install_profile, load_profile
+from app.profile.registry import registry
+from tests.helpers import upsert_snapshot
+from tests.test_login_letter import _profile_dir
+from tests.test_oauth_authorize import _CHALLENGE, _door
+
+_ISSUER = "https://auth.unit.example/"
+_BOT_ID = "123456789"
+_PEPPER = "unit" + "-o6b-" + "pepper"
+_SECRET = "unit" + "-o6b-" + "client-secret"
+_ADDRESS = "Anna.K@Example.COM"
+_TELEGRAM_ID = 777000111
+
+
+@pytest.fixture(scope="module")
+def letter_profile(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return _profile_dir(tmp_path_factory.mktemp("o6b_profile"))
+
+
+@pytest.fixture(autouse=True)
+def box(monkeypatch: pytest.MonkeyPatch, letter_profile: Path) -> Iterator[None]:
+    """The values the box gives comms-auth with both sign-ins on; the
+    profile with the code's letter, the door; fresh limits."""
+    for name, value in {
+        "oauth_issuer": _ISSUER, "languages": "en,ru", "default_language": "en",
+        "login_enabled": "true", "login_email_enabled": "true",
+        "telegram_bot_id": _BOT_ID, "telegram_login_client_secret": _SECRET,
+        "login_code_pepper": _PEPPER,
+    }.items():
+        monkeypatch.setattr(settings, name, value)
+    monkeypatch.setattr(auth, "LIMIT", AddressLimit())
+    monkeypatch.setattr(auth, "SIGNIN_LIMIT", AddressLimit(requests=30))
+    registry.reset()
+    install_profile(load_profile(FileProfileSource(letter_profile)))
+    registry.register_oauth(_door())
+    yield
+    registry.reset()
+
+
+def _application() -> FastAPI:
+    application = FastAPI()
+    application.middleware("http")(auth.one_handler_of_errors)
+    for path, route, method in (
+        ("/signin", auth.signin_route, "GET"),
+        ("/signin/telegram", auth.signin_telegram_route, "POST"),
+        ("/signin/telegram/return", auth.signin_telegram_return_route, "GET"),
+        ("/signin/email", auth.signin_email_route, "POST"),
+        ("/signin/email/code", auth.signin_code_route, "POST"),
+    ):
+        application.add_api_route(path, route, methods=[method])
+    return application
+
+
+def _browser(address: str = "203.0.113.7") -> AsyncClient:
+    return AsyncClient(
+        transport=ASGITransport(app=_application(), client=(address, 50000)),
+        base_url="https://auth.unit.example",
+    )
+
+
+@pytest.fixture
+async def browser() -> AsyncIterator[AsyncClient]:
+    async with _browser() as client:
+        yield client
+
+
+async def _request() -> str:
+    """A request of /authorize, kept as /authorize keeps it: its token."""
+    token = "R" * 43
+    await keep_request(
+        key_hash=hashlib.sha256(token.encode()).hexdigest(),
+        client_id="https://client.unit.example/c.json",
+        redirect_uri="https://client.unit.example/cb",
+        code_challenge=_CHALLENGE, scopes=["read"],
+        resource="https://api.unit.example/mcp/", state=None,
+    )
+    return token
+
+
+async def _person(**fields: Any) -> UUID:
+    rid = uuid4()
+    async with get_session_factory()() as session:
+        await upsert_snapshot(session, **{
+            "recipient_id": rid, "telegram_id": None, "email": None,
+            "locale": "ru", "timezone": None, "active": True, **fields,
+        })
+        await session.commit()
+    return rid
+
+
+def _form(page: Response) -> str:
+    """The form token of a page: one, in every form of it."""
+    (token,) = set(re.findall(r'name="form" value="([^"]+)"', page.text))
+    return token
+
+
+async def _signin(browser: AsyncClient) -> tuple[str, str]:
+    """The first page for a request alive: the request's token, the form's."""
+    request = await _request()
+    page = await browser.get("/signin", params={"request": request})
+    assert page.status_code == 200, page.text
+    return request, _form(page)
+
+
+async def _sessions() -> list[Any]:
+    async with get_session_factory()() as session:
+        return list((await session.execute(text(
+            "SELECT recipient_id, request_key_hash, language,"
+            " expires_at - created_at AS life FROM oauth_sessions",
+        ))).all())
+
+
+# The codes the starts of a test made (their letters are jobs).
+_CODES: list[str] = []
+
+
+@pytest.fixture(autouse=True)
+def codes(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    _CODES.clear()
+
+    async def start(**given: Any) -> Any:
+        started = await start_code_with_letter(**given)
+        if isinstance(started, CodeStarted) and started.code is not None:
+            _CODES.append(started.code)
+        return started
+
+    monkeypatch.setattr(auth, "start_code_with_letter", start)
+    yield
+    _CODES.clear()
+
+
+async def _by_code(browser: AsyncClient, address: str = _ADDRESS) -> Response:
+    """The whole sign-in by a code for `address`."""
+    _, form = await _signin(browser)
+    page = await browser.post("/signin/email", data={"form": form, "address": address})
+    assert page.status_code == 200, page.text
+    code = _CODES[-1]
+    return await browser.post("/signin/email/code", data={"form": form, "code": code})
+
+
+def _set_cookie(answer: Response, name: str) -> str:
+    (line,) = [v for k, v in answer.headers.multi_items()
+               if k == "set-cookie" and v.startswith(f"{name}=")]
+    return line
+
+
+# ---------------------------------------------------------------------------
+# the first page
+# ---------------------------------------------------------------------------
+
+
+class TestTheFirstPage:
+    @pytest.mark.parametrize("request_token", [None, "", "R" * 43, "short"])
+    async def test_no_request_alive_no_sign_in(
+        self, browser: AsyncClient, request_token: str | None,
+    ) -> None:
+        """Ms4: a request never kept, or of another form: comms' page, no
+        cookie."""
+        params = {} if request_token is None else {"request": request_token}
+        answer = await browser.get("/signin", params=params)
+        assert answer.status_code == 400
+        assert "<code>invalid_request</code>" in answer.text
+        assert "set-cookie" not in answer.headers
+
+    async def test_a_dead_request_is_not_read(self, browser: AsyncClient) -> None:
+        """Ms4: the request past its time, not yet purged."""
+        request = await _request()
+        async with get_session_factory()() as session:
+            await session.execute(text(
+                "UPDATE oauth_authorization_requests SET"
+                " created_at = now() - interval '31 minutes',"
+                " expires_at = now() - interval '1 minute'",
+            ))
+            await session.commit()
+        answer = await browser.get("/signin", params={"request": request})
+        assert answer.status_code == 400
+
+    async def test_the_sign_ins_and_the_cookie(self, browser: AsyncClient) -> None:
+        """Ms11. Both sign-ins on: their forms, the browser's form token;
+        the cookie of auth.<domain> alone, not for a script, back with a
+        top-level redirect."""
+        request = await _request()
+        answer = await browser.get(
+            "/signin", params={"request": request},
+            headers={"Accept-Language": "ru"},
+        )
+        assert answer.status_code == 200
+        assert '<form method="post" action="/signin/telegram">' in answer.text
+        assert '<form method="post" action="/signin/email">' in answer.text
+        assert "ru signin_heading" in answer.text
+        cookie = _set_cookie(answer, SIGNIN_COOKIE)
+        flags = {part.strip().lower() for part in cookie.split(";")[1:]}
+        assert flags == {
+            "httponly", "max-age=1800", "path=/", "samesite=lax", "secure",
+        }
+        value = SignInCookie.read(cookie.split(";")[0].split("=", 1)[1])
+        assert value is not None and value.request == request
+        assert value.form == _form(answer)
+        policy = answer.headers["content-security-policy"]
+        assert "form-action 'self' https://oauth.telegram.org" in policy
+        assert "frame-ancestors 'none'" in policy and "script-src" not in policy
+
+    async def test_one_sign_in_on(
+        self, browser: AsyncClient, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(settings, "login_enabled", "false")
+        request = await _request()
+        answer = await browser.get("/signin", params={"request": request})
+        assert "/signin/telegram" not in answer.text
+        assert "/signin/email" in answer.text
+
+
+# ---------------------------------------------------------------------------
+# the forms: the browser's token
+# ---------------------------------------------------------------------------
+
+
+class TestTheFormToken:
+    @pytest.mark.parametrize("path", ["/signin/email", "/signin/telegram"])
+    @pytest.mark.parametrize("given", ["none", "other", "no-cookie"])
+    async def test_refused_without_the_browsers_token(
+        self, browser: AsyncClient, path: str, given: str,
+    ) -> None:
+        """Ms1: a form whose token is not the cookie's -- a forged request
+        of another site -- is refused, and nothing is started."""
+        _, form = await _signin(browser)
+        data: dict[str, str] = {"address": _ADDRESS}
+        if given == "other":
+            data["form"] = "F" * 43
+        elif given == "no-cookie":
+            data["form"] = form
+            browser.cookies.clear()
+        answer = await browser.post(path, data=data)
+        assert answer.status_code == 400
+        assert "<code>invalid_request</code>" in answer.text
+        assert _CODES == []
+        async with get_session_factory()() as session:
+            started = await session.scalar(text(
+                "SELECT count(*) FROM login_attempts",
+            ))
+        assert started == 0
+
+    async def test_not_a_form(self, browser: AsyncClient) -> None:
+        _, form = await _signin(browser)
+        answer = await browser.post(
+            "/signin/email", json={"form": form, "address": _ADDRESS},
+        )
+        assert answer.status_code == 400
+
+
+# ---------------------------------------------------------------------------
+# the sign-in by a code
+# ---------------------------------------------------------------------------
+
+
+class TestTheCode:
+    async def test_signed_in(self, browser: AsyncClient) -> None:
+        """Ms3, Ms11. The letter is the worker's job; the person found by
+        the address the code proved, in another case (Ms10); the session
+        for the request, 30 minutes, in the person's language; /consent."""
+        rid = await _person(email="ANNA.k@Example.com")
+        request, form = await _signin(browser)
+        page = await browser.post(
+            "/signin/email", data={"form": form, "address": _ADDRESS},
+        )
+        assert page.status_code == 200
+        assert "en signin_code_sent" in page.text
+        assert '<form method="post" action="/signin/email/code">' in page.text
+        async with get_session_factory()() as session:
+            letters = (await session.scalars(select(Notification).where(
+                Notification.type == LOGIN_LETTER_TYPE,
+            ))).all()
+        assert len(letters) == 1
+        answer = await browser.post(
+            "/signin/email/code", data={"form": form, "code": _CODES[-1]},
+        )
+        assert answer.status_code == 302
+        assert answer.headers["location"] == "https://auth.unit.example/consent"
+        (row,) = await _sessions()
+        assert row.recipient_id == rid
+        assert row.request_key_hash == hashlib.sha256(request.encode()).hexdigest()
+        assert (row.language, row.life) == ("ru", timedelta(minutes=30))
+        cookie = _set_cookie(answer, SESSION_COOKIE)
+        flags = {part.strip().lower() for part in cookie.split(";")[1:]}
+        assert flags == {
+            "httponly", "max-age=1800", "path=/", "samesite=lax", "secure",
+        }
+        token = cookie.split(";")[0].split("=", 1)[1]
+        async with get_session_factory()() as session:
+            kept = await session.scalar(text(
+                "SELECT key_hash FROM oauth_sessions",
+            ))
+        assert kept == hashlib.sha256(token.encode()).hexdigest()
+        assert 'max-age=0' in _set_cookie(answer, SIGNIN_COOKIE).lower()
+
+    @pytest.mark.parametrize("address", ["no-at-sign", "a@b@c.example", ""])
+    async def test_an_address_refused(
+        self, browser: AsyncClient, address: str,
+    ) -> None:
+        _, form = await _signin(browser)
+        answer = await browser.post(
+            "/signin/email", data={"form": form, "address": address},
+        )
+        assert answer.status_code == 400
+        assert "en signin_retry" in answer.text
+        assert _CODES == []
+
+    @pytest.mark.parametrize("code", ["12345", "abcdef", "1234567", None])
+    async def test_a_code_of_another_form(
+        self, browser: AsyncClient, code: str | None,
+    ) -> None:
+        _, form = await _signin(browser)
+        await browser.post("/signin/email", data={"form": form, "address": _ADDRESS})
+        data = {"form": form} if code is None else {"form": form, "code": code}
+        answer = await browser.post("/signin/email/code", data=data)
+        assert answer.status_code == 400
+        assert "en signin_retry" in answer.text
+
+    async def test_a_wrong_code_then_the_right_one(self, browser: AsyncClient) -> None:
+        await _person(email=_ADDRESS)
+        _, form = await _signin(browser)
+        await browser.post("/signin/email", data={"form": form, "address": _ADDRESS})
+        right = _CODES[-1]
+        wrong = f"{(int(right) + 1) % 10**6:06d}"
+        answer = await browser.post(
+            "/signin/email/code", data={"form": form, "code": wrong},
+        )
+        assert answer.status_code == 400 and "en signin_retry" in answer.text
+        answer = await browser.post(
+            "/signin/email/code", data={"form": form, "code": right},
+        )
+        assert answer.status_code == 302
+
+    async def test_a_code_taken_is_not_taken_again(self, browser: AsyncClient) -> None:
+        await _person(email=_ADDRESS)
+        _, form = await _signin(browser)
+        await browser.post("/signin/email", data={"form": form, "address": _ADDRESS})
+        code = _CODES[-1]
+        cookie = browser.cookies.get(SIGNIN_COOKIE)
+        await browser.post("/signin/email/code", data={"form": form, "code": code})
+        browser.cookies.set(SIGNIN_COOKIE, cookie, domain="auth.unit.example")
+        again = await browser.post(
+            "/signin/email/code", data={"form": form, "code": code},
+        )
+        assert again.status_code == 400
+        assert len(await _sessions()) == 1
+
+    async def test_the_request_died_meanwhile(self, browser: AsyncClient) -> None:
+        """Ms4: no session for a request that died before the code."""
+        await _person(email=_ADDRESS)
+        _, form = await _signin(browser)
+        await browser.post("/signin/email", data={"form": form, "address": _ADDRESS})
+        async with get_session_factory()() as session:
+            await session.execute(text(
+                "UPDATE oauth_authorization_requests SET"
+                " created_at = now() - interval '31 minutes',"
+                " expires_at = now() - interval '1 minute'",
+            ))
+            await session.commit()
+        answer = await browser.post(
+            "/signin/email/code", data={"form": form, "code": _CODES[-1]},
+        )
+        assert answer.status_code == 400
+        assert await _sessions() == []
+
+
+# ---------------------------------------------------------------------------
+# the person
+# ---------------------------------------------------------------------------
+
+
+class TestThePerson:
+    @pytest.mark.parametrize("who", ["absent", "inactive", "forgotten"])
+    async def test_no_person_no_session(
+        self, browser: AsyncClient, who: str,
+    ) -> None:
+        """Ms2, Ms12. The page that they are not in the product, 403; no
+        session."""
+        if who == "inactive":
+            await _person(email=_ADDRESS, active=False)
+        elif who == "forgotten":
+            rid = await _person(email=_ADDRESS)
+            async with get_session_factory()() as session:
+                assert await forget_recipient(session, recipient_id=rid, version=10**9)
+                await session.commit()
+        answer = await _by_code(browser)
+        assert answer.status_code == 403
+        assert "en not_in_product" in answer.text
+        assert await _sessions() == []
+        assert SESSION_COOKIE not in answer.headers.get("set-cookie", "")
+
+    async def test_two_people_are_no_person(self, browser: AsyncClient) -> None:
+        """Ms9. Two active people of one address: none is picked."""
+        await _person(email=_ADDRESS)
+        await _person(email=_ADDRESS.upper())
+        with capture_logs() as logs:
+            answer = await _by_code(browser)
+        assert answer.status_code == 403
+        assert await _sessions() == []
+        (line,) = [e for e in logs if e["event"] == "oauth_signin_ambiguous"]
+        assert (line["provider"], line["found"]) == ("email", 2)
+        assert _ADDRESS.lower() not in str(logs).lower()
+
+    async def test_another_person_of_a_like_address(self, browser: AsyncClient) -> None:
+        """Ms10 -- the pair: an address the database's lower() and comms'
+        rule both read as another is another person."""
+        await _person(email="anna.k@example.org")
+        answer = await _by_code(browser)
+        assert answer.status_code == 403
+
+
+# ---------------------------------------------------------------------------
+# Telegram's sign-in
+# ---------------------------------------------------------------------------
+
+
+def _identity(telegram_id: int = _TELEGRAM_ID) -> TelegramIdentity:
+    return TelegramIdentity(
+        telegram_id=telegram_id, first_name=None, last_name=None, username=None,
+        photo_url=None, bot_access_granted=False, verified_at=datetime.now(UTC),
+    )
+
+
+class TestTelegram:
+    async def _sent_to_telegram(self, browser: AsyncClient) -> str:
+        _, form = await _signin(browser)
+        answer = await browser.post("/signin/telegram", data={"form": form})
+        assert answer.status_code == 302
+        parts = urlsplit(answer.headers["location"])
+        assert f"{parts.scheme}://{parts.netloc}{parts.path}" == (
+            "https://oauth.telegram.org/auth"
+        )
+        query = parse_qs(parts.query)
+        assert query["client_id"] == [_BOT_ID]
+        assert query["redirect_uri"] == [
+            "https://auth.unit.example/signin/telegram/return",
+        ]
+        (state,) = query["state"]
+        return state
+
+    async def test_signed_in(
+        self, browser: AsyncClient, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        rid = await _person(telegram_id=_TELEGRAM_ID, locale="en")
+        state = await self._sent_to_telegram(browser)
+        asked: list[tuple[str, str, str, str]] = []
+
+        async def complete(state: str, code: str, **keys: str) -> SignedIn:
+            asked.append((state, code, keys["client_id"], keys["client_secret"]))
+            return SignedIn(identity=_identity(), telegram_status=200)
+
+        monkeypatch.setattr(auth, "complete_sign_in", complete)
+        answer = await browser.get(
+            "/signin/telegram/return", params={"state": state, "code": "c-1"},
+        )
+        assert answer.status_code == 302
+        assert answer.headers["location"] == "https://auth.unit.example/consent"
+        assert asked == [(state, "c-1", _BOT_ID, _SECRET)]
+        (row,) = await _sessions()
+        assert (row.recipient_id, row.language) == (rid, "en")
+
+    @pytest.mark.parametrize("given", ["other", "none", "no-cookie", "no-code"])
+    async def test_the_state_is_the_cookies(
+        self, browser: AsyncClient, monkeypatch: pytest.MonkeyPatch, given: str,
+    ) -> None:
+        """Ms8: Telegram's return is held to the state of this browser."""
+        await _person(telegram_id=_TELEGRAM_ID)
+        state = await self._sent_to_telegram(browser)
+        called: list[str] = []
+
+        async def complete(state: str, code: str, **_: str) -> SignedIn:
+            called.append(state)
+            return SignedIn(identity=_identity(), telegram_status=200)
+
+        monkeypatch.setattr(auth, "complete_sign_in", complete)
+        params = {"state": state, "code": "c-1"}
+        if given == "other":
+            params["state"] = "S" * 43
+        elif given == "none":
+            del params["state"]
+        elif given == "no-code":
+            del params["code"]
+        else:
+            browser.cookies.clear()
+        answer = await browser.get("/signin/telegram/return", params=params)
+        assert answer.status_code == 400
+        assert called == [] and await _sessions() == []
+
+    @pytest.mark.parametrize(("refusal", "status"), [
+        (Refusal.LOGIN_EXPIRED, 400), (Refusal.PROVIDER_UNAVAILABLE, 502),
+    ])
+    async def test_refused_by_the_sign_in(
+        self, browser: AsyncClient, monkeypatch: pytest.MonkeyPatch,
+        refusal: Refusal, status: int,
+    ) -> None:
+        state = await self._sent_to_telegram(browser)
+
+        async def complete(*_: Any, **__: Any) -> SignInRefused:
+            return SignInRefused(refusal, "word", 503)
+
+        monkeypatch.setattr(auth, "complete_sign_in", complete)
+        answer = await browser.get(
+            "/signin/telegram/return", params={"state": state, "code": "c"},
+        )
+        assert answer.status_code == status
+        assert f"<code>{refusal.value}</code>" in answer.text
+
+    async def test_an_inactive_person(
+        self, browser: AsyncClient, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Ms2 on Telegram's side."""
+        await _person(telegram_id=_TELEGRAM_ID, active=False)
+        state = await self._sent_to_telegram(browser)
+
+        async def complete(*_: Any, **__: Any) -> SignedIn:
+            return SignedIn(identity=_identity(), telegram_status=200)
+
+        monkeypatch.setattr(auth, "complete_sign_in", complete)
+        answer = await browser.get(
+            "/signin/telegram/return", params={"state": state, "code": "c"},
+        )
+        assert answer.status_code == 403
+        assert await _sessions() == []
+
+
+# ---------------------------------------------------------------------------
+# the limit, the one handler of errors
+# ---------------------------------------------------------------------------
+
+
+class TestTheLimit:
+    async def test_a_step_too_many(
+        self, browser: AsyncClient, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Ms5. Every step counts; another address is another count."""
+        monkeypatch.setattr(auth, "SIGNIN_LIMIT", AddressLimit(requests=3))
+        _, form = await _signin(browser)
+        await browser.post("/signin/email", data={"form": "x", "address": _ADDRESS})
+        await browser.post("/signin/telegram", data={"form": "x"})
+        answer = await browser.post(
+            "/signin/email", data={"form": form, "address": _ADDRESS},
+        )
+        assert answer.status_code == 429
+        assert 1 <= int(answer.headers["retry-after"]) <= 600
+        assert _CODES == []
+        async with _browser("203.0.113.8") as other:
+            assert (await other.get("/signin")).status_code == 400
+
+
+class TestTheOneHandler:
+    async def test_a_route_that_raises(
+        self, browser: AsyncClient, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        async def broken(*_: Any) -> None:
+            raise RuntimeError("pw" + "=leaked")
+
+        monkeypatch.setattr(auth, "live_request", broken)
+        with capture_logs() as logs:
+            answer = await browser.get("/signin", params={"request": "R" * 43})
+        assert answer.status_code == 500
+        assert answer.content == auth.FALLBACK_PAGE
+        assert "leaked" not in str(logs)
+        (line,) = [e for e in logs if e["event"] == "comms_auth_error"]
+        assert line["error"].startswith("builtins.RuntimeError at app/")
+
+    async def test_the_page_that_cannot_be_drawn(
+        self, browser: AsyncClient, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Ms6: the drawing of comms' page fails -- the answer is still a
+        page of comms."""
+        def broken(*_: Any) -> str:
+            raise KeyError("signin_heading")
+
+        monkeypatch.setattr(auth, "draw_page", broken)
+        answer = await browser.get("/signin")
+        assert answer.status_code == 500
+        assert answer.content == auth.FALLBACK_PAGE
+        assert answer.headers["content-type"].startswith("text/html")
+        assert answer.headers["cache-control"] == "no-store"
+
+
+# ---------------------------------------------------------------------------
+# the session's row: its form, its purge, its writers at once
+# ---------------------------------------------------------------------------
+
+
+async def _row(rid: UUID, key: str, minutes: int = 30) -> None:
+    async with get_session_factory()() as session:
+        await session.execute(text(
+            "INSERT INTO oauth_sessions (key_hash, recipient_id,"
+            " request_key_hash, language, created_at, expires_at)"
+            " VALUES (:key, :rid, :request, 'en', now(),"
+            " now() + make_interval(mins => :minutes))"
+        ), {"key": key, "rid": rid, "request": "b" * 64, "minutes": minutes})
+        await session.commit()
+
+
+class TestTheRow:
+    async def test_thirty_minutes_held_by_the_database(self) -> None:
+        """Ms3. The pair: thirty is taken."""
+        rid = await _person()
+        with pytest.raises(IntegrityError, match="ck_oauth_sessions_lifetime"):
+            await _row(rid, "a" * 64, minutes=31)
+        await _row(rid, "c" * 64)
+
+    async def test_the_purge(self) -> None:
+        rid = await _person()
+        await _row(rid, "c" * 64)
+        async with get_session_factory()() as session:
+            await session.execute(text(
+                "INSERT INTO oauth_sessions VALUES ('" + "d" * 64 + "', :rid,"
+                " '" + "b" * 64 + "', 'en', now() - interval '31 minutes',"
+                " now() - interval '1 minute')"
+            ), {"rid": rid})
+            await session.commit()
+        worker.reset_session_purge_gate()
+        try:
+            await worker.run_maintenance_pass()
+        finally:
+            worker.reset_session_purge_gate()
+        async with get_session_factory()() as session:
+            keys = set((await session.scalars(text(
+                "SELECT key_hash FROM oauth_sessions",
+            ))).all())
+        assert keys == {"c" * 64}
+        assert await purge_sessions() == 0
+
+    async def test_a_session_kept_while_the_person_is_held(self) -> None:
+        """The writers (app/oauth/signin.py header): a snapshot holds the
+        person's row FOR NO KEY UPDATE, not committed; a session of the
+        person is made at once -- its foreign key's KEY SHARE does not
+        wait."""
+        rid = await _person()
+        factory = get_session_factory()
+        async with factory() as holder:
+            await holder.execute(text(
+                "SELECT id FROM recipients WHERE id = :rid FOR NO KEY UPDATE",
+            ), {"rid": rid})
+            await asyncio.wait_for(_row(rid, "e" * 64), timeout=5)
+            await holder.rollback()
+
+    async def test_a_purge_never_waits_for_a_session_kept(self) -> None:
+        rid = await _person()
+        async with get_session_factory()() as purge:
+            await purge.execute(text(
+                "DELETE FROM oauth_sessions WHERE expires_at <= now()",
+            ))
+            await asyncio.wait_for(_row(rid, "f" * 64), timeout=5)
+            await purge.commit()

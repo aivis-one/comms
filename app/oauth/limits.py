@@ -6,9 +6,9 @@
 # as they like, and each call may cost comms a request of a client's
 # document (app/oauth/copies.py client_of). The form of 4.6 (section 1)
 # holds it to a limit by the client's address, as the sign-in of 4.4 is:
-# REQUESTS calls in WINDOW_SECONDS from one address, an IPv6 address by its
-# /64 -- one client holds a whole /64, by its full address it would have
-# 2**64 keys -- an IPv4-mapped one as the IPv4 it maps; one more is 429
+# REQUESTS calls in WINDOW_SECONDS from one address, by the one key of a
+# client's address (app/core/addresses.py client_address_key: an IPv6
+# address by its /64, an IPv4-mapped one as the IPv4 it maps); one more is 429
 # with Retry-After, the seconds until the oldest call of the window leaves
 # it, at least 1. Every call within the limit counts, before any check of
 # /authorize: a refused request costs comms what a good one does. A call
@@ -37,31 +37,21 @@
 # caller is told only how long to wait.
 # =============================================================================
 
-import ipaddress
 import math
 from collections import OrderedDict, deque
+
+from app.core.addresses import client_address_key
 
 # 20 calls of /authorize in 10 minutes from one address (O-6, the
 # dispatcher's gate): a person connects a client in one or two.
 REQUESTS = 20
 WINDOW_SECONDS = 600.0
+# The steps of the sign-in (app/oauth/signin.py), a limit of their own --
+# every page and form of it, 3 to 6 for a whole sign-in: 30 in 10 minutes
+# from one address (O-6b, the dispatcher's gate).
+SIGNIN_STEPS = 30
 # The keys kept at most.
 MAX_KEYS = 50_000
-# The key of every value that is no address.
-_NO_ADDRESS = "-"
-
-
-def address_key(host: str | None) -> str:
-    """The key of the limit of a client's address (the header)."""
-    try:
-        address = ipaddress.ip_address(host or "")
-    except ValueError:
-        return _NO_ADDRESS
-    if isinstance(address, ipaddress.IPv6Address):
-        if address.ipv4_mapped is not None:
-            return address.ipv4_mapped.compressed
-        return ipaddress.ip_network(f"{address}/64", strict=False).compressed
-    return address.compressed
 
 
 class AddressLimit:
@@ -83,7 +73,7 @@ class AddressLimit:
         """Count a call from `host` at `now` (seconds, monotonic): None
         when it is within the limit, else the seconds to wait -- and then
         it is not counted."""
-        key = address_key(host)
+        key = client_address_key(host)
         calls = self._calls.get(key)
         if calls is None:
             calls = deque()

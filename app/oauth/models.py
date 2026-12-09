@@ -25,13 +25,23 @@
 # itself; for 30 minutes, the life of the sign-in's session. Its CHECKs are
 # the migration's (migrations/versions/2026_12_08_0053_oauth_auth_requests.py,
 # app/core/schema_objects.py); its writers are in app/oauth/authorize.py.
+#
+# OAuthSession -- a person signed in on the door's page (O-6b): by the
+# SHA-256 of its cookie's value, never the value; the person (a recipient of
+# the product, the address book's), the request of /authorize it serves,
+# the person's language for the next pages; for 30 minutes from the
+# sign-in. Its CHECKs are the migration's
+# (migrations/versions/2026_12_09_0054_oauth_sessions.py); its writers are
+# in app/oauth/signin.py.
 # =============================================================================
 
 from datetime import datetime
+from uuid import UUID
 
-from sqlalchemy import ARRAY, DateTime, LargeBinary, String, Text
+from sqlalchemy import ARRAY, DateTime, ForeignKey, LargeBinary, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
+from app.core.constants import MAX_LOCALE_LEN
 from app.core.database import Base
 
 
@@ -105,6 +115,30 @@ class AuthorizationRequest(Base):
     resource: Mapped[str] = mapped_column(Text, nullable=False)
     # The client's state, to give back as it came; NULL when it sent none.
     state: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False,
+    )
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False,
+    )
+
+
+class OAuthSession(Base):
+    """A person signed in on the door's page (app/oauth/signin.py)."""
+
+    __tablename__ = "oauth_sessions"
+
+    # SHA-256, hex, of the cookie's value.
+    key_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    recipient_id: Mapped[UUID] = mapped_column(
+        ForeignKey("recipients.id", ondelete="CASCADE"), nullable=False,
+    )
+    # The key of the request of /authorize the session serves -- no foreign
+    # key: a request purged leaves its session to its own time, and the
+    # next page reads the request only alive.
+    request_key_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    # The person's language, for the pages after the sign-in (O-7).
+    language: Mapped[str] = mapped_column(String(MAX_LOCALE_LEN), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False,
     )

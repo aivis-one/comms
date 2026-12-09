@@ -68,6 +68,7 @@ from app.core.channels import (
     ChannelSpec,
     ChannelState,
     LLMKeySet,
+    bot_id_problem,
     channel_env_keys,
     channel_flag_keys,
     channel_optional_keys,
@@ -133,7 +134,10 @@ PROCESSES = (SHARED_PROCESS, AUTH_PROCESS)
 # variable of a kind of data (`accepts.<kind>.env` of primer.yaml:
 # TEMPLATES_DIR, TEMPLATES_TEXTS_DIR), which the machine itself gives to
 # the services the kind names, comms-auth among them since O-6, and compose
-# sets for none; tests/test_process_keys.py holds this table to both and
+# sets for none. The sign-ins on its page (O-6b): the bot's id given alone
+# (TELEGRAM_BOT_ID -- comms-auth has no bot token) and the client's secret
+# with `login` on, the pepper of the codes with `login_email` on.
+# tests/test_process_keys.py holds this table to both and
 # to primer.yaml (DATABASE_URL by the key compose builds it from,
 # POSTGRES_PASSWORD).
 PROCESS_KEYS: dict[str, tuple[str, ...]] = {
@@ -149,6 +153,9 @@ PROCESS_KEYS: dict[str, tuple[str, ...]] = {
         "TEMPLATES_TEXTS_DIR",
         "LANGUAGES",
         "DEFAULT_LANGUAGE",
+        "TELEGRAM_BOT_ID",
+        "TELEGRAM_LOGIN_CLIENT_SECRET",
+        "LOGIN_CODE_PEPPER",
     ),
 }
 
@@ -377,6 +384,11 @@ class Settings(BaseSettings):
     # Base URL for deep-link buttons, e.g. "https://t.me/<product_bot>".
     # Consumed by TelegramFormatter.format_deep_link (ported from VELO).
     telegram_bot_url: str = ""
+    # The bot's id given alone (O-1c: derived by `comms derive bot-id`, no
+    # secret): read by comms-auth alone, its sign-in's client id with
+    # `login` on (O-6b) -- it has no bot token to read it from. The shared
+    # processes are given it as every setting, and read it from the token.
+    telegram_bot_id: str = ""
 
     # -- Email (the channel's keys, app/core/channels.py) --
     # With EMAIL_ENABLED true all three are required; with false none is
@@ -825,12 +837,30 @@ class Settings(BaseSettings):
             problems.append("DATABASE_URL is required.")
         # The languages by the shared rule, with the option on (O-6): the
         # texts of the pages are held to them and a page is drawn in one;
-        # off, they are not read.
+        # off, they are not read. The keys of the sign-ins on its page
+        # (O-6b), each with its module on: the bot's id by its form and the
+        # client's secret (`login`), the pepper (`login_email`).
         if self.oauth_enabled == "true":
             problems.extend(language_problems(self.languages, self.default_language))
+            problems.extend(self._auth_sign_in_problems())
         if problems:
             raise ValueError("\n".join(problems))
         return self
+
+    def _auth_sign_in_problems(self) -> list[str]:
+        """comms-auth's keys of the sign-ins (O-6b): named, never their
+        values; a key is set when it is more than whitespace, the rule of
+        every key (app/core/modules.py)."""
+        problems: list[str] = []
+        if self.login_enabled == "true":
+            found = bot_id_problem(self.telegram_bot_id)
+            if found is not None:
+                problems.append(found + ".")
+            if not self.telegram_login_client_secret.strip():
+                problems.append("TELEGRAM_LOGIN_CLIENT_SECRET is required.")
+        if self.login_email_enabled == "true" and not self.login_code_pepper.strip():
+            problems.append("LOGIN_CODE_PEPPER is required.")
+        return problems
 
     def _free_route_problems(self) -> list[str]:
         """No free model route (spec §12.1, the third gateway condition:

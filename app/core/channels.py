@@ -166,6 +166,18 @@ def telegram_bot_id(token: str) -> str:
 _BOT_ID = re.compile(r"[0-9]{1,19}")
 
 
+def bot_id_problem(bot_id: str) -> str | None:
+    """Why `bot_id` -- the bot's id given alone, TELEGRAM_BOT_ID, which
+    comms-auth reads (O-6b) -- cannot be the sign-in's client id, or None:
+    the one form of _BOT_ID. Names no part of it."""
+    if _BOT_ID.fullmatch(bot_id):
+        return None
+    return (
+        "TELEGRAM_BOT_ID is not 1 to 19 ASCII digits -- the sign-in sends it "
+        "to Telegram as its client id"
+    )
+
+
 def telegram_bot_id_problem(token: str) -> str | None:
     """Why the bot's id in `token` cannot be the sign-in's client id, or
     None. The rule of the option `login` (app/core/modules.py), not of the

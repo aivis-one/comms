@@ -112,7 +112,7 @@ _SHARED_ON = {
 _PATHS = [
     "/", "/health", "/ready", "/api/v1/recipients/r-1/inbox", "/api/v1/threads",
     "/api/v1/login/start",
-    "/.well-known/oauth-authorization-server", "/authorize", "/token",
+    "/.well-known/oauth-authorization-server", "/authorize", "/signin", "/token",
     "/.well-known/jwks.json",
     "/docs", "/openapi.json", "/no/such/thing",
 ]
@@ -122,17 +122,24 @@ _METHODS = ["GET", "POST", "HEAD"]
 _JWKS = "/.well-known/jwks.json"
 _METADATA = "/.well-known/oauth-authorization-server"
 _AUTHORIZE = "/authorize"
-# Was [["GET", _JWKS]] for "on" until O-6 added its metadata and the start
-# of a request.
+_SIGNIN = "/signin"
+# With the option on, the sign-in by a code on (_OPTIONS): its first page
+# and its two forms (O-6b). Was [["GET", _JWKS]] for "on" until O-6 added
+# its metadata and the start of a request, then without the sign-in until
+# O-6b.
 _AUTH_ROUTES = {
     "off": [],
-    "on": [["GET", _JWKS], ["GET", _METADATA], ["GET", _AUTHORIZE]],
+    "on": [
+        ["GET", _JWKS], ["GET", _METADATA], ["GET", _AUTHORIZE], ["GET", _SIGNIN],
+        ["POST", "/signin/email"], ["POST", "/signin/email/code"],
+    ],
 }
-# /authorize with no query: comms' page, 400 (invalid_request).
+# /authorize and /signin with no query: comms' page, 400.
 _ON_ANSWERS = {
     **{f"{method} {path}": 405 for method in ("POST", "HEAD")
-       for path in (_JWKS, _METADATA, _AUTHORIZE)},
+       for path in (_JWKS, _METADATA, _AUTHORIZE, _SIGNIN)},
     f"GET {_JWKS}": 200, f"GET {_METADATA}": 200, f"GET {_AUTHORIZE}": 400,
+    f"GET {_SIGNIN}": 400,
 }
 
 
@@ -225,9 +232,15 @@ def _env(option: str, profile: Path = FIXTURE_PROFILE_DIR) -> dict[str, str]:
     what the machine gives it of the kinds of data (O-6): the profile at
     `profile`, no set of texts; nothing else of the suite's environment.
     With the option on its sign-in is Telegram's: the profile carries no
-    letter of a code (app/profile/loader.py login_letter_problems)."""
+    letter of a code (app/profile/loader.py login_letter_problems). The keys
+    of the sign-ins (O-6b), given whatever the option as compose gives
+    them: the machine's literal for a sign-in off."""
     sign_in = (
-        {"LOGIN_ENABLED": "true", "LOGIN_EMAIL_ENABLED": "false"}
+        {
+            "LOGIN_ENABLED": "true", "LOGIN_EMAIL_ENABLED": "false",
+            "TELEGRAM_BOT_ID": "123456789",
+            "TELEGRAM_LOGIN_CLIENT_SECRET": "unit" + "-comms-auth-secret",
+        }
         if option == "on" else {}
     )
     return {
@@ -236,6 +249,8 @@ def _env(option: str, profile: Path = FIXTURE_PROFILE_DIR) -> dict[str, str]:
         "DATABASE_URL": os.environ["DATABASE_URL"],
         "LANGUAGES": "en,ru", "DEFAULT_LANGUAGE": "en",
         "TEMPLATES_DIR": str(profile), "TEMPLATES_TEXTS_DIR": "",
+        "TELEGRAM_BOT_ID": _LITERAL, "TELEGRAM_LOGIN_CLIENT_SECRET": _LITERAL,
+        "LOGIN_CODE_PEPPER": _LITERAL,
         **_OPTIONS[option], **sign_in,
     }
 

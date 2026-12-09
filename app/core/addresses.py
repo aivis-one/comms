@@ -39,6 +39,16 @@
 # too (an alias of compose), `ipv4` an IPv4 address (four decimal octets
 # of 0-255, no leading zero).
 #
+# THE KEY OF A CLIENT'S ADDRESS (client_address_key) -- an IP address, the
+# one key every limit by a client's address counts under: the sign-in by a
+# code's (app/login/codes.py, keyed further with the pepper) and the
+# door's (app/oauth/limits.py). An IPv4 address itself; an IPv6 address its
+# /64 -- one client holds a whole /64, and by its full address it had 2**64
+# keys, so a limit never held (R-1; review 4.2); an IPv4-mapped IPv6
+# address as the IPv4 it maps. One written form each: `2001:DB8::1` and
+# `2001:db8:0::2` are one key. A value that is no address is one key of
+# its own.
+#
 # Imports nothing of comms: app/core/channels.py, below app/core/modules.py,
 # uses it too.
 # =============================================================================
@@ -161,3 +171,20 @@ def is_host_name(value: str, *, one_label: bool = False, ipv4: bool = False) -> 
         and all(_HOST_LABEL.fullmatch(label) for label in labels)
         and not labels[-1].isdigit()
     )
+
+
+# The key of every value that is no IP address (the header).
+NO_ADDRESS_KEY = "-"
+
+
+def client_address_key(host: str | None) -> str:
+    """The key of a client's address for a limit (the header)."""
+    try:
+        address = ipaddress.ip_address(host or "")
+    except ValueError:
+        return NO_ADDRESS_KEY
+    if isinstance(address, ipaddress.IPv6Address):
+        if address.ipv4_mapped is not None:
+            return address.ipv4_mapped.compressed
+        return ipaddress.ip_network(f"{address}/64", strict=False).compressed
+    return address.compressed

@@ -29,6 +29,7 @@ import html
 import re
 from collections.abc import Mapping, Sequence
 
+from app.core.config import TELEGRAM_LOGIN_ISSUER
 from app.core.languages import is_instance_language
 from app.profile.email_html import CONTENT
 from app.profile.oauth import CLIENT, OAuthDoor
@@ -37,14 +38,24 @@ from app.profile.oauth import CLIENT, OAuthDoor
 # another site's frame, no address of it given to the next site, nothing
 # but what the frame may load -- images, styles and fonts from https:, its
 # own inline styles; no script, no form (the error page sends nothing).
+_POLICY = (
+    "default-src 'none'; img-src https:; style-src 'unsafe-inline' https:;"
+    " font-src https:; base-uri 'none'; form-action {forms};"
+    " frame-ancestors 'none'"
+)
 PAGE_HEADERS: Mapping[str, str] = {
     "Cache-Control": "no-store",
     "Referrer-Policy": "no-referrer",
     "X-Content-Type-Options": "nosniff",
-    "Content-Security-Policy": (
-        "default-src 'none'; img-src https:; style-src 'unsafe-inline' https:;"
-        " font-src https:; base-uri 'none'; form-action 'none';"
-        " frame-ancestors 'none'"
+    "Content-Security-Policy": _POLICY.format(forms="'none'"),
+}
+# The headers of a page of the sign-in (O-6b): its forms go to comms-auth
+# itself, and the form of Telegram's sign-in is answered by a redirect to
+# Telegram, which the policy of a form follows too.
+FORM_PAGE_HEADERS: Mapping[str, str] = {
+    **PAGE_HEADERS,
+    "Content-Security-Policy": _POLICY.format(
+        forms=f"'self' {TELEGRAM_LOGIN_ISSUER}",
     ),
 }
 
@@ -107,3 +118,68 @@ def error_content(door: OAuthDoor, language: str, error: str, client: str) -> st
         f"<p>{page_text(door, language, 'client_error', client)}</p>\n"
         f"<p><code>{html.escape(error)}</code></p>"
     )
+
+
+# The forms of the sign-in (O-6b, app/auth.py): where each one goes, and
+# the field of the form token in each (app/oauth/signin.py).
+SIGNIN_TELEGRAM_ACTION = "/signin/telegram"
+SIGNIN_EMAIL_ACTION = "/signin/email"
+SIGNIN_CODE_ACTION = "/signin/email/code"
+FORM_FIELD = "form"
+
+
+def _form(action: str, form_token: str, fields: str, button: str) -> str:
+    return (
+        f'<form method="post" action="{action}">\n'
+        f'<input type="hidden" name="{FORM_FIELD}" value="{html.escape(form_token)}">\n'
+        f"{fields}<button type=\"submit\">{button}</button>\n</form>"
+    )
+
+
+def choose_content(
+    door: OAuthDoor, language: str, form_token: str, *,
+    telegram: bool, email: bool, retry: bool = False,
+) -> str:
+    """The first page of the sign-in: the heading, the brand's word to try
+    again after an address refused, and a form of each sign-in on."""
+    parts = [f"<h1>{page_text(door, language, 'signin_heading')}</h1>"]
+    if retry:
+        parts.append(f"<p>{page_text(door, language, 'signin_retry')}</p>")
+    if telegram:
+        parts.append(_form(
+            SIGNIN_TELEGRAM_ACTION, form_token, "",
+            page_text(door, language, "signin_telegram"),
+        ))
+    if email:
+        parts.append(_form(
+            SIGNIN_EMAIL_ACTION, form_token,
+            f'<label>{page_text(door, language, "signin_email_label")}\n'
+            '<input type="email" name="address" autocomplete="email" required>'
+            "</label>\n",
+            page_text(door, language, "signin_email_button"),
+        ))
+    return "\n".join(parts)
+
+
+def code_content(
+    door: OAuthDoor, language: str, form_token: str, *, retry: bool = False,
+) -> str:
+    """The page of the code: that it was sent -- or, after a wrong one,
+    the brand's word to try again -- and its form."""
+    said = "signin_retry" if retry else "signin_code_sent"
+    return "\n".join([
+        f"<h1>{page_text(door, language, 'signin_heading')}</h1>",
+        f"<p>{page_text(door, language, said)}</p>",
+        _form(
+            SIGNIN_CODE_ACTION, form_token,
+            f'<label>{page_text(door, language, "signin_code_label")}\n'
+            '<input name="code" inputmode="numeric" pattern="[0-9]{6}"'
+            ' maxlength="6" autocomplete="one-time-code" required></label>\n',
+            page_text(door, language, "signin_code_button"),
+        ),
+    ])
+
+
+def text_content(door: OAuthDoor, language: str, key: str) -> str:
+    """A page of one text of the brand's (`not_in_product`)."""
+    return f"<p>{page_text(door, language, key)}</p>"

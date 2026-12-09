@@ -597,6 +597,11 @@ MIGRATION_OWNED_CHECKS = frozenset({
     "ck_oauth_authorization_requests_challenge",
     "ck_oauth_authorization_requests_state",
     "ck_oauth_authorization_requests_times",
+    # A session of the door's page (O-6b, migration 0054): its key, its
+    # request's key, and its 30 minutes.
+    "ck_oauth_sessions_key",
+    "ck_oauth_sessions_request",
+    "ck_oauth_sessions_lifetime",
 })
 
 

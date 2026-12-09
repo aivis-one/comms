@@ -15,10 +15,13 @@
 # pages are drawn from the brand's texts (app/oauth/page.py); its calls are
 # held to a limit by the client's address, in memory (app/oauth/limits.py).
 # comms keeps no personal data here -- a client's document is the client's
-# public card, not a person's, and a request names a client, never a
-# person.
+# public card, not a person's; a request names a client, never a person;
+# a session names a person of the address book by the product's id alone.
 #
-# Rank 3 of the package graph (app/__init__.py): it imports core and the
-# profile (rank 1) today, and the later parts of the door may go down to
-# audience and login (rank 2).
+# The sign-in on its page (app/oauth/signin.py, O-6b) finds the person in
+# the address book and keeps a session; the sign-ins themselves are
+# app/login's, called as they are.
+#
+# Rank 3 of the package graph (app/__init__.py): it imports core, the
+# profile (rank 1) and login (rank 2).
 # =============================================================================

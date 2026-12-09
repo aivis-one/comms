@@ -36,7 +36,8 @@
 #
 # THE LIMITS (the contract's form 4.4, part A 1.3) are counted over the
 # rows of this table, in windows of created_at -- every purpose in one
-# count by the address, by the IP (an IPv6 address by its /64, _ip_key),
+# count by the address, by the IP (an IPv6 address by its /64, _ip_key on
+# app/core/addresses.py client_address_key),
 # and the lock; a link's distinct addresses by its key. A start the
 # limits refuse writes nothing and is not counted. The LOCK of an
 # address is silent: its start is answered as any other, its row is
@@ -74,7 +75,6 @@
 
 import hashlib
 import hmac
-import ipaddress
 import secrets
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -84,6 +84,7 @@ from enum import StrEnum
 from sqlalchemy import Interval, bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.addresses import client_address_key
 from app.core.config import settings
 from app.core.database import get_session_factory
 from app.login.attempts import state_fingerprint
@@ -202,19 +203,10 @@ def _code_hash(attempt_hash: str, code: str) -> str:
 
 
 def _ip_key(client_ip: str) -> str:
-    """The key of the IP limit, keyed: an IPv4 address itself; an IPv6
-    address its /64 -- one client holds a whole /64, and by its full
-    address it had 2**64 keys, so the limit never held (R-1; review
-    4.2) --; an IPv4-mapped IPv6 address as the IPv4 it maps. One
-    written form each: `2001:DB8::1` and `2001:db8:0::2` are one key.
-    Its form is the caller's to check."""
-    address = ipaddress.ip_address(client_ip)
-    if isinstance(address, ipaddress.IPv6Address):
-        if address.ipv4_mapped is not None:
-            return _keyed("ip", address.ipv4_mapped.compressed)
-        network = ipaddress.ip_network(f"{address}/64", strict=False)
-        return _keyed("ip", network.compressed)
-    return _keyed("ip", address.compressed)
+    """The key of the IP limit, keyed: the one key of a client's address
+    (app/core/addresses.py client_address_key -- an IPv6 address by its
+    /64), under the pepper. Its form is the caller's to check."""
+    return _keyed("ip", client_address_key(client_ip))
 
 
 def _lock_id(key: str) -> int:

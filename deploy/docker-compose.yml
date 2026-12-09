@@ -86,6 +86,7 @@ x-comms-env: &comms-env
   EMAIL_OPEN_ENABLED: ${EMAIL_OPEN_ENABLED:?}
   TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?}
   TELEGRAM_BOT_URL: ${TELEGRAM_BOT_URL:?}
+  TELEGRAM_BOT_ID: ${TELEGRAM_BOT_ID:?}
   EMAIL_MAILGUN_API_KEY: ${EMAIL_MAILGUN_API_KEY:?}
   EMAIL_MAILGUN_DOMAIN: ${EMAIL_MAILGUN_DOMAIN:?}
   EMAIL_FROM_ADDRESS: ${EMAIL_FROM_ADDRESS:?}
@@ -206,7 +207,11 @@ services:
     # brand's texts of the pages are held to them. The profile and its texts
     # (TEMPLATES_DIR, TEMPLATES_TEXTS_DIR) are not set here, as for no
     # process: the machine gives them to the services of primer.yaml
-    # `accepts`, comms-auth among them since O-6.
+    # `accepts`, comms-auth among them since O-6. The keys of the sign-ins
+    # on its page (O-6b), each read with its module on: the bot's id given
+    # alone -- no bot token here --, the client's secret, the pepper of the
+    # codes. No key of the mail: the letter of a code is a job the worker
+    # sends.
     # COMMS_PROCESS=auth, a constant, makes its start take these and refuse
     # any other given to it (app/core/config.py PROCESS_KEYS,
     # Settings._validate_auth); tests/test_process_keys.py holds this list
@@ -222,6 +227,9 @@ services:
       DATABASE_URL: postgresql+asyncpg://comms:${POSTGRES_PASSWORD:?}@comms-postgres:5432/comms
       LANGUAGES: ${LANGUAGES:?}
       DEFAULT_LANGUAGE: ${DEFAULT_LANGUAGE:?}
+      TELEGRAM_BOT_ID: ${TELEGRAM_BOT_ID:?}
+      TELEGRAM_LOGIN_CLIENT_SECRET: ${TELEGRAM_LOGIN_CLIENT_SECRET:?}
+      LOGIN_CODE_PEPPER: ${LOGIN_CODE_PEPPER:?}
     # With the option on it starts on the database's schema and keys: it
     # waits for the database as the shared processes do.
     depends_on:

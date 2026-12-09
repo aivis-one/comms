@@ -249,6 +249,8 @@
         "signin_email_button": {"type": "string"},
         "signin_code_label": {"type": "string"},
         "signin_code_button": {"type": "string"},
+        "signin_code_sent": {"type": "string"},
+        "signin_retry": {"type": "string"},
         "consent_heading": {"type": "string"},
         "consent_allow": {"type": "string"},
         "consent_deny": {"type": "string"},

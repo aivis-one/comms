@@ -126,6 +126,8 @@ from app.oauth.authorize import PURGE_INTERVAL_SECONDS as REQUEST_PURGE_SECONDS
 from app.oauth.authorize import purge_authorization_requests
 from app.oauth.copies import PURGE_INTERVAL_SECONDS as DOCUMENT_PURGE_SECONDS
 from app.oauth.copies import purge_client_documents
+from app.oauth.signin import PURGE_INTERVAL_SECONDS as SESSION_PURGE_SECONDS
+from app.oauth.signin import purge_sessions
 from app.profile.loader import (
     install_profile_from_settings,
     lanes_mixing_llm,
@@ -147,6 +149,7 @@ _last_login_purge_at: float | None = None
 _last_login_code_purge_at: float | None = None
 _last_document_purge_at: float | None = None
 _last_request_purge_at: float | None = None
+_last_session_purge_at: float | None = None
 
 
 def reset_retention_gate() -> None:
@@ -188,11 +191,19 @@ def reset_request_purge_gate() -> None:
     _last_request_purge_at = None
 
 
+def reset_session_purge_gate() -> None:
+    """Reset the cadence gate of the purge of the sessions of the door's
+    page (tests)."""
+    global _last_session_purge_at
+    _last_session_purge_at = None
+
+
 # Sessions the maintenance loop holds at once: its passes run one after
 # another, each in one session at a time (the expiry sweep, the purge
 # of answers, the close-notify consumer, retention, auto-close, the purges
 # of the sign-in attempts, of the codes' attempts, of the clients'
-# documents and of the requests of /authorize). Counted
+# documents, of the requests of /authorize and of the door's sessions).
+# Counted
 # with the lanes' against the pool (app/engine/service.py
 # LANE_CONCURRENCY, LANE_JOBS; tests/test_lanes.py holds the sum).
 MAINTENANCE_SESSIONS = 1
@@ -217,7 +228,7 @@ async def run_maintenance_pass() -> int:
     """
     global _last_retention_at, _last_auto_close_at, _last_login_purge_at
     global _last_login_code_purge_at, _last_document_purge_at
-    global _last_request_purge_at
+    global _last_request_purge_at, _last_session_purge_at
 
     # EACH PASS ON ITS OWN (TX-3): a pass that fails is logged with its
     # class and place and the others still run in this cycle -- before,
@@ -310,6 +321,16 @@ async def run_maintenance_pass() -> int:
         "request_purge", purge_authorization_requests,
     ) is not None:
         _last_request_purge_at = now
+
+    # The purge of the dead sessions of the door's page (O-6b), alike and
+    # on its own, whatever `oauth`.
+    now = time.monotonic()
+    due = (
+        _last_session_purge_at is None
+        or now - _last_session_purge_at >= SESSION_PURGE_SECONDS
+    )
+    if due and await _isolated("session_purge", purge_sessions) is not None:
+        _last_session_purge_at = now
 
     return done
 
