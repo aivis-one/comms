@@ -7,11 +7,11 @@
 #   version: 2          -- required; any other version refuses startup
 #   types:              -- a MAPPING {type_key: {field: value}}
 #
-# A type record is CLOSED: the fields of deploy/INTEGRATION.md section 3,
-# "The type record -- every field" (held to the loader by
-# tests/test_g2_hygiene.py), plus keys in the reserved x- namespace.
-# That table is the one place the record is written down; this file
-# is a profile, not a second copy of it. Any other key refuses startup
+# A type record is CLOSED: the fields of the profile contract,
+# deploy/contract/profile.schema.json $defs/typeRecord (the loader reads
+# them from it), plus keys in the reserved x- namespace. That file is
+# the one place the record is written down; this file is a profile, not
+# a second copy of it. Any other key refuses startup
 # by name -- a typo must not read as "not declared". Every field is
 # optional; an omitted field takes the comms default, and the registry
 # remembers which layer decided (registry.explain).

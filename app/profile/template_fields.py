@@ -34,9 +34,11 @@ from _string import formatter_field_name_split
 from string import Formatter
 
 from app.core.email_address import EmailFlaw, email_address
+from app.core.profile_contract import profile_def
 
-# The widest field and the longest precision a template may ask for.
-MAX_TEMPLATE_SPEC_WIDTH = 4096
+# The widest field and the longest precision a template may ask for: the
+# profile contract's (deploy/contract/profile.schema.json, CT-3).
+MAX_TEMPLATE_SPEC_WIDTH: int = profile_def("channelSheet")["x-maxSpecWidth"]
 
 # The standard format spec: [[fill]align][sign][z][#][0][width]
 # [grouping][.precision][type]. A spec this does not match is left to

@@ -45,11 +45,15 @@ import re
 import string
 from html.parser import HTMLParser
 
-from app.core.contract import number, prop
+from app.core.profile_contract import names, number, profile_def
 
+# The frame's rules are the profile contract's (deploy/contract/
+# profile.schema.json $defs/emailFrame, CT-3): its file, what it may
+# name, the tags and the schemes of a letter, its bound.
+_FRAME = profile_def("emailFrame")
 # The file of the frame, beside the sheets; the section of its strings in
 # a sheet -- no type takes either name.
-FRAME_FILE = "email_frame.html"
+FRAME_FILE: str = _FRAME["x-fileName"]
 FRAME_KEY = "email_frame"
 # The field of a sheet's email that holds HTML (M-1); its letter needs the
 # frame.
@@ -57,26 +61,29 @@ HTML_FIELD = "html"
 # Each HTML -- the frame, a string of it, a field -- at most this many
 # bytes of UTF-8 (the form 4.5): a letter is no page. The number is the
 # event contract's bound of a request's `content_html`
-# (deploy/contract/events.schema.json), one for every HTML of a letter.
-MAX_EMAIL_HTML_BYTES = number(
-    prop("notification_request", "content_html"), "x-maxUtf8Bytes",
-)
+# (deploy/contract/events.schema.json), one for every HTML of a letter --
+# the profile contract names it there (x-boundFrom).
+MAX_EMAIL_HTML_BYTES = number(_FRAME, "x-maxUtf8Bytes")
 # What the frame may name besides its strings, and where the letter goes.
 CONTENT = "content"
-FRAME_PLACEHOLDERS = frozenset({
-    CONTENT, "subject", "open_link", "button_text", "app_url",
-})
-FRAME_STRING = re.compile(r"frame_([a-z0-9_]+)")
-FRAME_NAME = re.compile(r"[a-z0-9_]+")
+FRAME_PLACEHOLDERS = frozenset(names(_FRAME, "x-placeholders"))
+# A name of a string of the frame: the contract's form of a key of the
+# section `email_frame` (its pattern, anchored there, fullmatched here).
+_NAME_FORM = (
+    profile_def("frameStrings")["propertyNames"]["pattern"]
+    .removeprefix("^").removesuffix("$")
+)
+FRAME_STRING = re.compile(rf"frame_({_NAME_FORM})")
+FRAME_NAME = re.compile(_NAME_FORM)
 # Tags a letter never carries.
-FORBIDDEN_TAGS = frozenset({"script", "iframe", "form"})
-# The schemes an address of a letter may carry (the form 4.5, §4).
-ALLOWED_SCHEMES = frozenset({"https", "mailto"})
+FORBIDDEN_TAGS = frozenset(names(_FRAME, "x-forbiddenTags"))
+# The schemes an address of a letter may carry (the form 4.5, §4), in the
+# contract's order -- as a refusal names them.
+_SCHEMES: tuple[str, ...] = names(_FRAME, "x-allowedSchemes")
+ALLOWED_SCHEMES = frozenset(_SCHEMES)
+_SCHEMES_SAID = " or ".join(f"{scheme}:" for scheme in _SCHEMES)
 # The attributes that hold an address, of any tag; srcset holds several.
-_URL_ATTRS = frozenset({
-    "href", "src", "action", "formaction", "background", "poster", "cite",
-    "longdesc", "data", "xlink:href",
-})
+_URL_ATTRS = frozenset(names(_FRAME, "x-urlAttributes"))
 _SCHEME = re.compile(r"([a-z][a-z0-9+.-]*):")
 _NOT_READ = re.compile(r"[\t\n\r]")
 _EDGES = "".join(chr(code) for code in range(0x21))  # C0 controls and space
@@ -169,7 +176,7 @@ class _Balance(HTMLParser):
         if problem is not None:
             self._refuse(
                 f"carries {problem} in {where} -- an address of a {self.kind} "
-                f"is https: or mailto:"
+                f"is {_SCHEMES_SAID}"
             )
 
     def _addresses(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:

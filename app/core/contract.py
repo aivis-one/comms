@@ -45,25 +45,26 @@ class ContractError(RuntimeError):
     """The contract file cannot be read: the process does not start."""
 
 
-def load_contract(path: Path) -> dict[str, Any]:
+def load_contract(path: Path, name: str = "event") -> dict[str, Any]:
     """The contract file as a JSON object, or ContractError naming the
-    file and what is wrong with it."""
+    contract (`name`: the event contract, the profile contract), the file
+    and what is wrong with it."""
     try:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         raise ContractError(
-            f"the event contract {path} cannot be read: "
+            f"the {name} contract {path} cannot be read: "
             f"{type(exc).__name__}"
         ) from None
     try:
         document = json.loads(text)
     except json.JSONDecodeError as exc:
         raise ContractError(
-            f"the event contract {path} is not JSON: {exc.msg} "
+            f"the {name} contract {path} is not JSON: {exc.msg} "
             f"(line {exc.lineno}, column {exc.colno})"
         ) from None
     if not isinstance(document, dict):
-        raise ContractError(f"the event contract {path} is not a JSON object")
+        raise ContractError(f"the {name} contract {path} is not a JSON object")
     return document
 
 

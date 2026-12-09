@@ -50,14 +50,20 @@ from typing import Any, TypeGuard
 
 from app.core.constants import MAX_OAUTH_NAME_LEN
 from app.core.contract import number, the
+from app.core.profile_contract import names, profile_def
 from app.profile.email_html import CONTENT, email_html_problem, placeholders
 
 # The section's name: of types.yaml, of a sheet -- no type takes it.
+# The section and its keys, the texts and the page: the profile
+# contract's (deploy/contract/profile.schema.json $defs/oauthSection,
+# oauthTexts, oauthPage; CT-3).
+_SECTION = profile_def("oauthSection")
+_TEXTS = profile_def("oauthTexts")
+_PAGE = profile_def("oauthPage")
 OAUTH_KEY = "oauth"
-SCOPES = "scopes"
-ROLES = "roles"
+SCOPES, ROLES = tuple(_SECTION["properties"])
 # The frame of the page, beside the sheets.
-PAGE_FILE = "oauth_page.html"
+PAGE_FILE: str = _PAGE["x-fileName"]
 # A name of a right or of a role -- in the profile, and of a role in a
 # recipient's snapshot (O-3, app/transport/events.py): its characters
 # and its length are the event contract's `roleName`
@@ -77,25 +83,13 @@ def is_name(value: object) -> TypeGuard[str]:
 # The texts of the page, each required with the option on, in every
 # language: its title; signing in (Telegram, the code by a letter); the
 # consent; the pages that give nothing.
-PAGE_TEXTS: tuple[str, ...] = (
-    "title",
-    "signin_heading",
-    "signin_telegram",
-    "signin_email_label",
-    "signin_email_button",
-    "signin_code_label",
-    "signin_code_button",
-    "consent_heading",
-    "consent_allow",
-    "consent_deny",
-    "not_in_product",
-    "nothing_to_grant",
-    "client_error",
+PAGE_TEXTS: tuple[str, ...] = tuple(
+    key for key in _TEXTS["properties"] if key != SCOPES
 )
 # What a text of the page may name: the AI client's name.
-CLIENT = "client"
+(CLIENT,) = names(_TEXTS, "x-placeholders")
 # What the frame of the page names besides {content}.
-PAGE_PLACEHOLDERS = frozenset({CONTENT, "title", "lang"})
+PAGE_PLACEHOLDERS = frozenset(names(_PAGE, "x-placeholders"))
 
 
 @dataclass(frozen=True)
@@ -135,7 +129,7 @@ def _names(value: Any, what: str) -> tuple[list[str], list[str]]:
         if not is_name(item):
             problems.append(
                 f"{what}: {item!r} is no name -- lower-case letters, digits "
-                f"and _ . : -, at most 64"
+                f"and _ . : -, at most {MAX_OAUTH_NAME_LEN}"
             )
         elif item in good:
             problems.append(f"{what}: {item!r} is named twice")
@@ -170,7 +164,7 @@ def grants_problems(section: Any) -> tuple[OAuthGrants | None, list[str]]:
         if not is_name(role):
             problems.append(
                 f"{OAUTH_KEY}.{ROLES}: {role!r} is no name -- lower-case "
-                f"letters, digits and _ . : -, at most 64"
+                f"letters, digits and _ . : -, at most {MAX_OAUTH_NAME_LEN}"
             )
             continue
         names, found = _names(rights, f"{OAUTH_KEY}.{ROLES}.{role}")

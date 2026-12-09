@@ -28,12 +28,10 @@
 
 import asyncio
 import json
-import re
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 from uuid import UUID
@@ -82,7 +80,6 @@ from app.engine.service import (
     resolve_notification,
 )
 from app.engine.wake import wake_engine
-from app.profile.loader import _FIELDS, LANES
 from app.profile.registry import Decided, Layer, TypeRecord, registry
 from tests.helpers import (
     create_recipient,
@@ -90,9 +87,6 @@ from tests.helpers import (
     notification_row_fields,
     sql_shape,
 )
-
-_REPO = Path(__file__).resolve().parents[1]
-_DOC = (_REPO / "deploy" / "INTEGRATION.md").read_text(encoding="utf-8")
 
 # in_app types of the fixture profile, one per lane in the tests that
 # need four; unit_routed DECLARES lane: interactive in the fixture.
@@ -959,38 +953,3 @@ class TestAttemptAgainstExpiry:
         assert answers == [ChannelAnswer.ACCEPTED]
         assert await _status(nid) == NotificationStatus.SENT
 
-
-# -----------------------------------------------------------------------------
-# Б4 -- the contract
-# -----------------------------------------------------------------------------
-
-
-class TestTheContract:
-    def _section(self) -> str:
-        start = _DOC.index("### `lane`")
-        end = _DOC.index("\n### ", start)
-        return _DOC[start:end]
-
-    def _table(self) -> dict[str, str]:
-        rows = {}
-        for line in self._section().splitlines():
-            match = re.match(r"\| `([a-z_]+)` \| (.*) \|$", line)
-            if match:
-                rows[match.group(1)] = match.group(2)
-        assert rows, "the value table is empty"
-        return rows
-
-    def test_the_values_are_the_loader_s_both_ways(self) -> None:
-        assert set(self._table()) == set(LANES) == {lane.value for lane in Lane}
-
-    def test_the_default_is_the_loader_s(self) -> None:
-        defaults = [v for v, row in self._table().items() if "the default" in row]
-        assert defaults == [_FIELDS["lane"].default()[0]]
-
-    def test_the_declaration_is_written_as_the_loader_reads_it(self) -> None:
-        assert "    lane: interactive\n" in self._section()
-
-    def test_what_it_does_not_do_is_said(self) -> None:
-        section = self._section()
-        assert "It is not a priority" in section
-        assert "It passes no gate" in section

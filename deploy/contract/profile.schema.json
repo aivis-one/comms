@@ -1,0 +1,273 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "profile.schema.json",
+  "title": "The product profile of comms",
+  "description": "The profile a product writes for comms and ships as data: a directory with `types.yaml` (the notification types, $defs/typesFile) and `templates/<language>.yaml` (the texts of each type by channel, $defs/templatesFile), and beside the sheets, when wanted, the frame of a letter (`email_frame.html`, $defs/emailFrame) and the frame of the AI clients' page (`oauth_page.html`, $defs/oauthPage). comms carries no product vocabulary: the types and their texts are the product's, and this file is the one place their form is written -- comms' loader reads its sets, bounds and defaults from it. The machine checks the directory with `comms validate --profile <dir>` of the new comms image BEFORE the migration of a rollout; a profile it refuses stops the rollout, comms stays on its old image and its old profile. The same loader refuses the start of comms. Exit 0: one line on stdout; otherwise exit 1 and every problem on its own line on stderr -- the file, the type, why. Without the machine's `data: {profile: ...}` comms gets no profile and its start is refused. A change of a type that a job already carries (its lane, push_on, recipient_schedule, delivery, retry fields) applies to jobs accepted after the rollout; a job keeps the values it was accepted with. Every file of the profile is YAML; unfolded -- every alias counted as the node it names -- a file holds at most x-maxExpandedNodes nodes, and an alias inside the node it names is refused.",
+  "x-maxExpandedNodes": 100000,
+  "$defs": {
+    "typesFile": {
+      "description": "`types.yaml`: the schema version, the types, and the section `oauth` (optional). A key of the reserved x- namespace is tolerated and dropped; any other key refuses the start, named. comms' own types: every profile declares the chat types comms emits -- `msg.participant_message`, `msg.support_message`, `msg.thread_closed` -- each with a category, or chat notifications could not be muted; with the option `login_email` on, the type `login.email_code` -- the letter of a sign-in code -- is declared with `channels: [email]`, `lane: interactive`, no `address_target`, and an email `subject` and `body` in every language of the instance's LANGUAGES. No value of the profile and no template text holds a domain literal (`http://`, `https://`, `t.me`, `telegram.org`, `telegram.me`): addresses come from the deploy and are assembled at the send; the HTML of a letter's frame and its strings carry their own `https:` and `mailto:` addresses.",
+      "x-fileName": "types.yaml",
+      "type": "object",
+      "required": ["version", "types"],
+      "properties": {
+        "types": {
+          "description": "The types, by key: {type_key: record}. A key is the `type` of a request (the event contract's notification_request.type). An empty record -- or a bare key -- takes every default. The key `oauth` names no type.",
+          "type": "object",
+          "propertyNames": {
+            "$ref": "events.schema.json#/$defs/events/notification_request/properties/type",
+            "not": {"const": "oauth"}
+          },
+          "additionalProperties": {"$ref": "#/$defs/typeRecord"}
+        },
+        "version": {
+          "description": "The one schema version this comms reads. A profile of another version is refused alone: older -- rewrite it to this one; newer -- a comms that reads it is needed.",
+          "const": 2
+        },
+        "oauth": {"$ref": "#/$defs/oauthSection"}
+      },
+      "patternProperties": {"^x-.": {}},
+      "additionalProperties": false
+    },
+    "typeRecord": {
+      "description": "A type: a closed record -- the fields below and keys of the reserved x- namespace, nothing else; any other key refuses the start, named, with the list of the fields. Every field is optional; one not declared takes its `default` (or the deploy's setting the field names). A type whose `channels` is exactly [llm] is of the llm kind: a model, not a person -- the fields that concern a person are refused on it, `llm_sets` is required on it, and the llm fields are refused on any other type.",
+      "type": ["object", "null"],
+      "properties": {
+        "category": {
+          "description": "The preference category -- the product's own key, never interpreted: a recipient who muted it is not sent the type; a type without one is never muted. Not on an llm type. Its length is the width of the column the mutes keep it in: changing it is a migration of comms in the same change.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 50
+        },
+        "channels": {
+          "description": "Where the type is delivered, in order; a request never names a channel. `llm` goes alone. A channel switched off on an instance is not refused here: a delivery into it fails as channel unavailable.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {"$ref": "#/$defs/channel"},
+          "default": ["in_app"]
+        },
+        "address_target": {
+          "description": "Whether a request may send the type to one e-mail address outside the address book (target_type `address`). `true` needs `channels: [email]`. Not on an llm type.",
+          "type": "boolean",
+          "default": false
+        },
+        "delivery": {
+          "description": "Which of the channels a recipient gets: `every` -- one delivery in each channel; `first_with_address` -- `in_app` when `channels` lists it, plus ONE of the other channels: the first in the order of `channels` that is on for the instance and has the recipient's address. `first_with_address` needs a channel besides `in_app`. Not on an llm type. A job keeps the value it was accepted with.",
+          "enum": ["every", "first_with_address"],
+          "default": "every"
+        },
+        "lane": {
+          "description": "The lane its jobs travel in: `interactive` -- someone waits for the answer right now (a sign-in code); `critical` -- a failure costs money, capacity no other lane can take; `normal` -- notifications; `bulk` -- large sends, one place, so a mass send never holds anyone else's. A lane of one place takes its jobs strictly one after another. A job keeps the lane it was accepted with.",
+          "enum": ["interactive", "critical", "normal", "bulk"],
+          "default": "normal"
+        },
+        "push_on": {
+          "description": "What comes back on the push stream: the job's outcome, the outcome and its deferrals, or nothing. A job keeps the value it was accepted with.",
+          "enum": ["outcome", "outcome_and_deferral", "none"],
+          "default": "none"
+        },
+        "recipient_schedule": {
+          "description": "Whether its deliveries wait for the recipient's allowed periods: `respect` -- wait for the next one; `bypass` -- go at any hour. Never the mutes: a muted category stays muted. Not on an llm type. A job keeps the value it was accepted with.",
+          "enum": ["respect", "bypass"],
+          "default": "respect"
+        },
+        "expires_after": {
+          "description": "How long a request of the type stays deliverable, counted from its scheduled_at; a request's own `expiry_at` wins. Not declared: no expiry.",
+          "$ref": "#/$defs/duration"
+        },
+        "retry_max_attempts": {
+          "description": "How many times one delivery is attempted -- a number, never a condition. Not declared: the deploy's NOTIFICATION_MAX_DELIVERY_ATTEMPTS. The range is the setting's own.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "retry_backoff_seconds": {
+          "description": "The first wait between attempts, in seconds (0 = none); the waits grow from it up to the deploy's cap, NOTIFICATION_RETRY_BACKOFF_MAX_SECONDS, and a value above that cap is refused. Not declared: the deploy's NOTIFICATION_RETRY_BACKOFF_BASE_SECONDS. The range is the setting's own.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 86400
+        },
+        "max_body_chars": {
+          "description": "The longest body a request of the type may carry, in characters; a longer one is refused at intake. At most the bound of a request's body (x-boundFrom), which is also the default. Not on an llm type.",
+          "type": "integer",
+          "minimum": 1,
+          "x-boundFrom": {
+            "maximum": "events.schema.json#/$defs/events/notification_request/properties/body/maxLength",
+            "default": "events.schema.json#/$defs/events/notification_request/properties/body/maxLength"
+          }
+        },
+        "llm_sets": {
+          "description": "The llm kind only, required there: the names of the instance's key sets (LLM_KEY_SETS) the model call goes through, in order -- the next one on a transport failure only. A name the instance does not define refuses the start.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {"type": "string", "minLength": 1, "maxLength": 64}
+        },
+        "answer_keep": {
+          "description": "The llm kind only: how long the model's answer is kept after it came. Not longer than the deploy's notification history (NOTIFICATION_RETENTION_DAYS, when not 0): the history deletes the job and its answer.",
+          "$ref": "#/$defs/duration",
+          "default": "24h"
+        },
+        "max_audio_bytes": {
+          "description": "The llm kind only: the largest audio body a job may link to, in bytes as fetched; a body above it is refused without being read further.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20971520,
+          "default": 2097152
+        }
+      },
+      "patternProperties": {"^x-.": {}},
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {"properties": {"channels": {"const": ["llm"]}}, "required": ["channels"]},
+          "then": {
+            "required": ["llm_sets"],
+            "properties": {
+              "address_target": false,
+              "category": false,
+              "delivery": false,
+              "max_body_chars": false,
+              "recipient_schedule": false
+            }
+          },
+          "else": {
+            "properties": {
+              "channels": {"not": {"contains": {"const": "llm"}}},
+              "llm_sets": false,
+              "answer_keep": false,
+              "max_audio_bytes": false
+            }
+          }
+        },
+        {
+          "if": {"properties": {"delivery": {"const": "first_with_address"}}, "required": ["delivery"]},
+          "then": {"properties": {"channels": {"contains": {"not": {"const": "in_app"}}}}, "required": ["channels"]}
+        },
+        {
+          "if": {"properties": {"address_target": {"const": true}}, "required": ["address_target"]},
+          "then": {"properties": {"channels": {"const": ["email"]}}, "required": ["channels"]}
+        }
+      ]
+    },
+    "channel": {
+      "description": "A channel comms implements. A channel is an option of the instance: its passport switches it on or off; `in_app` -- the inbox -- is always on.",
+      "enum": ["email", "in_app", "llm", "telegram"]
+    },
+    "duration": {
+      "description": "A duration literal: a positive whole number and one unit -- seconds, minutes, hours, days (x-durationUnits gives each in seconds): `30s`, `15m`, `24h`, `7d`; no fraction, no compound form, no bare number. At most x-maxDays days (x-boundFrom: the ceiling of a request's scheduled_at).",
+      "type": "string",
+      "pattern": "^([1-9][0-9]*)([smhd])$",
+      "x-durationUnits": {"s": 1, "m": 60, "h": 3600, "d": 86400},
+      "x-boundFrom": {
+        "x-maxDays": "events.schema.json#/$defs/events/notification_request/properties/scheduled_at/x-maxDaysAhead"
+      }
+    },
+    "templatesFile": {
+      "description": "`templates/<language>.yaml`, one file per language (a code of the instance's LANGUAGES): the sheets of the types by channel, and the sections `email_frame` and `oauth` of no type. Without `templates/` the letters come as the request writes them. A type with a sheet in one language of the profile has a sheet in each; at the start, the instance's default language must have templates. A field the sheet has wins over the request's `title`/`body`; one it does not have is the request's. A text that is blank is refused -- leave the field out. An entry of `templates/` that is not a `<language>.yaml` file is refused; a hidden one is skipped. The same form is the set of texts given apart (TEMPLATES_TEXTS_DIR), checked by `comms validate --texts <dir>`.",
+      "x-directory": "templates",
+      "type": "object",
+      "propertyNames": {"$ref": "events.schema.json#/$defs/events/notification_request/properties/type"},
+      "properties": {
+        "email_frame": {"$ref": "#/$defs/frameStrings"},
+        "oauth": {"$ref": "#/$defs/oauthTexts"}
+      },
+      "additionalProperties": {"$ref": "#/$defs/sheet"}
+    },
+    "sheet": {
+      "description": "The texts of one type, by the channel that renders them. There is no sheet for `llm`: its letter is the product's own.",
+      "type": "object",
+      "propertyNames": {"enum": ["email", "in_app", "telegram"]},
+      "additionalProperties": {"$ref": "#/$defs/channelSheet"}
+    },
+    "channelSheet": {
+      "description": "The fields of one channel: a template string each -- `telegram`: title, body, button_text; `email`: subject, body, button_text, html (the frame of a letter needed); `in_app`: title and body -- and the presentation flags, booleans. A template is a Python format string over the job's variables (`action_data`, `{title}`, `{body}`): a variable the job does not carry prints as its placeholder; an attribute of a variable (`{user.name}`), a field inside a format spec, or a width or precision above x-maxSpecWidth is refused; one format spec is comms' own -- `{x:mask_email}` masks an address. A telegram title and body are refused when Telegram would not parse their HTML for a recipient of every language of the profile: a tag of x-telegramTags alone, closed in order, no raw `<`, no variable in an unquoted attribute.",
+      "type": "object",
+      "properties": {
+        "disable_preview": {"type": "boolean"},
+        "silent": {"type": "boolean"},
+        "html": {
+          "description": "`email` only: the HTML of the letter's content, set in the frame of a letter (`email_frame.html`). The rules of the frame's HTML hold for it, and its bound.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": {"type": "string"},
+      "x-maxSpecWidth": 4096,
+      "x-telegramTags": ["a", "b", "strong", "i", "em", "s", "strike", "del", "u", "ins", "tg-spoiler", "tg-emoji", "tg-time", "span", "pre", "code", "blockquote"]
+    },
+    "emailFrame": {
+      "description": "`email_frame.html`, beside the sheets: the brand's frame of a letter, one for every letter composed from the profile. It names `{content}` exactly once -- where the letter goes --, the names of x-placeholders, and `{frame_<name>}`, a string of the sheet's section `email_frame`; nothing else, no format. Every HTML of a letter -- the frame, a string of it, an `html` field -- is at most x-maxUtf8Bytes bytes of UTF-8 and carries no tag of x-forbiddenTags; every element is closed, in order, and a void element (`<br>`) never; a literal brace -- a rule of CSS among them -- is doubled; an address -- in an attribute of x-urlAttributes or `srcset`, in CSS, in a refresh of `<meta>` -- is only of a scheme of x-allowedSchemes, and one with no scheme of its own (`//...`) is refused. A string of the frame drops whole when a variable of it does not resolve.",
+      "x-fileName": "email_frame.html",
+      "x-placeholders": ["content", "subject", "open_link", "button_text", "app_url"],
+      "x-forbiddenTags": ["script", "iframe", "form"],
+      "x-allowedSchemes": ["https", "mailto"],
+      "x-urlAttributes": ["href", "src", "action", "formaction", "background", "poster", "cite", "longdesc", "data", "xlink:href"],
+      "x-boundFrom": {
+        "x-maxUtf8Bytes": "events.schema.json#/$defs/events/notification_request/properties/content_html/x-maxUtf8Bytes"
+      }
+    },
+    "frameStrings": {
+      "description": "The section `email_frame` of a sheet: the strings of the frame in that language, by name -- `{frame_<name>}` in the frame. A string the frame names has a text in some language.",
+      "type": "object",
+      "propertyNames": {"pattern": "^[a-z0-9_]+$"},
+      "additionalProperties": {"type": "string"}
+    },
+    "oauthSection": {
+      "description": "The section `oauth` of `types.yaml` (optional): the rights of the product's MCP and, by role, the rights a person of that role may give an AI client. The section and the option `oauth` go together: the section with the option off, or the option without the section, refuses the start. A role names declared rights alone; a right of no role is lawful.",
+      "type": "object",
+      "required": ["scopes", "roles"],
+      "properties": {
+        "scopes": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {"$ref": "events.schema.json#/$defs/roleName"}
+        },
+        "roles": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {"$ref": "events.schema.json#/$defs/roleName"},
+          "additionalProperties": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {"$ref": "events.schema.json#/$defs/roleName"}
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "oauthTexts": {
+      "description": "The section `oauth` of a sheet: the texts of the AI clients' page in that language -- each one required with the option on, in every language -- and the text of each right under `scopes`. A text is not blank, takes no format, and may name only the names of x-placeholders.",
+      "type": "object",
+      "properties": {
+        "title": {"type": "string"},
+        "signin_heading": {"type": "string"},
+        "signin_telegram": {"type": "string"},
+        "signin_email_label": {"type": "string"},
+        "signin_email_button": {"type": "string"},
+        "signin_code_label": {"type": "string"},
+        "signin_code_button": {"type": "string"},
+        "consent_heading": {"type": "string"},
+        "consent_allow": {"type": "string"},
+        "consent_deny": {"type": "string"},
+        "not_in_product": {"type": "string"},
+        "nothing_to_grant": {"type": "string"},
+        "client_error": {"type": "string"},
+        "scopes": {
+          "type": "object",
+          "propertyNames": {"$ref": "events.schema.json#/$defs/roleName"},
+          "additionalProperties": {"type": "string"}
+        }
+      },
+      "additionalProperties": false,
+      "x-placeholders": ["client"]
+    },
+    "oauthPage": {
+      "description": "`oauth_page.html`, beside the sheets (optional): the frame of the AI clients' page. It names `{content}` and the names of x-placeholders, nothing else; the rules of the HTML of a letter's frame hold for it.",
+      "x-fileName": "oauth_page.html",
+      "x-placeholders": ["content", "title", "lang"]
+    }
+  }
+}

@@ -37,6 +37,13 @@
 # validate_texts: no profile, no instance); a product checks both
 # together (`comms validate --profile --texts`, validate_profile).
 #
+# THE PROFILE CONTRACT (CT-3): deploy/contract/profile.schema.json, which
+# the product reads too, is the one place the record's fields, their
+# closed sets, bounds and defaults, the forms of the files and the rules
+# of the frame and of the AI clients' page are written; this loader reads
+# them from it at import (app/core/profile_contract.py). What is code
+# here is how each field is checked and what each value does.
+#
 # THE SCHEMA IS A CLOSED, TYPED RECORD (F1.1). A profile maps a type to
 # how comms reaches out -- it declares, it never computes. That is not
 # a rule written here for people to obey; it is the shape of the data.
@@ -244,23 +251,31 @@ from app.core.bounds import (
     NOTIFICATION_RETENTION_DAYS,
     NOTIFICATION_RETRY_BACKOFF_BASE_SECONDS,
     NOTIFICATION_RETRY_BACKOFF_MAX_SECONDS,
-    NUMERIC_BOUNDS,
 )
 from app.core.channels import CHANNEL_SPECS
 from app.core.constants import (
     DOMAIN_LITERAL_PATTERNS,
     LOGIN_LETTER_TYPE,
-    MAX_BODY_LEN,
     MAX_CATEGORY_LEN,
-    MAX_LLM_AUDIO_BYTES,
     MAX_LLM_SET_NAME_LEN,
-    MAX_TYPE_KEY_LEN,
     MSG_TYPE_KEYS,
 )
-from app.core.contract import number, prop
+from app.core.contract import ContractError
 from app.core.exceptions import ProfileError
 from app.core.lanes import Lane
 from app.core.languages import chain
+from app.core.profile_contract import (
+    LLM_KIND_FIELDS,
+    LLM_ROUTE,
+    PERSON_FIELDS,
+    PROFILE_SCHEMA,
+    RECORD,
+    names,
+    number,
+    profile_def,
+    record_field,
+    resolved,
+)
 from app.core.sanitize import exception_text
 from app.profile.email_html import (
     FRAME_FILE,
@@ -301,9 +316,11 @@ from app.profile.template_fields import MASK_EMAIL_SPEC, field_problem
 
 logger = structlog.get_logger()
 
-# File names inside the profile root.
-_TYPES_FILE = "types.yaml"
-_TEMPLATES_SUBDIR = "templates"
+# File names inside the profile root: the profile contract's
+# (deploy/contract/profile.schema.json, CT-3), as every set and number of
+# the profile below.
+_TYPES_FILE: str = profile_def("typesFile")["x-fileName"]
+_TEMPLATES_SUBDIR: str = profile_def("templatesFile")["x-directory"]
 # The label of a set of texts given apart from the profile (D): the
 # variable that names it -- its path is the machine's.
 _TEXTS_LABEL = "TEMPLATES_TEXTS_DIR"
@@ -312,33 +329,40 @@ _TEXTS_LABEL = "TEMPLATES_TEXTS_DIR"
 # flat {type_key: spec} document without a version) is version 1 in
 # retrospect -- which is what lets "older than required" name a real
 # format instead of a number nobody ever wrote.
-SCHEMA_VERSION = 2
+_TYPES_DOC = profile_def("typesFile")
+SCHEMA_VERSION: int = _TYPES_DOC["properties"]["version"]["const"]
 
-# Top-level keys of types.yaml besides the x- namespace.
+# Top-level keys of types.yaml besides the x- namespace, in the file's
+# order: `types`, `version` and `oauth` (O-2, optional: the rights and
+# roles of the AI clients' door).
 _VERSION_KEY = "version"
 _TYPES_KEY = "types"
-# `oauth` (O-2): optional, the rights and roles of the AI clients' door.
-_TOP_LEVEL_KEYS = (_TYPES_KEY, _VERSION_KEY, OAUTH_KEY)
+_TOP_LEVEL_KEYS: tuple[str, ...] = tuple(_TYPES_DOC["properties"])
 
 # Reserved extension namespace: tolerated, fenced, dropped.
 _EXTENSION_PREFIX = "x-"
 
 # Presentation FLAG fields of a template sheet (Phase 3a item 1):
-# bool leaves, read via registry.get_flag. Everything else on a sheet
-# is a template STRING (dry-run validated).
-_FLAG_FIELDS = frozenset({"disable_preview", "silent"})
+# bool leaves, read via registry.get_flag -- the contract's boolean fields
+# of a channel's sheet. Everything else on a sheet is a template STRING
+# (dry-run validated).
+_FLAG_FIELDS = frozenset(
+    name
+    for name, schema in profile_def("channelSheet")["properties"].items()
+    if schema.get("type") == "boolean"
+)
 
 # Type keys are stored in notifications.type; categories in
 # category_mutes.category. The limits are the SHARED constants the
 # column declarations use (app/core/constants.py).
-_TYPE_KEY_MAX_LENGTH = MAX_TYPE_KEY_LEN
+_TYPE_KEY_MAX_LENGTH: int = resolved(
+    _TYPES_DOC["properties"]["types"]["propertyNames"],
+)["maxLength"]
 _CATEGORY_MAX_LENGTH = MAX_CATEGORY_LEN
 
-# Capability registry: every channel this service implements. The
-# names are the values a channel list may hold.
-CHANNEL_NAMES: tuple[str, ...] = tuple(
-    sorted(spec.name for spec in CHANNEL_SPECS)
-)
+# The values a channel list may hold: the contract's channels, each one
+# this service implements (the capability registry, CHANNEL_SPECS).
+CHANNEL_NAMES: tuple[str, ...] = tuple(sorted(names(profile_def("channel"), "enum")))
 
 # The inbox channel, the one channel of a type for people that is not
 # EXTERNAL: `delivery: first_with_address` (B) keeps it and picks among
@@ -351,16 +375,16 @@ _IN_APP = "in_app"
 # them in E: its title and body render for each recipient at the send
 # (app/engine/formatters.py InAppFormatter), kept per delivery for the
 # inbox (in_app_texts); until E a sheet for it was refused by name.
-TEMPLATE_CHANNELS: tuple[str, ...] = tuple(
-    name for name in CHANNEL_NAMES if name != "llm"
+TEMPLATE_CHANNELS: tuple[str, ...] = names(
+    profile_def("sheet")["propertyNames"], "enum",
 )
 
 # Lanes (spec §8.3): a closed set comms offers, the product picks one per
 # type. A type that declares none goes to the normal lane. The values
 # are the registry's Lane: the job keeps the one it was accepted with
 # (notifications.lane), and the worker selects by it.
-LANES: tuple[str, ...] = tuple(value.value for value in Lane)
-_DEFAULT_LANE = Lane.NORMAL.value
+LANES: tuple[str, ...] = names(record_field("lane"), "enum")
+_DEFAULT_LANE: str = record_field("lane")["default"]
 
 # What to push to the product (spec §7.4): one of three declarations --
 # the outcome only, the outcome and deferrals, or nothing. A closed
@@ -369,32 +393,54 @@ _DEFAULT_LANE = Lane.NORMAL.value
 # the registry's PushOn: the job keeps the one it was accepted with
 # (notifications.push_on), and app/engine/journal.py push_due decides
 # what each pushes.
-PUSH_ON: tuple[str, ...] = tuple(value.value for value in PushOn)
-_DEFAULT_PUSH_ON = PushOn.NONE.value
+PUSH_ON: tuple[str, ...] = names(record_field("push_on"), "enum")
+_DEFAULT_PUSH_ON: str = record_field("push_on")["default"]
 
 # Whether a type waits for the recipient's schedule (H3): one value of
 # a closed set, an attribute and never a condition (spec §9.1) -- not a
 # boolean, which YAML would also accept as yes/no/on/off. The values
 # are the registry's RecipientSchedule; the default is today's
 # behavior, the schedule is respected.
-RECIPIENT_SCHEDULE: tuple[str, ...] = tuple(
-    value.value for value in RecipientSchedule
+RECIPIENT_SCHEDULE: tuple[str, ...] = names(
+    record_field("recipient_schedule"), "enum",
 )
-_DEFAULT_RECIPIENT_SCHEDULE = RecipientSchedule.RESPECT.value
+_DEFAULT_RECIPIENT_SCHEDULE: str = record_field("recipient_schedule")["default"]
 
 # Which of a type's channels a recipient gets (B): one value of a closed
 # set, like recipient_schedule -- a rule comms applies over the
 # recipient's addresses, never a condition the profile writes. The
 # values are the registry's Delivery; the default is today's behavior,
 # every channel of the list.
-DELIVERY: tuple[str, ...] = tuple(value.value for value in Delivery)
-_DEFAULT_DELIVERY = Delivery.EVERY.value
+DELIVERY: tuple[str, ...] = names(record_field("delivery"), "enum")
+_DEFAULT_DELIVERY: str = record_field("delivery")["default"]
+
+# A value of a closed set of the contract is one comms has behaviour
+# for -- a member of the registry's enum, a channel it implements; one it
+# has not refuses the start here, at the import. A member the contract
+# does not list is not offered: a profile that names it is refused.
+_CLOSED_SETS: dict[str, tuple[tuple[str, ...], frozenset[str]]] = {
+    "lane": (LANES, frozenset(Lane)),
+    "push_on": (PUSH_ON, frozenset(PushOn)),
+    "recipient_schedule": (RECIPIENT_SCHEDULE, frozenset(RecipientSchedule)),
+    "delivery": (DELIVERY, frozenset(Delivery)),
+    "channels": (CHANNEL_NAMES, frozenset(spec.name for spec in CHANNEL_SPECS)),
+    "a sheet's channels": (
+        TEMPLATE_CHANNELS, frozenset(spec.name for spec in CHANNEL_SPECS),
+    ),
+}
+for _where, (_listed, _known) in _CLOSED_SETS.items():
+    if not set(_listed) <= _known:
+        raise ContractError(
+            f"the profile contract lists {sorted(set(_listed) - _known)} in "
+            f"{_where}; comms has no behaviour for it"
+        )
 
 # Duration literal: a positive integer and one unit letter. No
 # fractions, no compound forms ("1h30m"), no bare numbers -- a bare
 # number would leave the unit to be guessed.
-_DURATION_UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
-_DURATION_RE = re.compile(r"([1-9][0-9]*)([smhd])")
+_DURATION = profile_def("duration")
+_DURATION_UNITS: dict[str, int] = _DURATION["x-durationUnits"]
+_DURATION_RE = re.compile(_DURATION["pattern"])
 # The longest duration a profile may declare: ten years, a term past
 # which "expires" and "keeps" both mean never. It fits what the durations
 # become -- llm_calls.answer_keep_seconds is an int32 (315 360 000 s of
@@ -407,10 +453,8 @@ _DURATION_RE = re.compile(r"([1-9][0-9]*)([smhd])")
 # `scheduled_at`, x-maxDaysAhead (deploy/contract/events.schema.json):
 # the intake reads it from here. A larger number there must still fit
 # answer_keep_seconds' int32.
-MAX_DURATION_DAYS = number(
-    prop("notification_request", "scheduled_at"), "x-maxDaysAhead",
-)
-_MAX_DURATION_SECONDS = MAX_DURATION_DAYS * 86400
+MAX_DURATION_DAYS = number(_DURATION, "x-maxDays")
+_MAX_DURATION_SECONDS = MAX_DURATION_DAYS * _DURATION_UNITS["d"]
 
 
 # -----------------------------------------------------------------------------
@@ -586,7 +630,7 @@ class ProfileSource(Protocol):
 # 30.11: velo 503 in templates/en.yaml, aivis 211 in types.yaml); 300
 # types of 3 channels of 3 fields hold about 6 000. 100 000 is orders
 # above any of them and still walked in a fraction of a second.
-MAX_EXPANDED_NODES = 100_000
+MAX_EXPANDED_NODES: int = PROFILE_SCHEMA["x-maxExpandedNodes"]
 
 
 def _unfolded_problem(root: yaml.Node) -> str | None:
@@ -941,25 +985,36 @@ def _check_channels(value: Any) -> str | None:
 # which this package cannot import: profile sits below engine). A type
 # whose channels are exactly this one is of the llm kind.
 LLM_CHANNEL = "llm"
-_LLM_ROUTE = (LLM_CHANNEL,)
+_LLM_ROUTE = LLM_ROUTE
 # The channel of the sign-in's letter (A-3, login_letter_problems).
 _EMAIL_CHANNEL = "email"
 
 # How long an llm answer is kept when the type does not say (P5-1,
 # spec §14.12 item 5: "a short default"): a day covers a product that
 # is down overnight; a support conversation is not kept for weeks.
-_DEFAULT_ANSWER_KEEP = "24h"
+_DEFAULT_ANSWER_KEEP: str = record_field("answer_keep")["default"]
 
 # The largest audio body when the type does not say (P5-2): 2 MiB, the
 # limit velo's own transcription holds today (spec §5.10) -- a chunk of
 # 50 s of its 16 kHz mono WAV is about 1.6 MB.
-_DEFAULT_MAX_AUDIO_BYTES = 2 * 1024 * 1024
+_DEFAULT_MAX_AUDIO_BYTES: int = record_field("max_audio_bytes")["default"]
 
 # The fields that concern a person, refused when DECLARED on an llm
-# kind -- it has no person: no mute, no hours, no letter for people.
-_PERSON_FIELDS = (
-    "address_target", "category", "delivery", "max_body_chars",
-    "recipient_schedule",
+# kind -- it has no person: no mute, no hours, no letter for people (the
+# contract's llm kind, PERSON_FIELDS).
+_PERSON_FIELDS = PERSON_FIELDS
+
+
+# The llm kind's own fields, refused when DECLARED on any other type (the
+# contract's LLM_KIND_FIELDS, in its order), each with why: a field the
+# contract adds there without its why here is a KeyError at the import.
+_LLM_KIND_WHY = {
+    "llm_sets": "key sets belong to an llm type",
+    "answer_keep": "only a model's answer is kept",
+    "max_audio_bytes": "only a model is sent a body by link",
+}
+_LLM_KIND_OWN: tuple[tuple[str, str], ...] = tuple(
+    (name, _LLM_KIND_WHY[name]) for name in LLM_KIND_FIELDS
 )
 
 
@@ -1058,6 +1113,9 @@ def _int_in_range(
     return check
 
 
+_BACKOFF = record_field("retry_backoff_seconds")
+
+
 def _backoff_base(value: Any) -> str | None:
     """Parser for retry_backoff_seconds: an integer in the setting's own
     range (NUMERIC_BOUNDS, the column's CHECK, migration 0021) and not
@@ -1065,8 +1123,9 @@ def _backoff_base(value: Any) -> str | None:
     already be clipped to it -- the profile would declare a backoff that
     is never honored -- so it is refused, the rule the settings pair
     base <= max already follows (app/core/config.py _ORDERED_PAIRS)."""
-    bound = NUMERIC_BOUNDS["notification_retry_backoff_base_seconds"]
-    problem = _int_in_range(bound.lo, bound.hi)(value)
+    problem = _int_in_range(
+        _BACKOFF["minimum"], _BACKOFF["maximum"],
+    )(value)
     if problem is not None:
         return problem
     cap = _deploy().backoff_max_seconds
@@ -1097,6 +1156,11 @@ class _Field:
     convert: Callable[[Any], Any] = lambda value: value
 
 
+# The defaults of the contract that are no string of a closed set.
+_DEFAULT_CHANNELS: tuple[str, ...] = tuple(record_field("channels")["default"])
+_DEFAULT_ADDRESS_TARGET: bool = record_field("address_target")["default"]
+_MAX_BODY = record_field("max_body_chars")
+
 # THE SCHEMA. Every field is here, with a fixed type; nothing else may
 # appear in a type record except x- keys. No field holds a string that
 # is evaluated later: the only strings are names from closed sets, the
@@ -1112,8 +1176,9 @@ _FIELDS: dict[str, _Field] = {
     "channels": _Field(
         check=_check_channels,
         default=lambda: (
-            ("in_app",),
-            "comms default: in_app (the one channel live on every deploy)",
+            _DEFAULT_CHANNELS,
+            f"comms default: {', '.join(_DEFAULT_CHANNELS)} (the one channel "
+            f"live on every deploy)",
         ),
         convert=tuple,
     ),
@@ -1148,7 +1213,10 @@ _FIELDS: dict[str, _Field] = {
     # alone (_check_kinds). Off by default.
     "address_target": _Field(
         check=_strict_bool,
-        default=lambda: (False, "comms default: address_target not declared"),
+        default=lambda: (
+            _DEFAULT_ADDRESS_TARGET,
+            "comms default: address_target not declared",
+        ),
     ),
     "delivery": _Field(
         check=_one_of(DELIVERY),
@@ -1172,8 +1240,8 @@ _FIELDS: dict[str, _Field] = {
         # declared one is as bounded as the setting it replaces -- the
         # same range the column's CHECK holds (migration 0021).
         check=_int_in_range(
-            NUMERIC_BOUNDS["notification_max_delivery_attempts"].lo,
-            NUMERIC_BOUNDS["notification_max_delivery_attempts"].hi,
+            record_field("retry_max_attempts")["minimum"],
+            record_field("retry_max_attempts")["maximum"],
         ),
         default=lambda: (
             _deploy().max_delivery_attempts,
@@ -1213,15 +1281,22 @@ _FIELDS: dict[str, _Field] = {
     # widen it past the column. Applied (H1) at intake: a longer body
     # is refused there (app/engine/service.py create_notification).
     "max_body_chars": _Field(
-        check=_int_in_range(1, MAX_BODY_LEN),
-        default=lambda: (MAX_BODY_LEN, "comms default: MAX_BODY_LEN"),
+        check=_int_in_range(
+            number(_MAX_BODY, "minimum"), number(_MAX_BODY, "maximum"),
+        ),
+        default=lambda: (
+            number(_MAX_BODY, "default"), "comms default: MAX_BODY_LEN",
+        ),
     ),
     # The largest audio body an llm type's job may link to, in bytes as
     # fetched (P5-2, spec §5.10): a body above it is refused without
     # being read further. Applies to the llm kind; refused when declared
     # on any other.
     "max_audio_bytes": _Field(
-        check=_int_in_range(1, MAX_LLM_AUDIO_BYTES),
+        check=_int_in_range(
+            record_field("max_audio_bytes")["minimum"],
+            record_field("max_audio_bytes")["maximum"],
+        ),
         default=lambda: (
             _DEFAULT_MAX_AUDIO_BYTES,
             f"comms default: {_DEFAULT_MAX_AUDIO_BYTES} bytes, 2 MiB "
@@ -1230,7 +1305,17 @@ _FIELDS: dict[str, _Field] = {
     ),
 }
 
-RECORD_FIELDS: tuple[str, ...] = tuple(sorted(_FIELDS))
+# The fields a type may declare: the contract's record, each one checked
+# here. A field of the contract without a check refuses the start at the
+# import; a field checked here that the contract does not list is not
+# offered -- declared, it is an unknown field -- and takes its default.
+RECORD_FIELDS: tuple[str, ...] = tuple(sorted(RECORD["properties"]))
+if not set(RECORD_FIELDS) <= set(_FIELDS):
+    raise ContractError(
+        f"the profile contract lists the type record's fields "
+        f"{sorted(set(RECORD_FIELDS) - set(_FIELDS))}, which comms does not "
+        f"check"
+    )
 
 
 def _is_extension(key: Any) -> bool:
@@ -1826,7 +1911,7 @@ def _parse_record(
                f"{where}.{fname}")
         if _is_extension(fname):
             continue
-        if not isinstance(fname, str) or fname not in _FIELDS:
+        if not isinstance(fname, str) or fname not in RECORD_FIELDS:
             violations.append(Violation(
                 _TYPES_FILE, key, str(fname),
                 f"{where}: unknown field {fname!r}; expected one of: "
@@ -1941,25 +2026,13 @@ def _check_kinds(
                 f"{', '.join(c for c in channels if c != LLM_CHANNEL)}; a "
                 f"model is not a person -- {LLM_CHANNEL!r} goes alone",
             ))
-        if llm_sets.layer is Layer.PROFILE:
-            violations.append(Violation(
-                _TYPES_FILE, key, "llm_sets",
-                f"type {key!r} declares `llm_sets` but does not route to "
-                f"{LLM_CHANNEL!r} alone; key sets belong to an llm type",
-            ))
-        if record.fields["answer_keep"].layer is Layer.PROFILE:
-            violations.append(Violation(
-                _TYPES_FILE, key, "answer_keep",
-                f"type {key!r} declares `answer_keep` but does not route to "
-                f"{LLM_CHANNEL!r} alone; only a model's answer is kept",
-            ))
-        if record.fields["max_audio_bytes"].layer is Layer.PROFILE:
-            violations.append(Violation(
-                _TYPES_FILE, key, "max_audio_bytes",
-                f"type {key!r} declares `max_audio_bytes` but does not route "
-                f"to {LLM_CHANNEL!r} alone; only a model is sent a body by "
-                f"link",
-            ))
+        for fname, why in _LLM_KIND_OWN:
+            if record.fields[fname].layer is Layer.PROFILE:
+                violations.append(Violation(
+                    _TYPES_FILE, key, fname,
+                    f"type {key!r} declares `{fname}` but does not route to "
+                    f"{LLM_CHANNEL!r} alone; {why}",
+                ))
 
 
 def _check_llm_set_routes(

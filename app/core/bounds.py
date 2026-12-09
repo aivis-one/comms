@@ -11,10 +11,14 @@
 # refuses such a process at its import, so nothing the loader needs may
 # live only there. app/core/config.py imports both from here: the bound
 # a setting is held to and the bound a profile's field is held to stay
-# one number.
+# one number. The two a field of the type record shares -- the attempts
+# and the first wait -- are the profile contract's
+# (deploy/contract/profile.schema.json, CT-3), read from it below.
 # =============================================================================
 
 from dataclasses import dataclass
+
+from app.core.profile_contract import record_field
 
 # The settings' defaults a profile is checked against (app/profile/
 # loader.py ProfileDeploy): the defaults of the Settings fields of the
@@ -78,7 +82,9 @@ NUMERIC_BOUNDS: dict[str, Bound] = {
         "interval (checked by app/core/config.py)",
     ),
     "notification_max_delivery_attempts": Bound(
-        1, 100, "0 attempts sends nothing and never fails; the profile's "
+        record_field("retry_max_attempts")["minimum"],
+        record_field("retry_max_attempts")["maximum"],
+        "0 attempts sends nothing and never fails; the profile's "
         "retry_max_attempts refuses below 1 for the same reason",
     ),
     "notification_max_pipeline_attempts": Bound(
@@ -103,7 +109,9 @@ NUMERIC_BOUNDS: dict[str, Bound] = {
         1, 600, _LANE_DELIVER_TIMEOUT_WHY,
     ),
     "notification_retry_backoff_base_seconds": Bound(
-        0, 86_400, "0 = no idle wait between attempts (the profile's "
+        record_field("retry_backoff_seconds")["minimum"],
+        record_field("retry_backoff_seconds")["maximum"],
+        "0 = no idle wait between attempts (the profile's "
         "retry_backoff_seconds allows 0 too); above a day a retry "
         "outlives any letter",
     ),

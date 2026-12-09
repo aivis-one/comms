@@ -31,10 +31,11 @@
 # send, where "can't parse entities" stays a refusal of the one letter.
 # =============================================================================
 
-TELEGRAM_HTML_TAGS = frozenset({
-    "a", "b", "strong", "i", "em", "s", "strike", "del", "u", "ins",
-    "tg-spoiler", "tg-emoji", "tg-time", "span", "pre", "code", "blockquote",
-})
+from app.core.profile_contract import names, profile_def
+
+# The tags Telegram supports: the profile contract's (deploy/contract/
+# profile.schema.json $defs/channelSheet x-telegramTags, CT-3).
+TELEGRAM_HTML_TAGS = frozenset(names(profile_def("channelSheet"), "x-telegramTags"))
 
 # TDLib's is_space (tdutils/td/utils/misc.h); the end of the text is its
 # terminating NUL, which is_space counts too.

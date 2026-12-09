@@ -71,13 +71,16 @@
 import re
 
 from app.core.contract import SCHEMA, number, prop, the
+from app.core.profile_contract import record_field
 
 # Width of notifications.type: the `type` of a notification_request.
 MAX_TYPE_KEY_LEN = number(prop("notification_request", "type"), "maxLength")
 
 # Width of category_mutes.category (preference category keys,
-# family-granular: e.g. "reminder" covers reminder_24h/1h/10min).
-MAX_CATEGORY_LEN = 50
+# family-granular: e.g. "reminder" covers reminder_24h/1h/10min): the
+# bound of the type record's `category` in the profile contract
+# (deploy/contract/profile.schema.json, CT-3).
+MAX_CATEGORY_LEN: int = record_field("category")["maxLength"]
 
 # Widths of notifications.title / notifications.body: the `title` and
 # `body` of a notification_request -- an over-long title is rejected at
@@ -143,8 +146,9 @@ MAX_REQUEST_BODY_BYTES = 1024 * 1024
 
 # The ceiling of a type's max_audio_bytes (P5-2): an audio body is held
 # in the attempt's memory whole, and once more as base64 in the request
-# -- 20 MiB is about 50 MiB of one attempt's memory.
-MAX_LLM_AUDIO_BYTES = 20 * 1024 * 1024
+# -- 20 MiB is about 50 MiB of one attempt's memory. The profile
+# contract's ceiling of `max_audio_bytes` (CT-3).
+MAX_LLM_AUDIO_BYTES: int = record_field("max_audio_bytes")["maximum"]
 
 # The largest answer of an llm provider comms reads (CH-2): the response
 # body, as decoded, counted while it is read -- a guard of the worker's
@@ -163,8 +167,10 @@ MAX_LLM_AUDIO_URL_LEN = number(
 )
 
 # The longest name of an llm key set (LLM_KEY_SETS, app/core/channels.py)
-# -- the width of llm_calls / llm_answers columns that hold it.
-MAX_LLM_SET_NAME_LEN = 64
+# -- the width of llm_calls / llm_answers columns that hold it: the
+# bound of a name of the type record's `llm_sets` in the profile
+# contract (CT-3).
+MAX_LLM_SET_NAME_LEN: int = record_field("llm_sets")["items"]["maxLength"]
 
 # Width of notifications.target_value -- the address of a job as the
 # product wrote it: a recipient uuid, a group key or "*" (R-2). A uuid

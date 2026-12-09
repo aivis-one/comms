@@ -28,8 +28,8 @@
 #   M8  the selection outside a place           -> TestThePass
 #   M9  attempts outside the lane loop's group  -> TestCancellingTheLoop,
 #       TestNoAttemptOutlivesTheLoop
-#   M11 the texts off the code                  -> TestTheContract,
-#       tests/test_llm_channel.py TestTheLaneWarning
+#   M11 the texts off the code                  -> tests/test_llm_channel.py
+#       TestTheLaneWarning
 #   M12 the failure recorded before the rollback -> TestTheConnectionGoesBack
 #   M13 the jobs in work dropped by the live set,
 #       not the one taken before the selection -> TestThePass
@@ -919,71 +919,3 @@ class TestThePlaces:
         for lane in Lane:
             assert 1 <= LANE_JOBS[lane] <= LANE_CONCURRENCY[lane], lane
 
-
-# -----------------------------------------------------------------------------
-# 4. What the texts say, against the code
-# -----------------------------------------------------------------------------
-
-
-_REPO = Path(__file__).resolve().parents[1]
-_DOC = (_REPO / "deploy" / "INTEGRATION.md").read_text(encoding="utf-8")
-
-
-def _flat(text_: str) -> str:
-    return " ".join(text_.split())
-
-
-def _lane_section() -> str:
-    start = _DOC.index("### `lane` -- which lane a type's jobs travel in")
-    return _DOC[start:_DOC.index("\n### ", start + 1)]
-
-
-def _section_11() -> str:
-    start = _DOC.index("\n## 11. ")
-    return _DOC[start:_DOC.index("\n## ", start + 1)]
-
-
-class TestTheContract:
-    """deploy/INTEGRATION.md tells the product the numbers and where an
-    llm type belongs; held against app/engine/service.py both ways."""
-
-    def test_the_lane_table_is_the_code(self) -> None:
-        rows = {}
-        for line in _lane_section().splitlines():
-            cells = [c.strip() for c in line.strip().strip("|").split("|")]
-            if len(cells) == 5 and cells[3].isdigit() and cells[4].isdigit():
-                rows[cells[0].strip("`")] = (int(cells[3]), int(cells[4]))
-        assert rows == {
-            lane.value: (LANE_JOBS[lane], LANE_CONCURRENCY[lane])
-            for lane in Lane
-        }
-        assert (
-            "| value | for | the type's jobs | jobs in work at once "
-            "| channel calls at once |"
-            in _lane_section()
-        )
-
-    def test_a_lane_of_one_place_is_said_to_go_one_after_another(self) -> None:
-        """Both ways: every lane with one place, and only those, is named
-        in section 11 as taking its llm jobs strictly one after another,
-        and in the lane section as one place."""
-        single = {lane.value for lane in Lane if LANE_JOBS[lane] == 1}
-        assert single == {"bulk"}
-        eleven, lanes = _flat(_section_11()), _flat(_lane_section())
-        for lane in Lane:
-            said = (
-                f"In `{lane.value}`, with one place, llm jobs go strictly "
-                "one after another" in eleven
-            )
-            assert said is (lane.value in single), lane
-            assert (
-                f"`{lane.value}` has one place: its jobs go strictly one "
-                "after another" in lanes
-            ) is (lane.value in single), lane
-        assert (
-            "a lane that, on this box, carries no types for people and has "
-            "more than one job in work at once" in eleven
-        )
-        assert "`lane_mixes_llm`" in eleven and "(`jobs`)" in eleven
-        # The removed advice is gone with its reason.
-        assert "A lane attempts its jobs one after another" not in _DOC
