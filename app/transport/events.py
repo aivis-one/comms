@@ -4,14 +4,14 @@
 #
 # The contract the product's outbox relay (Phase 6) writes against.
 #
-# THE FIELDS OF EVERY EVENT ARE WRITTEN ONCE, in deploy/INTEGRATION.md
-# section 7 -- one table per event -- and held to the parsers below by
-# tests/test_event_contract.py: the table of each event equals the
-# allowed set in EVENT_FIELDS, both ways (D1 / R5). Every bound a parser
-# below checks -- a length, a count, a range -- is written in its row by
-# the same number, and held to the constant both ways, and to the parse
-# at its edge, by tests/test_event_bounds.py (R-2). Not repeated here: a
-# second full copy is the copy the next change forgets.
+# THE FIELDS OF EVERY EVENT ARE WRITTEN ONCE, in the event contract,
+# deploy/contract/events.schema.json (CT-1), which the product reads too:
+# the closed field set of every event, every bound a parser below checks
+# -- a length, a count, a range, a size in bytes, a depth -- and every
+# form it compiles are READ from it at import (app/core/contract.py),
+# never written here. The parse at every bound of the file, and one past
+# it, is tests/test_event_bounds.py's. Not repeated here: a second copy
+# is the copy the next change forgets.
 #
 # THE FRAME: one Redis Stream entry is {event, data} and, optionally,
 # request_id (protocol 9.6, W3-2); `event` names the kind (KNOWN_EVENTS),
@@ -56,7 +56,7 @@
 import json
 import math
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -70,10 +70,7 @@ from app.core.constants import (
     MAX_CANCEL_TYPE_KEY_LEN,
     MAX_CANCEL_TYPES,
     MAX_CORRELATION_LEN,
-    MAX_EMAIL_HTML_LEN,
     MAX_EMAIL_LEN,
-    MAX_EMAIL_SUBJECT_LEN,
-    MAX_EMAIL_TEXT_LEN,
     MAX_EVENT_DATA_BYTES,
     MAX_GROUP_KEY_LEN,
     MAX_IDEMPOTENCY_KEY_LEN,
@@ -88,6 +85,7 @@ from app.core.constants import (
     MAX_TYPE_KEY_LEN,
     MIN_TELEGRAM_ID,
 )
+from app.core.contract import EVENT_NAMES, ContractError, fields, number, prop, the
 from app.core.email_address import EmailFlaw, email_address
 from app.core.exceptions import ValidationError
 from app.core.sanitize import exception_text
@@ -97,7 +95,8 @@ from app.engine.service import stream_fingerprint
 from app.messaging.constants import MAX_SECTION_KEY_LEN, MAX_SECTION_LABEL_LEN
 from app.profile.email_html import FORBIDDEN_TAGS, MAX_EMAIL_HTML_BYTES
 
-SUPPORTED_SCHEMA_VERSIONS = frozenset({1})
+# The version of the data's form: the contract's `v` (schemaVersion).
+SUPPORTED_SCHEMA_VERSIONS = frozenset({the("schemaVersion")["const"]})
 
 # Envelope field names (frozen).
 ENVELOPE_EVENT_FIELD = "event"
@@ -113,14 +112,14 @@ EVENT_GROUP_CHANGED = "group_changed"
 EVENT_REMINDER_CANCEL = "reminder_cancel"
 EVENT_SECTION_MEMBERSHIP_CHANGED = "section_membership_changed"
 
-KNOWN_EVENTS = frozenset({
-    EVENT_NOTIFICATION_REQUEST,
-    EVENT_USER_UPSERTED,
-    EVENT_USER_DELETED,
-    EVENT_GROUP_CHANGED,
-    EVENT_REMINDER_CANCEL,
-    EVENT_SECTION_MEMBERSHIP_CHANGED,
-})
+# The events of the contract; the start is refused unless they are
+# exactly the ones parse_event parses (_PARSERS, at the end).
+KNOWN_EVENTS = EVENT_NAMES
+
+# What comms takes as "more than whitespace" -- an email's fields, the
+# HTML of a letter's content and the body beside it: the contract's
+# `notBlank`, searched.
+_NOT_BLANK = re.compile(the("notBlank")["pattern"])
 
 _SCALAR_TYPES = (str, int, float, bool, type(None))
 
@@ -291,7 +290,7 @@ def _string(value: Any, field: str, event: str, *, max_len: int) -> str:
 
 
 def _optional_string(
-    value: Any, field: str, event: str, *, max_len: int,
+    value: Any, field: str, event: str, *, max_len: int | None,
 ) -> str | None:
     """A nullable string, bounded like its column.
 
@@ -299,7 +298,9 @@ def _optional_string(
     field with a column behind it, and the two values that used to
     arrive here unbounded (email, timezone) reached the INSERT and came
     back as a database error. An optional value is optional, not
-    unmeasured.
+    unmeasured. None says so in the call: a field bounded by its FORM,
+    which a narrower rule holds (the snapshot's locale, two or three
+    letters -- app/audience/sync.py, for both write paths).
     """
     if value is None:
         return None
@@ -307,7 +308,7 @@ def _optional_string(
         raise ValidationError(
             f"{event}: field {field!r} must be a string or null"
         )
-    if len(value) > max_len:
+    if max_len is not None and len(value) > max_len:
         raise ValidationError(
             f"{event}: field {field!r} exceeds {max_len} characters"
         )
@@ -532,11 +533,17 @@ def check_event_data(data: dict[str, Any], event: str) -> None:
     )
 
 
+# The fields of the product's own email and their limits, in the
+# contract's order; which of them are required; the form of the subject
+# (one line).
 EMAIL_LETTER_LIMITS = {
-    "subject": MAX_EMAIL_SUBJECT_LEN,
-    "text": MAX_EMAIL_TEXT_LEN,
-    "html": MAX_EMAIL_HTML_LEN,
+    name: number(prop(EVENT_NOTIFICATION_REQUEST, "email", name), "maxLength")
+    for name in prop(EVENT_NOTIFICATION_REQUEST, "email")["properties"]
 }
+_EMAIL_REQUIRED = frozenset(prop(EVENT_NOTIFICATION_REQUEST, "email")["required"])
+_EMAIL_SUBJECT_FORM = re.compile(
+    prop(EVENT_NOTIFICATION_REQUEST, "email", "subject")["pattern"]
+)
 
 
 def validate_email_letter(
@@ -569,12 +576,12 @@ def validate_email_letter(
     for name, limit in EMAIL_LETTER_LIMITS.items():
         value = letter.get(name)
         if value is None:
-            if name == "html":
+            if name not in _EMAIL_REQUIRED:
                 continue
             raise ValidationError(
                 f"{event}: email needs the field {name!r}"
             )
-        if not isinstance(value, str) or not value.strip():
+        if not isinstance(value, str) or not _NOT_BLANK.search(value):
             raise ValidationError(
                 f"{event}: email.{name} must be a string with more than "
                 f"whitespace in it"
@@ -583,7 +590,7 @@ def validate_email_letter(
             raise ValidationError(
                 f"{event}: email.{name} exceeds {limit} characters"
             )
-        if name == "subject" and ("\r" in value or "\n" in value):
+        if name == "subject" and not _EMAIL_SUBJECT_FORM.fullmatch(value):
             raise ValidationError(
                 f"{event}: email.subject must hold no line break"
             )
@@ -618,7 +625,7 @@ def validate_content_html(
     changed: it goes into the brand's frame as it came. Every refusal
     names the field -- and a tag by its name of the three --, never the
     value."""
-    if not isinstance(value, str) or not value.strip():
+    if not isinstance(value, str) or not _NOT_BLANK.search(value):
         raise ValidationError(
             f"{event}: field {CONTENT_HTML_FIELD!r} must be a string with "
             f"more than whitespace in it"
@@ -641,8 +648,8 @@ def validate_content_html(
 def validate_action_data(
     action_data: Any, *, event: str = EVENT_NOTIFICATION_REQUEST
 ) -> dict[str, Any]:
-    """Enforce the action_data rules (deploy/INTEGRATION.md section 7,
-    the `action_data` row of `notification_request`).
+    """Enforce the action_data rules (the contract's `action_data` of
+    `notification_request`).
 
     The early line of defense (item 5): everything here would
     otherwise fail LATER and WORSE -- an empty key would name no
@@ -707,27 +714,22 @@ def validate_action_data(
     return action_data
 
 
-# The fields of an llm letter (P5-1, deploy/INTEGRATION.md section 7,
-# the `llm` row): the chat messages (required), the response schema the
-# provider's structured output holds the answer to, and the model's
-# parameters.
-LLM_LETTER_FIELDS = frozenset({"messages", "response_format", "params"})
+# The fields of an llm letter (P5-1, the contract's `llm`): the chat
+# messages (required), the response schema the provider's structured
+# output holds the answer to, and the model's parameters.
+LLM_LETTER_FIELDS = frozenset(
+    prop(EVENT_NOTIFICATION_REQUEST, "llm")["properties"]
+)
 
 # Request fields the TRANSPORT writes (app/engine/formatters.py
 # LLMFormatter): the model is the key set's, the routing block is the
 # gateway's conditions (spec §12.1), the answer comes whole (no stream).
 # A `params` key among them would let the letter override the
-# transport -- refused, not dropped.
-LLM_RESERVED_PARAMS = frozenset({
-    "messages",
-    "model",
-    "models",
-    "provider",
-    "response_format",
-    "route",
-    "stream",
-    "stream_options",
-})
+# transport -- refused, not dropped. The contract's names `llm.params`
+# may not take.
+LLM_RESERVED_PARAMS = frozenset(
+    prop(EVENT_NOTIFICATION_REQUEST, "llm", "params")["propertyNames"]["not"]["enum"]
+)
 
 
 def validate_llm_letter(
@@ -792,9 +794,15 @@ def validate_llm_letter(
 
 
 # The fields of `llm_audio` (P5-2): the signed link to the body and the
-# audio format the model is told (the `format` of an input_audio part).
-LLM_AUDIO_FIELDS = frozenset({"url", "format"})
-_AUDIO_FORMAT_RE = re.compile(r"[a-z0-9]{1,16}\Z")
+# audio format the model is told (the `format` of an input_audio part) --
+# its characters and its length, the contract's.
+LLM_AUDIO_FIELDS = frozenset(
+    prop(EVENT_NOTIFICATION_REQUEST, "llm_audio")["properties"]
+)
+_AUDIO_FORMAT = prop(EVENT_NOTIFICATION_REQUEST, "llm_audio", "format")
+_AUDIO_FORMAT_RE = re.compile(_AUDIO_FORMAT["pattern"])
+_MIN_AUDIO_FORMAT_LEN = number(_AUDIO_FORMAT, "minLength")
+_MAX_AUDIO_FORMAT_LEN = number(_AUDIO_FORMAT, "maxLength")
 
 
 def validate_llm_audio(
@@ -842,10 +850,15 @@ def validate_llm_audio(
             f"no credentials, fragment or spaces"
         )
     fmt = _require(audio, "format", f"{event}: llm_audio")
-    if not isinstance(fmt, str) or _AUDIO_FORMAT_RE.match(fmt) is None:
+    if (
+        not isinstance(fmt, str)
+        or not _MIN_AUDIO_FORMAT_LEN <= len(fmt) <= _MAX_AUDIO_FORMAT_LEN
+        or _AUDIO_FORMAT_RE.fullmatch(fmt) is None
+    ):
         raise ValidationError(
-            f"{event}: llm_audio.format must be 1..16 lower-case letters or "
-            f"digits (an audio format: wav, mp3, ...)"
+            f"{event}: llm_audio.format must be "
+            f"{_MIN_AUDIO_FORMAT_LEN}..{_MAX_AUDIO_FORMAT_LEN} lower-case "
+            f"letters or digits (an audio format: wav, mp3, ...)"
         )
     return audio
 
@@ -1003,16 +1016,7 @@ def parse_event(fields: dict[Any, Any]) -> ParsedEvent:
     # its retries.
     check_event_data(data, event)
     _check_version(data, event)
-
-    if event == EVENT_USER_UPSERTED:
-        return _parse_user_upserted(data)
-    if event == EVENT_USER_DELETED:
-        return _parse_user_deleted(data)
-    if event == EVENT_GROUP_CHANGED:
-        return _parse_group_changed(data)
-    if event == EVENT_SECTION_MEMBERSHIP_CHANGED:
-        return _parse_section_membership_changed(data)
-    return _parse_reminder_cancel(data)
+    return _PARSERS[event](data)
 
 
 def _check_data_size(fields: dict[Any, Any]) -> None:
@@ -1063,44 +1067,11 @@ def _check_version(data: dict[str, Any], event: str) -> None:
         )
 
 
-# The closed field set of notification_request (F1.2), split as
-# deploy/INTEGRATION.md section 7 splits it -- its "envelope / letter"
-# column, held to these three sets both ways by
-# tests/test_event_contract.py: the frame's version, the envelope comms
-# reads, the letter it carries and never interprets. Anything else
-# refuses the request.
-NOTIFICATION_REQUEST_FRAME_FIELDS = frozenset({"v"})
-NOTIFICATION_REQUEST_ENVELOPE_FIELDS = frozenset({
-    "idempotency_key",
-    "type",
-    "target_type",
-    "target_value",
-    "scheduled_at",
-    "expiry_at",
-    "correlation",
-    # The SIGNED link to the letter's audio body (section 11): it travels
-    # in the envelope, beside the letter and never inside it.
-    "llm_audio",
-    # The language of a letter to an address (G2).
-    "language",
-})
-NOTIFICATION_REQUEST_LETTER_FIELDS = frozenset({
-    "title",
-    "body",
-    "action_data",
-    "llm",
-    # The product's own email (EM-1): part of the letter -- never in the
-    # journal, a log line or an error.
-    "email",
-    # The HTML of the letter's content in the brand's frame (M-3): the
-    # same.
-    CONTENT_HTML_FIELD,
-})
-_NOTIFICATION_REQUEST_FIELDS = (
-    NOTIFICATION_REQUEST_FRAME_FIELDS
-    | NOTIFICATION_REQUEST_ENVELOPE_FIELDS
-    | NOTIFICATION_REQUEST_LETTER_FIELDS
-)
+# The closed field set of notification_request (F1.2): the contract's --
+# the frame's version, the envelope comms reads, the letter it carries
+# and never interprets (each field's `description` says which). Anything
+# else refuses the request.
+_NOTIFICATION_REQUEST_FIELDS = fields(EVENT_NOTIFICATION_REQUEST)
 
 
 def _parse_notification_intake(
@@ -1214,7 +1185,7 @@ def _parse_notification_request(
                 f"{event}: fields 'email' and {CONTENT_HTML_FIELD!r} may not "
                 f"come together: two sources of one email"
             )
-        if body is None or not body.strip():
+        if body is None or not _NOT_BLANK.search(body):
             # The text part of that email is the request's body (M-3): an
             # HTML letter without its text alternative is not sent (the
             # same reason as for `email`, EM-1).
@@ -1265,19 +1236,17 @@ def _parse_notification_request(
     )
 
 
-_USER_UPSERTED_FIELDS = frozenset({
-    "v", "recipient_id", "version", "telegram_id", "email", "locale",
-    "timezone", "active", "roles",
-})
-_USER_DELETED_FIELDS = frozenset({"v", "recipient_id", "version"})
-# The membership events are closed like every other (D1 / R4): an
-# unknown field refuses the event naming the field, so a producer
-# sending a field comms ignores learns it at once instead of believing
-# it was read.
-_GROUP_CHANGED_FIELDS = frozenset({"v", "group_key", "recipient_id", "member"})
-_SECTION_MEMBERSHIP_CHANGED_FIELDS = frozenset({
-    "v", "section_key", "section_label", "operator_id", "member",
-})
+# The closed field sets, the contract's. The membership events are
+# closed like every other (D1 / R4): an unknown field refuses the event
+# naming the field, so a producer sending a field comms ignores learns it
+# at once instead of believing it was read.
+_USER_UPSERTED_FIELDS = fields(EVENT_USER_UPSERTED)
+_USER_DELETED_FIELDS = fields(EVENT_USER_DELETED)
+_GROUP_CHANGED_FIELDS = fields(EVENT_GROUP_CHANGED)
+_SECTION_MEMBERSHIP_CHANGED_FIELDS = fields(EVENT_SECTION_MEMBERSHIP_CHANGED)
+# The floor of a snapshot's version: 0 marks rows written before versions
+# existed (migration 0014).
+_MIN_SNAPSHOT_VERSION = number(the("snapshotVersion"), "minimum")
 
 
 def _closed(data: dict[str, Any], allowed: frozenset[str], event: str) -> None:
@@ -1292,7 +1261,7 @@ def _closed(data: dict[str, Any], allowed: frozenset[str], event: str) -> None:
 def _version(data: dict[str, Any], event: str) -> int:
     return _int(
         _require(data, "version", event), "version", event,
-        minimum=1, maximum=MAX_SNAPSHOT_VERSION,
+        minimum=_MIN_SNAPSHOT_VERSION, maximum=MAX_SNAPSHOT_VERSION,
     )
 
 
@@ -1322,9 +1291,10 @@ def _parse_user_upserted(data: dict[str, Any]) -> UserUpserted:
         _require(data, "email", event), "email", event,
         max_len=MAX_EMAIL_LEN,
     )
+    # Bounded by its form, not by a length: a language code, checked on
+    # both write paths by app/audience/sync.py apply_snapshot.
     locale = _optional_string(
-        _require(data, "locale", event), "locale", event,
-        max_len=MAX_LOCALE_LEN,
+        _require(data, "locale", event), "locale", event, max_len=None,
     )
     timezone = _optional_string(
         _require(data, "timezone", event), "timezone", event,
@@ -1411,13 +1381,11 @@ def _parse_section_membership_changed(
 
 
 
-# The closed field set of reminder_cancel (F1.3). The two fields it
-# had before -- correlation_key / correlation_value, a key INSIDE the
-# letter and its value -- are refused by name: a producer still sending
-# them must learn that the cancel reads the envelope now.
-_REMINDER_CANCEL_FIELDS = frozenset({
-    "v", "types", "correlation", "target_type", "target_value",
-})
+# The closed field set of reminder_cancel (F1.3), the contract's. The
+# two fields it had before -- correlation_key / correlation_value, a key
+# INSIDE the letter and its value -- are refused by name: a producer
+# still sending them must learn that the cancel reads the envelope now.
+_REMINDER_CANCEL_FIELDS = fields(EVENT_REMINDER_CANCEL)
 
 
 def _parse_reminder_cancel(data: dict[str, Any]) -> ReminderCancel:
@@ -1482,15 +1450,20 @@ def _parse_reminder_cancel(data: dict[str, Any]) -> ReminderCancel:
     )
 
 
-# The closed field set of every event, by event name -- the parsers'
-# own sets, not copies. deploy/INTEGRATION.md section 7 is held to this
-# mapping by tests/test_event_contract.py (D1 / R5).
-EVENT_FIELDS: dict[str, frozenset[str]] = {
-    EVENT_NOTIFICATION_REQUEST: _NOTIFICATION_REQUEST_FIELDS,
-    EVENT_USER_UPSERTED: _USER_UPSERTED_FIELDS,
-    EVENT_USER_DELETED: _USER_DELETED_FIELDS,
-    EVENT_GROUP_CHANGED: _GROUP_CHANGED_FIELDS,
-    EVENT_REMINDER_CANCEL: _REMINDER_CANCEL_FIELDS,
-    EVENT_SECTION_MEMBERSHIP_CHANGED: _SECTION_MEMBERSHIP_CHANGED_FIELDS,
+# The parser of every event but notification_request (its key is read
+# first: _parse_notification_intake). Together they are the events comms
+# parses, and the contract must name exactly those: a file with an event
+# comms has no parser for -- or without one comms parses -- refuses the
+# start, here at the import.
+_PARSERS: dict[str, Callable[[dict[str, Any]], ParsedEvent]] = {
+    EVENT_USER_UPSERTED: _parse_user_upserted,
+    EVENT_USER_DELETED: _parse_user_deleted,
+    EVENT_GROUP_CHANGED: _parse_group_changed,
+    EVENT_SECTION_MEMBERSHIP_CHANGED: _parse_section_membership_changed,
+    EVENT_REMINDER_CANCEL: _parse_reminder_cancel,
 }
-
+if set(_PARSERS) | {EVENT_NOTIFICATION_REQUEST} != KNOWN_EVENTS:
+    raise ContractError(
+        f"the event contract names the events {sorted(KNOWN_EVENTS)}; comms "
+        f"parses {sorted(set(_PARSERS) | {EVENT_NOTIFICATION_REQUEST})}"
+    )

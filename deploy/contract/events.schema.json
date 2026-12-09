@@ -1,0 +1,455 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "comms -- the events a product writes into the stream comms:events",
+  "description": "Everything a product sends into the comms stream, and the body of PUT /api/v1/recipients/{id}. comms' parse, its PUT body and its columns read their field sets, bounds and forms from this file.\n\nTHE STREAM IS COMMS' TO EMPTY. Your outbox writes into comms:events and never trims it: comms deletes each event once it is done with it. A trim of yours -- XTRIM, a MAXLEN on your XADD -- could take an event comms has not read yet, and that event is lost.\n\nTHE FRAME. One stream entry is {event, data} and, optionally, request_id. `event` names the kind; `data` is a UTF-8 JSON document, the schema of its kind under $defs/events. The frame never changes: everything evolves inside `data`, which always carries the integer `v` (supported: 1). Any other field of the entry is not read.\n\nAT LEAST ONCE. comms acknowledges an entry after it has processed it, so any event may arrive more than once; the rules of each event make every replay harmless.\n\nCLOSED. The field set of every event is closed: an unknown field refuses the event, naming the field.\n\nBOUNDS. Every bound in this file is checked: a length is in characters (minLength, maxLength), a count in items, an integer's range includes both ends; x-maxDataBytes, x-maxJsonBytes and x-maxUtf8Bytes count bytes of UTF-8, x-maxDaysAhead days, x-maxCanonicalJsonChars characters of canonical JSON, x-maxDepth levels of nesting (the data object itself the first). A value past one is the producer's error.\n\nREJECTED AND DROPPED. A notification_request whose idempotency_key can be read is REJECTED at intake when it cannot be taken: recorded under its key, naming the field and never the value; the key is not taken, so a corrected request under the same key is accepted. Every other refusal DROPS the entry: it is acknowledged and kept nowhere -- no stream, no row, no replay -- and leaves one log line, event_dropped: the event's kind (one of the six, or `unknown`), the stage (`parse`, `handle`, or `retries` for a person comms was never told about), the class and place of the refusal in comms' code -- never its text nor any value of the entry -- and the SHA-256 of the data bytes as sent (data_fingerprint, the digest a rejection at intake records) with their length (data_bytes): find the event in your outbox by it. A dropped entry is the producer's to fix; once it is, the outbox sends the event again. Events other than notification_request are never rejected, only dropped.\n\nWHAT COMMS CANNOT STORE is refused wherever it sits -- a field, a value inside action_data, llm or email, an item, an object's key, a field's name: a string with a NUL character or a lone surrogate; a number that is no JSON number comms can store (NaN, Infinity, -Infinity, a literal past the float range, an integer past the reader's digit limit, 4300 digits); data nested deeper than x-maxDepth. A notification_request is rejected under its key; in the idempotency_key itself such a string leaves the key unreadable, and the request is dropped. Data that cannot be read at all -- broken JSON, a nesting past what the reader follows, a field of the entry that is not UTF-8 -- leaves no key and is dropped. An entry whose data is larger than x-maxDataBytes is dropped for its size before a byte of it is read.\n\nTHE REQUEST ID. request_id is the X-Request-ID of the request that wrote the event; every log line comms writes while it processes the entry names it. One that is absent, not UTF-8 or not of the header's form is replaced by an id comms mints: an event is never refused, and never dropped, because of its request_id.\n\nORDER, AND COMMS' DATABASE DOWN. When comms' own database does not answer at all, comms waits -- without a limit, the delay growing to 30 s -- and processes the event once it is back. When one event keeps meeting a transient failure past a short bounded series of retries, or its handling fails in comms in any other way, comms holds it: it is handled again at every pass over comms' pending entries, about once a minute, until it is taken; meanwhile a read of a request by its key finds no job. The order that matters is kept: a later event is not applied before the held one when the two share a subject and one of them changes it. A sync event changes its person (recipient_id, the operator_id of a section's roster), a reminder_cancel its correlation, a notification_request its idempotency_key; a request reads its correlation and the person it is addressed to. What waits behind goes after it, in its order; two requests to one person, or under one correlation, do not wait for each other, and events about everyone else are not held. user_upserted for a new person precedes group_changed for them: a momentary inversion is retried with a bounded backoff, a persistent one is dropped. Sync events are safe to replay any number of times; notification_request replays collapse on the key.",
+  "x-maxDataBytes": 4194304,
+  "x-maxDepth": 64,
+  "type": "object",
+  "required": ["event", "data"],
+  "properties": {
+    "event": {
+      "description": "The kind of the event; an unknown kind is dropped.",
+      "enum": [
+        "notification_request",
+        "reminder_cancel",
+        "user_upserted",
+        "user_deleted",
+        "group_changed",
+        "section_membership_changed"
+      ]
+    },
+    "data": {
+      "description": "The event, a UTF-8 JSON object of the kind's schema (contentSchema below).",
+      "type": "string",
+      "contentMediaType": "application/json"
+    },
+    "request_id": {
+      "description": "Optional: the X-Request-ID of the request that wrote the event. Never a reason to refuse the event (see the root).",
+      "type": "string"
+    }
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"event": {"const": "notification_request"}}},
+      "then": {"properties": {"data": {"contentSchema": {"$ref": "#/$defs/events/notification_request"}}}}
+    },
+    {
+      "if": {"properties": {"event": {"const": "reminder_cancel"}}},
+      "then": {"properties": {"data": {"contentSchema": {"$ref": "#/$defs/events/reminder_cancel"}}}}
+    },
+    {
+      "if": {"properties": {"event": {"const": "user_upserted"}}},
+      "then": {"properties": {"data": {"contentSchema": {"$ref": "#/$defs/events/user_upserted"}}}}
+    },
+    {
+      "if": {"properties": {"event": {"const": "user_deleted"}}},
+      "then": {"properties": {"data": {"contentSchema": {"$ref": "#/$defs/events/user_deleted"}}}}
+    },
+    {
+      "if": {"properties": {"event": {"const": "group_changed"}}},
+      "then": {"properties": {"data": {"contentSchema": {"$ref": "#/$defs/events/group_changed"}}}}
+    },
+    {
+      "if": {"properties": {"event": {"const": "section_membership_changed"}}},
+      "then": {"properties": {"data": {"contentSchema": {"$ref": "#/$defs/events/section_membership_changed"}}}}
+    }
+  ],
+  "$defs": {
+    "schemaVersion": {
+      "description": "The version of the data's form, strictly the integer 1 (not true, not 1.0). A missing or unsupported version refuses the event.",
+      "const": 1
+    },
+    "uuid": {
+      "description": "A uuid string -- the product's user id.",
+      "type": "string",
+      "format": "uuid"
+    },
+    "notBlank": {
+      "description": "Something besides whitespace in it.",
+      "pattern": "\\S"
+    },
+    "snapshotVersion": {
+      "description": "The version of a person's snapshot, increased by the product with every change of the person (a counter, or an updated-at in milliseconds).",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9223372036854775807
+    },
+    "groupKey": {
+      "description": "A group's key, opaque to comms.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100
+    },
+    "recipientTarget": {
+      "description": "A recipient uuid as the target of a job, kept and compared as sent, never rewritten -- so bounded by its length, not by its form alone.",
+      "type": "string",
+      "format": "uuid",
+      "maxLength": 200
+    },
+    "roleName": {
+      "description": "A name of a role of the AI clients' door: lower-case letters, digits and _ . : -.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-z0-9_.:-]*$"
+    },
+    "events": {
+      "notification_request": {
+        "title": "notification_request -- a job",
+        "description": "A job is an ENVELOPE comms reads (frame and envelope fields) plus a LETTER it carries and never interprets (letter fields). There is no channel and no priority on a request: the channel is the profile's, per type. Which of the fields marked \"by type\" a request carries is its type's: a type delivered to people takes the address and title and body; an llm type takes llm and none of those -- the wrong set is rejected at intake, naming the fields. title and body stay required with an email block: they are the letter of the type's other channels.\n\nWHAT INTAKE ANSWERS, the moment the request is read: accepted -- a new job under its key; duplicate -- the same key with the same bytes: the existing job, nothing new; conflict -- the same key with other bytes: recorded under the key, the existing job untouched; rejected -- the key is readable but the request cannot be accepted (an undeclared type, a malformed address, an expiry already past, an unknown field): recorded under the key, the key not taken. A request whose key cannot be read is dropped (see the root).\n\nTHE IDEMPOTENCY KEY NAMES THE REQUEST, NOT ITS SUBJECT. The same key is the same job for as long as comms keeps the job: a retry of the same request carries the same key; a new intention -- sending again after a cancellation, scheduling again after a change of time -- is a new request with a new key. A job that finished, expired or was cancelled keeps its key; the key is released only when retention removes the job. How a product derives its keys is the product's; comms only compares them.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["v", "idempotency_key", "type"],
+        "dependentRequired": {
+          "target_type": ["target_value"],
+          "target_value": ["target_type"]
+        },
+        "properties": {
+          "v": {"$ref": "#/$defs/schemaVersion"},
+          "idempotency_key": {
+            "description": "Envelope. Names the request (see above). A key that cannot be read leaves nothing to record a rejection under: the request is dropped.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "type": {
+            "description": "Envelope. A type declared by the profile; the profile routes it to its channels.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 50
+          },
+          "target_type": {
+            "description": "Envelope, by type: required for a type delivered to people, refused for an llm type; `address` only for a type that declares address_target. With target_value or not at all.",
+            "enum": ["user", "group", "all", "address"]
+          },
+          "target_value": {
+            "description": "Envelope, by type, matching target_type (the forms below): a recipient uuid, a group key, \"*\" for all, or one e-mail address. The address is not kept in the job. With target_type or not at all.",
+            "type": "string"
+          },
+          "language": {
+            "description": "Envelope, optional: the language of a letter to an address, one of the instance's LANGUAGES -- only with target_type `address`, refused with any other; without it, the default language.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 8
+          },
+          "scheduled_at": {
+            "description": "Envelope, optional: \"not before\", ISO 8601 with a zone; in UTC not before the year 1 nor after 9999; at most x-maxDaysAhead days ahead of the intake, rejected under the key past that. null is now.",
+            "type": ["string", "null"],
+            "format": "date-time",
+            "x-maxDaysAhead": 3650
+          },
+          "expiry_at": {
+            "description": "Envelope, optional: ISO 8601 with a zone, in UTC not before the year 1 nor after 9999; in the future and after scheduled_at; wins over the profile's expires_after.",
+            "type": ["string", "null"],
+            "format": "date-time"
+          },
+          "correlation": {
+            "description": "Envelope, optional: the product's own reference, stored untouched and matched by exact equality of the whole string -- never parsed, never matched by a prefix or a part; how a product finds its jobs again (reminder_cancel). One job carries one correlation; what it means is the product's. null or absent is none.",
+            "type": ["string", "null"],
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "title": {
+            "description": "Letter, by type: the stored fallback; templates override it at delivery. Required for a type delivered to people unless its templates give it in every channel of the type and the request has no email block; refused for an llm type.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "body": {
+            "description": "Letter, by type: as title. With content_html it is the text part of the email, and must hold more than whitespace.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 5000
+          },
+          "action_data": {
+            "description": "Letter, optional: `action` (the deep-link intent), `params` (scalar deep-link parameters; one whose value is null is no parameter), every other key a scalar template variable; the one value of a link for every channel that links. At most x-maxJsonBytes as compact UTF-8 JSON, the whole object. Refused for an llm type. null is none.",
+            "type": ["object", "null"],
+            "x-maxJsonBytes": 65536,
+            "propertyNames": {"minLength": 1},
+            "properties": {
+              "action": {"type": "string", "minLength": 1},
+              "params": {
+                "type": "object",
+                "propertyNames": {"minLength": 1},
+                "additionalProperties": {"type": ["string", "number", "boolean", "null"]}
+              }
+            },
+            "additionalProperties": {"type": ["string", "number", "boolean", "null"]}
+          },
+          "llm": {
+            "description": "Letter, by type: the model's letter -- required for an llm type, refused for any other. comms checks its FORM only; what it says is never read, logged or kept past the job's outcome. At most x-maxCanonicalJsonChars characters of canonical JSON, the whole letter (checked at intake). The job has no addressee: forgetting a person does not reach it.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["messages"],
+            "x-maxCanonicalJsonChars": 200000,
+            "properties": {
+              "messages": {
+                "description": "The chat messages, handed to the model as they came.",
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "object",
+                  "required": ["role", "content"],
+                  "properties": {
+                    "role": {"type": "string", "minLength": 1},
+                    "content": {"type": ["string", "array"]}
+                  }
+                }
+              },
+              "response_format": {
+                "description": "Handed to the provider's structured output as it came (the JSON schema the answer is held to).",
+                "type": "object"
+              },
+              "params": {
+                "description": "The model's parameters, handed over as they came -- but none of what the transport writes: the model is the key set's, the routing is the gateway's, the schema is response_format.",
+                "type": "object",
+                "propertyNames": {
+                  "not": {
+                    "enum": ["messages", "model", "models", "provider", "response_format", "route", "stream", "stream_options"]
+                  }
+                }
+              }
+            }
+          },
+          "email": {
+            "description": "Letter, optional: your own email, sent to the provider as it is -- nothing of it rewritten. Only for a type with email among its channels -- refused for any other, an llm type included, and with target_type `address`; not with content_html. One block per job: every recipient of the job gets the same email. null is no block.",
+            "type": ["object", "null"],
+            "additionalProperties": false,
+            "required": ["subject", "text"],
+            "properties": {
+              "subject": {
+                "$ref": "#/$defs/notBlank",
+                "description": "One line: no CR or LF.",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 500,
+                "pattern": "^[^\\r\\n]*$"
+              },
+              "text": {
+                "$ref": "#/$defs/notBlank",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64000
+              },
+              "html": {
+                "$ref": "#/$defs/notBlank",
+                "description": "Optional; null is no HTML.",
+                "type": ["string", "null"],
+                "minLength": 1,
+                "maxLength": 256000
+              }
+            }
+          },
+          "content_html": {
+            "description": "Letter, optional: the HTML of the letter's content, sent in the brand's frame as it came -- more than whitespace, at most x-maxUtf8Bytes in UTF-8, no <script>, <iframe> or <form> tag in any case (found without parsing: inside a comment or an attribute's value too). Only for a type with email among its channels, with the frame installed, without email, not with target_type `address`; needs a body with more than whitespace. null is none.",
+            "type": ["string", "null"],
+            "x-maxUtf8Bytes": 100000
+          },
+          "llm_audio": {
+            "description": "Envelope, an llm type only: the signed link to the letter's audio body, beside the letter and never inside it. Whether the link is on the product's storage (PRODUCT_STORAGE_ADDRESS) is decided at intake.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["url", "format"],
+            "properties": {
+              "url": {
+                "description": "An http(s) link with a host and no credentials, fragment or spaces; fetched as it is.",
+                "type": "string",
+                "maxLength": 4096
+              },
+              "format": {
+                "description": "The audio format the model is told (wav, mp3, ...): lower-case letters or digits.",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 16,
+                "pattern": "^[a-z0-9]*$"
+              }
+            }
+          }
+        },
+        "allOf": [
+          {
+            "if": {"required": ["target_type"], "properties": {"target_type": {"const": "user"}}},
+            "then": {"properties": {"target_value": {"$ref": "#/$defs/recipientTarget"}}}
+          },
+          {
+            "if": {"required": ["target_type"], "properties": {"target_type": {"const": "group"}}},
+            "then": {"properties": {"target_value": {"$ref": "#/$defs/groupKey"}}}
+          },
+          {
+            "if": {"required": ["target_type"], "properties": {"target_type": {"const": "all"}}},
+            "then": {"properties": {"target_value": {"const": "*"}}}
+          },
+          {
+            "if": {"required": ["target_type"], "properties": {"target_type": {"const": "address"}}},
+            "then": {
+              "properties": {
+                "target_value": {
+                  "$ref": "#/$defs/events/user_upserted/properties/email",
+                  "description": "One e-mail address by the strict rule, at most maxLength characters: exactly one @ with a name before it and a domain after it, the domain of labels joined by dots none of them empty, no whitespace, no character that does not print, none of < > ( ) \" \\ : , ; [ ]. Forms RFC 5321 allows -- a quoted name, an IP literal in brackets -- are refused by decision. A refusal names the field, never the address.",
+                  "type": "string"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "reminder_cancel": {
+        "title": "reminder_cancel -- cancel jobs by correlation",
+        "description": "Every job of one of `types` with exactly that `correlation` (and that target, when given) that has not reached an outcome is closed as cancelled; its waiting deliveries are cancelled too, what was already sent stays sent. A cancel that matches nothing changes nothing, so a replay is harmless. A job being delivered at that moment is cancelled after the attempt finishes. The cancel matches the envelope correlation of the jobs, never a key of their action_data.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["v", "types", "correlation"],
+        "dependentRequired": {
+          "target_type": ["target_value"],
+          "target_value": ["target_type"]
+        },
+        "properties": {
+          "v": {"$ref": "#/$defs/schemaVersion"},
+          "types": {
+            "description": "The type keys of the jobs to cancel; the list's length as sent, repeats counted.",
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 1000,
+            "items": {"type": "string", "minLength": 1, "maxLength": 200}
+          },
+          "correlation": {
+            "$ref": "#/$defs/events/notification_request/properties/correlation",
+            "description": "Equal to the correlation the jobs were sent with.",
+            "type": "string"
+          },
+          "target_type": {
+            "description": "Optional, with target_value -- both or neither: the forms of notification_request but `address` (a job to an address keeps no address to match).",
+            "enum": ["user", "group", "all"]
+          },
+          "target_value": {
+            "description": "Optional, with target_type -- both or neither; the forms and bounds of notification_request (below).",
+            "type": "string"
+          }
+        },
+        "allOf": [
+          {
+            "if": {"required": ["target_type"], "properties": {"target_type": {"const": "user"}}},
+            "then": {"properties": {"target_value": {"$ref": "#/$defs/recipientTarget"}}}
+          },
+          {
+            "if": {"required": ["target_type"], "properties": {"target_type": {"const": "group"}}},
+            "then": {"properties": {"target_value": {"$ref": "#/$defs/groupKey"}}}
+          },
+          {
+            "if": {"required": ["target_type"], "properties": {"target_type": {"const": "all"}}},
+            "then": {"properties": {"target_value": {"const": "*"}}}
+          }
+        ]
+      },
+      "user_upserted": {
+        "title": "user_upserted -- the address book",
+        "description": "comms keeps the product's recipients as SNAPSHOTS. Every field but roles is required; \"no value\" is an explicit null, never a blank string and never a telegram id of 0 -- refused (dropped), as is a locale that is no language code.\n\nTHE VERSION ORDERS THE SNAPSHOTS. Older than the stored version -- refused as stale; equal with the same bytes -- a replay; equal with other bytes -- a conflict; newer -- applied. The same rule orders a deletion against snapshots, and a snapshot after a deletion is refused at any version. An event refused as stale is acknowledged and logged with its class: it has no key to be recorded under. PUT /api/v1/recipients/{id} (recipient_put) follows the same rule and takes the same bounds.\n\nSEND A SNAPSHOT ON EVERY CHANGE, not only on creation: a change of language, zone or address, a deactivation, a block. comms re-checks `active` right before a send, against the snapshot it holds.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["v", "recipient_id", "version", "telegram_id", "email", "locale", "timezone", "active"],
+        "properties": {
+          "v": {"$ref": "#/$defs/schemaVersion"},
+          "recipient_id": {"$ref": "#/$defs/uuid"},
+          "version": {"$ref": "#/$defs/snapshotVersion", "description": "Monotonic per person."},
+          "telegram_id": {
+            "description": "A Telegram chat, non-zero, or null.",
+            "type": ["integer", "null"],
+            "minimum": -9223372036854775808,
+            "maximum": 9223372036854775807,
+            "not": {"const": 0}
+          },
+          "email": {
+            "$ref": "#/$defs/notBlank",
+            "description": "The person's address, or null. Kept as sent; its syntax is the provider's to judge -- an address with no @ or an empty part, a space, CR or LF, a `,` or `;` is not sent to.",
+            "type": ["string", "null"],
+            "maxLength": 320
+          },
+          "locale": {
+            "description": "A language code -- two or three lower-case letters, the form of LANGUAGES (`ru`, never `ru-RU` or `RU`) -- or null; another form refuses the snapshot, naming the field and never its value. A code that is not one of the instance's LANGUAGES is kept as sent and gets the default language's texts.",
+            "type": ["string", "null"],
+            "pattern": "^[a-z]{2,3}$"
+          },
+          "timezone": {
+            "$ref": "#/$defs/notBlank",
+            "description": "An IANA zone name, or null. A name that opens no zone -- unknown, or a directory of the zone database such as `America` -- is stored as sent and said in comms' log, and the person's schedule is then read in the deploy's default zone.",
+            "type": ["string", "null"],
+            "maxLength": 64
+          },
+          "active": {"type": "boolean"},
+          "roles": {
+            "description": "The person's roles of the AI clients' door, each once; absent or [] is no role, and the snapshot replaces the roles stored before. A role the profile does not declare is stored as sent and gives no right, said in comms' log.",
+            "type": "array",
+            "maxItems": 16,
+            "uniqueItems": true,
+            "items": {"$ref": "#/$defs/roleName"}
+          }
+        }
+      },
+      "user_deleted": {
+        "title": "user_deleted -- forgetting",
+        "description": "comms forgets how to reach the person -- chat, address, language, time zone, schedule, groups, mutes, sections, read pointers -- and keeps only an id-bearing tombstone; their waiting deliveries close as recipient_inactive. Ordered against the snapshots by the version (user_upserted). Forgetting does not reach a model's jobs: a job of an llm type has no addressee, so it stays as it is even when its letter carries that person's words; its letter and the link to its audio body are deleted at the job's outcome.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["v", "recipient_id", "version"],
+        "properties": {
+          "v": {"$ref": "#/$defs/schemaVersion"},
+          "recipient_id": {"$ref": "#/$defs/uuid"},
+          "version": {"$ref": "#/$defs/snapshotVersion", "description": "In the same order as user_upserted."}
+        }
+      },
+      "group_changed": {
+        "title": "group_changed -- membership",
+        "description": "Idempotent both ways. A group is read when the job is delivered, so a membership that arrives later is not seen by a job already delivered. user_upserted comes first: a person comms has not been told about yet is retried with a bounded backoff, then dropped.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["v", "group_key", "recipient_id", "member"],
+        "properties": {
+          "v": {"$ref": "#/$defs/schemaVersion"},
+          "group_key": {"$ref": "#/$defs/groupKey"},
+          "recipient_id": {"$ref": "#/$defs/uuid"},
+          "member": {"description": "true ensures the membership, false removes it.", "type": "boolean"}
+        }
+      },
+      "section_membership_changed": {
+        "title": "section_membership_changed -- who serves a section",
+        "description": "Idempotent both ways. The first `member: true` declares the section's roster for good: from then on only its members serve it, and once you remove them all nobody does. A `member: false` for somebody who was never on the roster declares nothing. The section may arrive before any thread is opened in it. An operator comms has not been told about yet is retried, as for group_changed.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["v", "section_key", "section_label", "operator_id", "member"],
+        "properties": {
+          "v": {"$ref": "#/$defs/schemaVersion"},
+          "section_key": {
+            "description": "The section, created if comms has not seen it.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "section_label": {
+            "description": "Used only when the section is created; an existing section keeps its label.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "operator_id": {"$ref": "#/$defs/uuid", "description": "The operator's user uuid; user_upserted comes first."},
+          "member": {"description": "true adds the operator to the section, false removes them.", "type": "boolean"}
+        }
+      }
+    },
+    "recipient_put": {
+      "title": "PUT /api/v1/recipients/{id} -- the body",
+      "description": "The synchronous door of the address book: the snapshot of user_upserted without v and recipient_id (the id is the path's), by the same rules and bounds -- past one, 422 `validation` naming the field. Every field but roles is required; an absent key is a 422, a null is a value.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "telegram_id", "email", "locale", "timezone", "active"],
+      "properties": {
+        "version": {"$ref": "#/$defs/events/user_upserted/properties/version"},
+        "telegram_id": {"$ref": "#/$defs/events/user_upserted/properties/telegram_id"},
+        "email": {"$ref": "#/$defs/events/user_upserted/properties/email"},
+        "locale": {"$ref": "#/$defs/events/user_upserted/properties/locale"},
+        "timezone": {"$ref": "#/$defs/events/user_upserted/properties/timezone"},
+        "active": {"$ref": "#/$defs/events/user_upserted/properties/active"},
+        "roles": {"$ref": "#/$defs/events/user_upserted/properties/roles"}
+      }
+    }
+  }
+}

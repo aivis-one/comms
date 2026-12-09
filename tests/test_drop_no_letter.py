@@ -28,9 +28,8 @@
 #      that is not UTF-8 -- dropped by the parse, at once, and the next
 #      entry processed by the same loop (TestUnstorable, TestPoisonPill,
 #      TestNotUtf8)
-#   5  the contract: the split of notification_request in section 7
-#      equals the code's three sets, both ways; the line of a drop is the
-#      one section 7 describes (TestTheContract)
+#   5  the contract: the line of a drop is the one section 7 describes
+#      (TestTheContract)
 #
 # Mutations (built once, by hand, each failing the named class):
 #   M1  the drop's reason the refusal's text           -> TestTheGrid
@@ -61,12 +60,6 @@ from app.core.config import settings
 from app.engine.models import Notification
 from app.engine.service import stream_fingerprint
 from app.transport.consumer import StreamConsumer
-from app.transport.events import (
-    EVENT_FIELDS,
-    NOTIFICATION_REQUEST_ENVELOPE_FIELDS,
-    NOTIFICATION_REQUEST_FRAME_FIELDS,
-    NOTIFICATION_REQUEST_LETTER_FIELDS,
-)
 from tests.helpers import (
     next_phase3c_telegram_id,
     next_snapshot_version,
@@ -654,33 +647,6 @@ class TestNotUtf8:
 
 
 class TestTheContract:
-    def test_the_split_of_a_request_is_section_7s(self) -> None:
-        """The "envelope / letter" column of the notification_request
-        table against the code's three sets, both ways.
-
-        The count was 13 until EM-1, and right; EM-1 added `email` to
-        the letter, so the request had 14 fields; G2 added `language` to
-        the envelope (a letter to an address), so it had 15; M-3 added
-        `content_html` to the letter (the HTML of its content, in the
-        brand's frame), so it has 16."""
-        start = _DOC.index("### `notification_request` -- a job")
-        table = _DOC[start:_DOC.index("\n### ", start + 1)]
-        column: dict[str, set[str]] = {}
-        for match in re.finditer(
-            r"^\| `([a-z_]+)` \| [^|]+ \| (frame|envelope|letter) \|",
-            table, re.M,
-        ):
-            column.setdefault(match.group(2), set()).add(match.group(1))
-        assert column == {
-            "frame": set(NOTIFICATION_REQUEST_FRAME_FIELDS),
-            "envelope": set(NOTIFICATION_REQUEST_ENVELOPE_FIELDS),
-            "letter": set(NOTIFICATION_REQUEST_LETTER_FIELDS),
-        }
-        # The pair: the table was read, every field of the request is in it.
-        assert sum(map(len, column.values())) == len(
-            EVENT_FIELDS["notification_request"]
-        ) == 16
-
     async def test_the_line_of_a_drop_is_section_7s(
         self, redis: fakeaioredis.FakeRedis, stream: str,
     ) -> None:

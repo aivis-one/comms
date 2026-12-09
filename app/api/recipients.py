@@ -67,16 +67,19 @@ from app.audience.book import list_book
 from app.audience.models import Recipient
 from app.core.constants import (
     MAX_EMAIL_LEN,
-    MAX_LOCALE_LEN,
     MAX_SNAPSHOT_VERSION,
     MAX_TELEGRAM_ID,
     MAX_TIMEZONE_LEN,
     MIN_TELEGRAM_ID,
 )
+from app.core.contract import number, the
 from app.core.database import get_db_reader
 from app.core.exceptions import ValidationError as ServiceValidationError
 from app.core.sanitize import exception_text
 from app.forgetting import forget_recipient
+
+# The floor of a snapshot's version, the contract's (snapshotVersion).
+_MIN_VERSION = number(the("snapshotVersion"), "minimum")
 
 router = APIRouter(
     prefix="/api/v1/recipients",
@@ -91,7 +94,9 @@ class RecipientSnapshot(BaseModel):
     key must not degrade into a default. extra="forbid" turns a
     misspelled field into a 422 instead of a silently ignored one.
 
-    EVERY BOUND IS THE COLUMN'S OWN CONSTANT (R-2 item 1). The VALUE
+    EVERY BOUND IS THE CONTRACT'S, the column's own constant (R-2 item 1,
+    CT-1): the body is the contract's recipient_put, the bounds of
+    user_upserted (deploy/contract/events.schema.json). The VALUE
     rules -- a blank string or a telegram id of 0 is not a way to say
     "no value", null is -- live in ONE place for this route and the
     user_upserted event: audience/sync.py apply_snapshot (F1.4; before,
@@ -100,7 +105,7 @@ class RecipientSnapshot(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    version: int = Field(ge=1, le=MAX_SNAPSHOT_VERSION, strict=True)
+    version: int = Field(ge=_MIN_VERSION, le=MAX_SNAPSHOT_VERSION, strict=True)
     # STRICT, as the stream's user_upserted is (REV-3): lax mode read
     # `true` as telegram id 1 and "no" as inactive -- a silent change of
     # what the product sent.
@@ -108,7 +113,9 @@ class RecipientSnapshot(BaseModel):
         ge=MIN_TELEGRAM_ID, le=MAX_TELEGRAM_ID, strict=True,
     )
     email: str | None = Field(max_length=MAX_EMAIL_LEN)
-    locale: str | None = Field(max_length=MAX_LOCALE_LEN)
+    # Bounded by its form, not by a length: a language code, refused in
+    # the rule of both paths (app/audience/sync.py apply_snapshot).
+    locale: str | None
     timezone: str | None = Field(max_length=MAX_TIMEZONE_LEN)
     active: bool = Field(strict=True)
     # The person's roles of the AI clients' door (O-3): the one field the
@@ -132,7 +139,7 @@ class RecipientDeletion(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    version: int = Field(ge=1, le=MAX_SNAPSHOT_VERSION, strict=True)
+    version: int = Field(ge=_MIN_VERSION, le=MAX_SNAPSHOT_VERSION, strict=True)
 
 
 def _wire(recipient: Recipient) -> dict[str, Any]:

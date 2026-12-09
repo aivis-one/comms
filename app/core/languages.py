@@ -10,7 +10,8 @@
 # is one, importable where the settings are not built.
 #
 # A CODE OF THE PRODUCT IS EXACT -- `ru`, never `ru-RU` or `RU`: the form
-# is LANGUAGE_CODE, the passport's. Read here, and nowhere else:
+# is LANGUAGE_CODE, the passport's (its pattern the event contract's).
+# Read here, and nowhere else:
 #   language_list         the codes of a list in the form of LANGUAGES --
 #                         every reader of the instance's languages takes
 #                         them from it (Settings.language_codes);
@@ -30,9 +31,15 @@
 import re
 from collections.abc import Sequence
 
-LANGUAGE_CODE = re.compile(r"[a-z]{2,3}")
-"""A language as the passport names it (protocol 5.2.2): the primary
-subtag alone, lower case -- `en`, `uk`, `haw`; never a region."""
+from app.core.contract import prop
+
+# A language as the passport names it (protocol 5.2.2): the primary
+# subtag alone, lower case -- `en`, `uk`, `haw`; never a region. The form
+# is written once, as the `locale` of a recipient's snapshot in the event
+# contract (deploy/contract/events.schema.json): a recipient's language
+# is a language of this form, so the two are one rule. Read with
+# fullmatch.
+LANGUAGE_CODE = re.compile(prop("user_upserted", "locale")["pattern"])
 
 
 def language_list(value: str) -> tuple[str, ...]:

@@ -1,77 +1,57 @@
 # =============================================================================
-# R-2 -- every bound of an event field is in the contract, by the same number
+# CT-1 -- the parse stops at every bound of the event contract
 # =============================================================================
 #
-# deploy/INTEGRATION.md section 7 writes each event's fields in a table;
-# tests/test_event_contract.py holds the FIELD NAMES to the parsers. This
-# file holds the NUMBERS:
+# deploy/contract/events.schema.json is the one place the events' field
+# sets and bounds are written; the code reads them from it at import
+# (app/core/contract.py). This file holds the BEHAVIOUR, by going over
+# the file itself:
 #
-#   1 every range `a..b` and every "at most N" in a rule cell of section
-#     7 is exactly the set BOUNDS names for that field, both ways -- a
-#     constant changed without the document is red, and a number in the
-#     document that no constant stands behind is red too
-#     (test_every_cell_is_the_codes);
-#   2 the parser stops at the number: a value AT the bound is taken, one
-#     past it refused naming the field -- for every bound the parse
-#     checks (TestTheParseStopsThere);
-#   3 PUT /api/v1/recipients takes the bounds of the user_upserted table,
-#     as section 5 says (test_put_takes_the_events_bounds);
-#   4 every call in section 5's table of repeats is a route of the app,
-#     at that path (test_the_repeat_table_names_real_routes).
+#   1 every bound of the file -- a length, a count, a range, a size in
+#     bytes, a depth -- of every event and of the PUT body: a value AT
+#     the bound is taken, one PAST it refused naming the field
+#     (TestEveryBoundOfTheFile);
+#   2 every field of an event's set in the file is taken, and a field
+#     outside it is refused naming it (TestTheClosedSets);
+#   3 a contract that cannot be read refuses the start, and so does one
+#     whose events are not the ones comms parses (TestTheStart).
 #
-# Before R-2 the document said group_key 1..200 against a column of 100,
-# and named no bound for type, email, locale, timezone, telegram_id, the
-# top of version, the length of a target or the list of a cancel; its
-# repeat table named /inbox and /preferences, which are no routes.
+# The cases are the file's: a bound added to it is a case here, and a
+# bound with no way to build its value fails its own case by name.
 #
 # MUTATIONS these tests were written against (each turns one red):
-#   M1 MAX_GROUP_KEY_LEN changed without the document ->
-#      test_every_cell_is_the_codes[group_changed]
-#   M2 the parse checks a literal instead of the constant (locale 9) ->
-#      TestTheParseStopsThere (user_upserted.locale, past)
-#   M3 a bound's number removed from the document -> the reverse
-#      direction of test_every_cell_is_the_codes
-#   M7 the length of types checked with >= (1000 refused) ->
-#      TestTheParseStopsThere (reminder_cancel.types, at)
+#   M1 a field removed from an event's set in the file -> the event
+#      carrying it refused naming the field (TestTheClosedSets, and every
+#      bound case that carries it)
+#   M2 a literal in the parse that differs from the file's number
+#      (group_key max_len=99, the file 100) -> TestEveryBoundOfTheFile
+#      [group_changed.group_key maxLength]
+#   M3 a literal in the PUT body that differs from the file's number ->
+#      TestEveryBoundOfTheFile[recipient_put...]
+#   M4 the contract file broken -> TestTheStart, and the import of app
 # =============================================================================
 
 import json
-import re
-from collections.abc import Callable
+import subprocess
+import sys
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 import pytest
+from pydantic import ValidationError as BodyError
 
 from app.api.recipients import RecipientSnapshot
-from app.core.constants import (
-    MAX_ACTION_DATA_BYTES,
-    MAX_BODY_LEN,
-    MAX_CANCEL_TYPE_KEY_LEN,
-    MAX_CANCEL_TYPES,
-    MAX_CORRELATION_LEN,
-    MAX_EMAIL_HTML_LEN,
-    MAX_EMAIL_LEN,
-    MAX_EMAIL_SUBJECT_LEN,
-    MAX_EMAIL_TEXT_LEN,
-    MAX_GROUP_KEY_LEN,
-    MAX_IDEMPOTENCY_KEY_LEN,
-    MAX_LOCALE_LEN,
-    MAX_OAUTH_NAME_LEN,
-    MAX_RECIPIENT_ROLES,
-    MAX_SNAPSHOT_VERSION,
-    MAX_TARGET_VALUE_LEN,
-    MAX_TELEGRAM_ID,
-    MAX_TIMEZONE_LEN,
-    MAX_TITLE_LEN,
-    MAX_TYPE_KEY_LEN,
-    MIN_TELEGRAM_ID,
+from app.core.contract import (
+    SCHEMA,
+    ContractError,
+    fields,
+    load_contract,
+    prop,
+    resolved,
 )
 from app.core.exceptions import ValidationError
-from app.messaging.constants import MAX_SECTION_KEY_LEN, MAX_SECTION_LABEL_LEN
-from app.profile.email_html import MAX_EMAIL_HTML_BYTES
-from app.profile.loader import MAX_DURATION_DAYS
 from app.transport.events import (
     KNOWN_EVENTS,
     NotificationRequest,
@@ -79,134 +59,58 @@ from app.transport.events import (
     parse_event,
 )
 
-_DOC = (Path(__file__).resolve().parents[1] / "deploy" / "INTEGRATION.md").read_text(
-    encoding="utf-8",
-)
-_CELL_NAME = re.compile(r"`([^`]+)`")
-_RANGE = re.compile(r"(?<![\w.])(-?\d+)\.\.(-?\d+)(?![\w.])")
-_AT_MOST = re.compile(r"\bat most (\d+)\b")
+_REPO = Path(__file__).resolve().parents[1]
 
-Bound = tuple[str, int, int]
+# The keywords of a bound, the schema's and the file's own; for each, the
+# direction one step past it.
+_MAX = ("maxLength", "maxItems", "maximum", "x-maxJsonBytes",
+        "x-maxUtf8Bytes", "x-maxDataBytes", "x-maxDepth")
+_MIN = ("minLength", "minItems", "minimum")
+# Checked at intake against the live profile, not by the parse; their
+# edges are the intake's tests (tests/test_email_letter.py, the REV-8
+# schedule ceiling; tests/test_llm_channel.py, the llm letter's size).
+_AT_INTAKE = ("x-maxDaysAhead", "x-maxCanonicalJsonChars")
 
+_PUT = "recipient_put"
+_FRAME = "frame"
 
-def _range(low: int, high: int) -> Bound:
-    return ("range", low, high)
-
-
-def _at_most(high: int) -> Bound:
-    return ("at most", 0, high)
-
-
-# The bounds of section 7, field by field -- each the constant the code
-# checks. A field absent here has no number in its row.
-BOUNDS: dict[tuple[str, str], set[Bound]] = {
-    ("notification_request", "idempotency_key"): {
-        _range(1, MAX_IDEMPOTENCY_KEY_LEN)},
-    ("notification_request", "type"): {_range(1, MAX_TYPE_KEY_LEN)},
-    ("notification_request", "target_value"): {
-        _range(1, MAX_GROUP_KEY_LEN), _at_most(MAX_TARGET_VALUE_LEN)},
-    ("notification_request", "scheduled_at"): {_at_most(MAX_DURATION_DAYS)},
-    ("notification_request", "correlation"): {_range(1, MAX_CORRELATION_LEN)},
-    ("notification_request", "title"): {_range(1, MAX_TITLE_LEN)},
-    ("notification_request", "body"): {_range(1, MAX_BODY_LEN)},
-    ("notification_request", "action_data"): {_at_most(MAX_ACTION_DATA_BYTES)},
-    ("notification_request", "email"): {
-        _range(1, MAX_EMAIL_SUBJECT_LEN), _range(1, MAX_EMAIL_TEXT_LEN),
-        _range(1, MAX_EMAIL_HTML_LEN)},
-    # The HTML of a letter's content (M-3): in bytes of UTF-8, as
-    # action_data's bound is.
-    ("notification_request", "content_html"): {_at_most(MAX_EMAIL_HTML_BYTES)},
-    ("reminder_cancel", "types"): {
-        _range(1, MAX_CANCEL_TYPES), _range(1, MAX_CANCEL_TYPE_KEY_LEN)},
-    ("reminder_cancel", "correlation"): {_range(1, MAX_CORRELATION_LEN)},
-    ("user_upserted", "version"): {_range(1, MAX_SNAPSHOT_VERSION)},
-    ("user_upserted", "telegram_id"): {_range(MIN_TELEGRAM_ID, MAX_TELEGRAM_ID)},
-    ("user_upserted", "email"): {_range(1, MAX_EMAIL_LEN)},
-    ("user_upserted", "locale"): {_range(1, MAX_LOCALE_LEN)},
-    ("user_upserted", "timezone"): {_range(1, MAX_TIMEZONE_LEN)},
-    # The roles (O-3): how many, and each name.
-    ("user_upserted", "roles"): {
-        _at_most(MAX_RECIPIENT_ROLES), _range(1, MAX_OAUTH_NAME_LEN)},
-    ("user_deleted", "version"): {_range(1, MAX_SNAPSHOT_VERSION)},
-    ("group_changed", "group_key"): {_range(1, MAX_GROUP_KEY_LEN)},
-    ("section_membership_changed", "section_key"): {
-        _range(1, MAX_SECTION_KEY_LEN)},
-    ("section_membership_changed", "section_label"): {
-        _range(1, MAX_SECTION_LABEL_LEN)},
-}
+Bound = tuple[str, str, str, int]
 
 
-def _section(number: str) -> str:
-    start = _DOC.index(f"\n## {number}. ")
-    end = _DOC.find("\n## ", start + 1)
-    return _DOC[start:] if end == -1 else _DOC[start:end]
+def _walk(event: str, node: dict[str, Any], path: str) -> Iterator[Bound]:
+    """Every bound under one node of the file: (event, path, keyword,
+    number). A path names the fields from the event's data down, `[]`
+    for an array's items, `(x)` for the branch of target_type x."""
+    node = resolved(node)
+    for keyword in (*_MAX, *_MIN, *_AT_INTAKE):
+        if keyword in node:
+            yield event, path, keyword, node[keyword]
+    for name, child in node.get("properties", {}).items():
+        yield from _walk(event, child, f"{path}.{name}" if path else name)
+    if "items" in node:
+        yield from _walk(event, node["items"], f"{path}[]")
+    for part in node.get("allOf", []):
+        ((_key, condition),) = part["if"]["properties"].items()
+        for name, child in part["then"]["properties"].items():
+            yield from _walk(event, child, f"{name}({condition['const']})")
 
 
-def rule_cells(text: str) -> dict[str, dict[str, str]]:
-    """{event: {field: its rule cell}} from section 7: the first table
-    under each event's heading, its first column and its last."""
-    found: dict[str, dict[str, str]] = {}
-    for block in re.split(r"\n### ", text)[1:]:
-        heading, _, body = block.partition("\n")
-        named = _CELL_NAME.findall(heading.split(" -- ", 1)[0])
-        if len(named) != 1 or named[0] not in KNOWN_EVENTS:
-            continue
-        lines = body.splitlines()
-        first = next(i for i, line in enumerate(lines) if line.startswith("|"))
-        rows: list[str] = []
-        for line in lines[first:]:
-            if not line.startswith("|"):
-                break
-            rows.append(line)
-        cells: dict[str, str] = {}
-        for row in rows[2:]:
-            columns = row.split("|")[1:-1]
-            (field,) = _CELL_NAME.findall(columns[0])
-            cells[field] = columns[-1]
-        found[named[0]] = cells
+def file_bounds() -> list[Bound]:
+    """Every bound of the file: the frame's, every event's, the PUT
+    body's."""
+    found = [(_FRAME, "data", keyword, SCHEMA[keyword])
+             for keyword in _MAX if keyword in SCHEMA]
+    for event in (*sorted(KNOWN_EVENTS), _PUT):
+        found += _walk(event, prop(event), "")
     return found
 
 
-def bounds_of(cell: str) -> set[Bound]:
-    """The ranges and the "at most" numbers a rule cell names."""
-    found = {_range(int(a), int(b)) for a, b in _RANGE.findall(cell)}
-    found |= {_at_most(int(n)) for n in _AT_MOST.findall(cell)}
-    return found
-
-
-_CELLS = rule_cells(_section("7"))
-
-
-class TestTheReaderItself:
-    """The same gate on the instrument: a reader that found nothing
-    would make every comparison below an empty one."""
-
-    def test_it_reads_every_event_and_every_bound(self) -> None:
-        assert set(_CELLS) == set(KNOWN_EVENTS)
-        assert {(e, f) for e, cells in _CELLS.items() for f in cells} >= set(BOUNDS)
-        assert bounds_of("string, 1..200 -- names") == {_range(1, 200)}
-        assert bounds_of("-5..7, at most 9 bytes") == {
-            _range(-5, 7), _at_most(9)}
-        assert bounds_of("ISO 8601 with a zone (section 3a)") == set()
-
-
-@pytest.mark.parametrize("event", sorted(KNOWN_EVENTS))
-def test_every_cell_is_the_codes(event: str) -> None:
-    """Both ways: each row names exactly the bounds of its constants, and
-    a row with no constant behind it names none."""
-    for field, cell in _CELLS[event].items():
-        assert bounds_of(cell) == BOUNDS.get((event, field), set()), (
-            f"{event}.{field}: the document says {sorted(bounds_of(cell))}"
-        )
+_BOUNDS = file_bounds()
 
 
 # ---------------------------------------------------------------------------
-# The parse stops at the number
+# Values of a size
 # ---------------------------------------------------------------------------
-
-
-def _fields(event: str, data: dict[str, Any]) -> dict[str, str]:
-    return {"event": event, "data": json.dumps(data)}
 
 
 def _request(**overrides: Any) -> dict[str, Any]:
@@ -229,173 +133,303 @@ def _snapshot(**overrides: Any) -> dict[str, Any]:
     return data
 
 
+def _put(**overrides: Any) -> dict[str, Any]:
+    body = _snapshot(**overrides)
+    del body["v"], body["recipient_id"]
+    return body
+
+
+def _cancel(**overrides: Any) -> dict[str, Any]:
+    data: dict[str, Any] = {"v": 1, "correlation": "c", "types": ["t"]}
+    data.update(overrides)
+    return data
+
+
 def _padded_uuid(length: int) -> str:
     text = str(uuid4())
     return "-" * (length - len(text)) + text
 
 
-def _parses(event: str, data: dict[str, Any]) -> None:
-    parsed = parse_event(_fields(event, data))
+def _address(length: int) -> str:
+    return "a" * (length - 13) + "@example.test"
+
+
+def _nested(levels: int) -> dict[str, Any]:
+    """An object nested `levels` deep: {} is one level."""
+    node: dict[str, Any] = {}
+    for _ in range(levels - 1):
+        node = {"a": node}
+    return node
+
+
+def _letter(**overrides: Any) -> dict[str, Any]:
+    letter: dict[str, Any] = {"messages": [{"role": "user", "content": "c"}]}
+    letter.update(overrides)
+    return letter
+
+
+Build = Callable[[int], Any]
+
+# (event, path) -> (the field a refusal names, the value of a size n).
+# The value is the event's data -- for the frame, the entry's data as
+# bytes; for the PUT body, the body.
+_BUILD: dict[tuple[str, str], tuple[str, Build]] = {
+    (_FRAME, "data"): ("data", lambda n: n),
+    ("notification_request", "idempotency_key"): (
+        "idempotency_key", lambda n: _request(idempotency_key="k" * n)),
+    ("notification_request", "type"): ("type", lambda n: _request(type="t" * n)),
+    ("notification_request", "language"): ("language", lambda n: _request(
+        target_type="address", target_value=_address(20), language="l" * n)),
+    ("notification_request", "correlation"): (
+        "correlation", lambda n: _request(correlation="c" * n)),
+    ("notification_request", "title"): ("title", lambda n: _request(title="t" * n)),
+    ("notification_request", "body"): ("body", lambda n: _request(body="b" * n)),
+    # {"k":"..."} -- eight bytes besides the value.
+    ("notification_request", "action_data"): ("action_data", lambda n: _request(
+        action_data={"k": "x" * (n - 8)})),
+    ("notification_request", "action_data.action"): (
+        "action_data.action", lambda n: _request(action_data={"action": "a" * n})),
+    ("notification_request", "llm.messages"): ("llm.messages", lambda n: _request(
+        llm=_letter(messages=[{"role": "user", "content": "c"}] * n))),
+    ("notification_request", "llm.messages[].role"): ("role", lambda n: _request(
+        llm=_letter(messages=[{"role": "r" * n, "content": "c"}]))),
+    ("notification_request", "email.subject"): ("email.subject", lambda n: _request(
+        email={"subject": "s" * n, "text": "x"})),
+    ("notification_request", "email.text"): ("email.text", lambda n: _request(
+        email={"subject": "s", "text": "x" * n})),
+    ("notification_request", "email.html"): ("email.html", lambda n: _request(
+        email={"subject": "s", "text": "x", "html": "h" * n})),
+    # ASCII: a byte a character; across a character of several bytes it is
+    # tests/test_content_html.py's (test_the_bound_in_bytes).
+    ("notification_request", "content_html"): (
+        "content_html", lambda n: _request(content_html="h" * n)),
+    ("notification_request", "llm_audio.url"): ("llm_audio.url", lambda n: _request(
+        llm_audio={"url": "http://h/" + "p" * (n - 9), "format": "wav"})),
+    ("notification_request", "llm_audio.format"): (
+        "llm_audio.format", lambda n: _request(
+            llm_audio={"url": "http://h/a", "format": "w" * n})),
+    ("notification_request", "target_value(user)"): (
+        "target_value", lambda n: _request(target_value=_padded_uuid(n))),
+    ("notification_request", "target_value(group)"): (
+        "target_value", lambda n: _request(target_type="group",
+                                           target_value="g" * n)),
+    ("notification_request", "target_value(address)"): (
+        "target_value", lambda n: _request(target_type="address",
+                                           target_value=_address(n))),
+    ("reminder_cancel", "types"): ("types", lambda n: _cancel(
+        types=[f"t{i}" for i in range(n)])),
+    ("reminder_cancel", "types[]"): ("types[]", lambda n: _cancel(types=["t" * n])),
+    ("reminder_cancel", "correlation"): (
+        "correlation", lambda n: _cancel(correlation="c" * n)),
+    ("reminder_cancel", "target_value(user)"): ("target_value", lambda n: _cancel(
+        target_type="user", target_value=_padded_uuid(n))),
+    ("reminder_cancel", "target_value(group)"): ("target_value", lambda n: _cancel(
+        target_type="group", target_value="g" * n)),
+    ("user_upserted", "version"): ("version", lambda n: _snapshot(version=n)),
+    ("user_upserted", "telegram_id"): (
+        "telegram_id", lambda n: _snapshot(telegram_id=n)),
+    ("user_upserted", "email"): ("email", lambda n: _snapshot(email="e" * n)),
+    ("user_upserted", "timezone"): ("timezone", lambda n: _snapshot(timezone="z" * n)),
+    ("user_upserted", "roles"): ("roles", lambda n: _snapshot(
+        roles=[f"role{i}" for i in range(n)])),
+    ("user_upserted", "roles[]"): ("roles[]", lambda n: _snapshot(roles=["r" * n])),
+    ("user_deleted", "version"): ("version", lambda n: {
+        "v": 1, "recipient_id": str(uuid4()), "version": n}),
+    ("group_changed", "group_key"): ("group_key", lambda n: {
+        "v": 1, "group_key": "g" * n, "recipient_id": str(uuid4()),
+        "member": True}),
+    ("section_membership_changed", "section_key"): ("section_key", lambda n: {
+        "v": 1, "section_key": "k" * n, "section_label": "L",
+        "operator_id": str(uuid4()), "member": True}),
+    ("section_membership_changed", "section_label"): ("section_label", lambda n: {
+        "v": 1, "section_key": "k", "section_label": "L" * n,
+        "operator_id": str(uuid4()), "member": True}),
+    (_PUT, "version"): ("version", lambda n: _put(version=n)),
+    (_PUT, "telegram_id"): ("telegram_id", lambda n: _put(telegram_id=n)),
+    (_PUT, "email"): ("email", lambda n: _put(email="e" * n)),
+    (_PUT, "timezone"): ("timezone", lambda n: _put(timezone="z" * n)),
+    (_PUT, "roles"): ("roles", lambda n: _put(roles=[f"role{i}" for i in range(n)])),
+    (_PUT, "roles[]"): ("roles", lambda n: _put(roles=["r" * n])),
+}
+
+
+def _depth(n: int) -> dict[str, Any]:
+    """A request whose data nests n levels: data, llm, response_format,
+    then the rest inside it."""
+    return _request(llm=_letter(response_format=_nested(n - 2)))
+
+
+def _entry(event: str, data: Any) -> dict[str, Any]:
+    return {"event": event, "data": json.dumps(data)}
+
+
+def _data_of_bytes(n: int) -> dict[str, Any]:
+    """An entry whose data is n bytes: a JSON string -- not an object,
+    refused for that, never for its size."""
+    return {"event": "user_deleted", "data": b'"' + b"x" * (n - 2) + b'"'}
+
+
+# ---------------------------------------------------------------------------
+# Taken, or refused naming the field
+# ---------------------------------------------------------------------------
+
+
+def _taken(event: str, data: Any) -> None:
+    if event == _PUT:
+        RecipientSnapshot.model_validate(data)
+        return
+    parsed = parse_event(_entry(event, data))
     if event == "notification_request":
         assert isinstance(parsed, NotificationRequest), parsed
 
 
-def _refused(event: str, data: dict[str, Any], field: str) -> None:
+def _refused(event: str, data: Any, field: str) -> None:
+    if event == _PUT:
+        with pytest.raises(BodyError) as body:
+            RecipientSnapshot.model_validate(data)
+        assert [error["loc"][0] for error in body.value.errors()] == [field]
+        return
     if event == "notification_request" and field != "idempotency_key":
-        parsed = parse_event(_fields(event, data))
+        parsed = parse_event(_entry(event, data))
         assert isinstance(parsed, RejectedNotificationRequest), parsed
         assert field in parsed.reason, parsed.reason
         return
     with pytest.raises(ValidationError) as caught:
-        parse_event(_fields(event, data))
-    assert field in str(caught.value)
+        parse_event(_entry(event, data))
+    assert field in str(caught.value), str(caught.value)
 
 
-# (event, field named by the refusal, the data with the value of a size)
-_EDGES: list[tuple[str, str, int, Callable[[int], dict[str, Any]]]] = [
-    ("notification_request", "idempotency_key", MAX_IDEMPOTENCY_KEY_LEN,
-     lambda n: _request(idempotency_key="k" * n)),
-    ("notification_request", "type", MAX_TYPE_KEY_LEN,
-     lambda n: _request(type="t" * n)),
-    ("notification_request", "target_value", MAX_TARGET_VALUE_LEN,
-     lambda n: _request(target_value=_padded_uuid(n))),
-    ("notification_request", "target_value", MAX_GROUP_KEY_LEN,
-     lambda n: _request(target_type="group", target_value="g" * n)),
-    ("notification_request", "correlation", MAX_CORRELATION_LEN,
-     lambda n: _request(correlation="c" * n)),
-    ("notification_request", "title", MAX_TITLE_LEN,
-     lambda n: _request(title="t" * n)),
-    ("notification_request", "body", MAX_BODY_LEN,
-     lambda n: _request(body="b" * n)),
-    ("notification_request", "email.subject", MAX_EMAIL_SUBJECT_LEN,
-     lambda n: _request(email={"subject": "s" * n, "text": "x"})),
-    ("notification_request", "email.text", MAX_EMAIL_TEXT_LEN,
-     lambda n: _request(email={"subject": "s", "text": "x" * n})),
-    ("notification_request", "email.html", MAX_EMAIL_HTML_LEN,
-     lambda n: _request(email={"subject": "s", "text": "x", "html": "h" * n})),
-    # ASCII: a byte a character; the bound across a character of several
-    # bytes is tests/test_content_html.py's (test_the_bound_in_bytes).
-    ("notification_request", "content_html", MAX_EMAIL_HTML_BYTES,
-     lambda n: _request(content_html="h" * n)),
-    ("reminder_cancel", "types", MAX_CANCEL_TYPES,
-     lambda n: {"v": 1, "correlation": "c",
-                "types": [f"t{i}" for i in range(n)]}),
-    ("reminder_cancel", "types[]", MAX_CANCEL_TYPE_KEY_LEN,
-     lambda n: {"v": 1, "correlation": "c", "types": ["t" * n]}),
-    ("reminder_cancel", "target_value", MAX_TARGET_VALUE_LEN,
-     lambda n: {"v": 1, "correlation": "c", "types": ["t"],
-                "target_type": "user", "target_value": _padded_uuid(n)}),
-    ("reminder_cancel", "correlation", MAX_CORRELATION_LEN,
-     lambda n: {"v": 1, "correlation": "c" * n, "types": ["t"]}),
-    ("user_upserted", "version", MAX_SNAPSHOT_VERSION,
-     lambda n: _snapshot(version=n)),
-    ("user_upserted", "telegram_id", MAX_TELEGRAM_ID,
-     lambda n: _snapshot(telegram_id=n)),
-    ("user_upserted", "email", MAX_EMAIL_LEN,
-     lambda n: _snapshot(email="e" * n)),
-    ("user_upserted", "locale", MAX_LOCALE_LEN,
-     lambda n: _snapshot(locale="l" * n)),
-    ("user_upserted", "timezone", MAX_TIMEZONE_LEN,
-     lambda n: _snapshot(timezone="z" * n)),
-    ("user_upserted", "roles", MAX_RECIPIENT_ROLES,
-     lambda n: _snapshot(roles=[f"role{i}" for i in range(n)])),
-    ("user_upserted", "roles[]", MAX_OAUTH_NAME_LEN,
-     lambda n: _snapshot(roles=["r" * n])),
-    ("user_deleted", "version", MAX_SNAPSHOT_VERSION,
-     lambda n: {"v": 1, "recipient_id": str(uuid4()), "version": n}),
-    ("group_changed", "group_key", MAX_GROUP_KEY_LEN,
-     lambda n: {"v": 1, "group_key": "g" * n, "recipient_id": str(uuid4()),
-                "member": True}),
-    ("section_membership_changed", "section_key", MAX_SECTION_KEY_LEN,
-     lambda n: {"v": 1, "section_key": "k" * n, "section_label": "L",
-                "operator_id": str(uuid4()), "member": True}),
-    ("section_membership_changed", "section_label", MAX_SECTION_LABEL_LEN,
-     lambda n: {"v": 1, "section_key": "k", "section_label": "L" * n,
-                "operator_id": str(uuid4()), "member": True}),
-]
+def _case_id(bound: Bound) -> str:
+    event, path, keyword, _number = bound
+    return f"{event}.{path}-{keyword}"
 
 
-class TestTheParseStopsThere:
-    @pytest.mark.parametrize(("event", "field", "bound", "build"), _EDGES,
-                             ids=[f"{e}.{f}-{b}" for e, f, b, _ in _EDGES])
-    def test_at_the_bound_and_past_it(
-        self, event: str, field: str, bound: int,
-        build: Callable[[int], dict[str, Any]],
-    ) -> None:
-        _parses(event, build(bound))
-        _refused(event, build(bound + 1), field)
+class TestEveryBoundOfTheFile:
+    @pytest.mark.parametrize(
+        "bound", [b for b in _BOUNDS if b[2] not in _AT_INTAKE], ids=_case_id,
+    )
+    def test_at_the_bound_and_one_past_it(self, bound: Bound) -> None:
+        event, path, keyword, number = bound
+        past = number + 1 if keyword in _MAX else number - 1
+        if keyword == "x-maxDepth":
+            _taken("notification_request", _depth(number))
+            _refused("notification_request", _depth(past), "llm")
+            return
+        if keyword == "x-maxDataBytes":
+            with pytest.raises(ValidationError) as at:
+                parse_event(_data_of_bytes(number))
+            assert "larger than" not in str(at.value), str(at.value)
+            with pytest.raises(ValidationError) as over:
+                parse_event(_data_of_bytes(past))
+            assert "'data' is larger than" in str(over.value), str(over.value)
+            return
+        assert (event, path) in _BUILD, f"no value is built for {event}.{path}"
+        field, build = _BUILD[(event, path)]
+        _taken(event, build(number))
+        _refused(event, build(past), field)
 
-    def test_the_lower_end_of_telegram_id(self) -> None:
-        """The one range whose low end is not 1."""
-        _parses("user_upserted", _snapshot(telegram_id=MIN_TELEGRAM_ID))
-        _refused("user_upserted", _snapshot(telegram_id=MIN_TELEGRAM_ID - 1),
-                 "telegram_id")
+    def test_the_file_has_bounds_of_every_kind(self) -> None:
+        """The pair of the cases above: the walk found the bounds -- of
+        every event and the PUT body, of every kind -- not none."""
+        assert {event for event, *_ in _BOUNDS} == {*KNOWN_EVENTS, _PUT, _FRAME}
+        assert {keyword for _e, _p, keyword, _n in _BOUNDS} == {
+            *_MAX, *_MIN, *_AT_INTAKE}
 
     def test_repeats_count_in_the_list_of_types(self) -> None:
-        """The list's length as sent: one key MAX_CANCEL_TYPES + 1 times
-        is refused, though it names one type."""
-        _refused("reminder_cancel", {
-            "v": 1, "correlation": "c", "types": ["t"] * (MAX_CANCEL_TYPES + 1),
-        }, "types")
-
-    def test_every_bound_of_the_document_has_its_edge(self) -> None:
-        """No bound of a string or a count left without its pair above:
-        each (event, field) of BOUNDS that the parse checks is in
-        _EDGES (scheduled_at, action_data: checked at intake and in
-        validate_action_data, each with its own tests -- tests/
-        test_size_limits.py, the REV-8 schedule ceiling)."""
-        edged = {(e, f.split(".")[0].removesuffix("[]")) for e, f, _b, _ in _EDGES}
-        elsewhere = {("notification_request", "scheduled_at"),
-                     ("notification_request", "action_data")}
-        assert set(BOUNDS) - elsewhere <= edged
+        """The list's length as sent: one key one past the bound is
+        refused, though it names one type."""
+        (number,) = [n for e, p, k, n in _BOUNDS
+                     if (e, p, k) == ("reminder_cancel", "types", "maxItems")]
+        _refused("reminder_cancel", _cancel(types=["t"] * (number + 1)), "types")
 
 
 # ---------------------------------------------------------------------------
-# The synchronous path and the repeat table (section 5)
+# The closed sets
+# ---------------------------------------------------------------------------
+
+_FUTURE = "2999-01-01T00:00:00+00:00"
+
+# Data that carries, together, every field an event may carry -- the
+# parse takes each.
+_SAMPLES: dict[str, list[dict[str, Any]]] = {
+    "notification_request": [
+        _request(target_type="address", target_value=_address(20),
+                 language="en", scheduled_at=_FUTURE, expiry_at=_FUTURE,
+                 correlation="c", action_data={"action": "a", "params": {}},
+                 email={"subject": "s", "text": "t"}),
+        _request(llm=_letter(), llm_audio={"url": "http://h/a", "format": "wav"},
+                 content_html="<p>x</p>"),
+    ],
+    "reminder_cancel": [_cancel(target_type="group", target_value="g")],
+    "user_upserted": [_snapshot(roles=["r"])],
+    "user_deleted": [{"v": 1, "recipient_id": str(uuid4()), "version": 1}],
+    "group_changed": [{"v": 1, "group_key": "g", "recipient_id": str(uuid4()),
+                       "member": True}],
+    "section_membership_changed": [{
+        "v": 1, "section_key": "k", "section_label": "L",
+        "operator_id": str(uuid4()), "member": False}],
+    _PUT: [_put(roles=["r"])],
+}
+
+_FIELDS = [(event, name) for event in (*sorted(KNOWN_EVENTS), _PUT)
+           for name in sorted(fields(event))]
+
+
+class TestTheClosedSets:
+    @pytest.mark.parametrize(("event", "name"), _FIELDS,
+                             ids=[f"{e}.{n}" for e, n in _FIELDS])
+    def test_every_field_of_the_file_is_taken(self, event: str, name: str) -> None:
+        carrying = [data for data in _SAMPLES[event] if name in data]
+        assert carrying, f"no sample carries {event}.{name}"
+        for data in carrying:
+            _taken(event, data)
+
+    @pytest.mark.parametrize("event", [*sorted(KNOWN_EVENTS), _PUT])
+    def test_a_field_outside_the_file_is_refused_naming_it(self, event: str) -> None:
+        data = dict(_SAMPLES[event][0], zz_not_in_the_file=1)
+        _refused(event, data, "zz_not_in_the_file")
+
+
+# ---------------------------------------------------------------------------
+# The start
 # ---------------------------------------------------------------------------
 
 
-def _limits(name: str) -> set[Bound]:
-    """The bounds the PUT body's field declares, read off its model: the
-    low end its `ge`, or 1 for a string -- a blank one is refused on both
-    paths alike (app/audience/sync.py apply_snapshot)."""
-    found: dict[str, int] = {}
-    for item in RecipientSnapshot.model_fields[name].metadata:
-        for key in ("ge", "le", "max_length"):
-            if getattr(item, key, None) is not None:
-                found[key] = getattr(item, key)
-    high = found.get("le", found.get("max_length"))
-    assert high is not None, name
-    return {_range(found.get("ge", 1), high)}
+class TestTheStart:
+    @pytest.mark.parametrize(("content", "said"), [
+        (None, "cannot be read"),
+        (b"{\"$defs\": ", "is not JSON"),
+        (b"\xff\xfe", "cannot be read"),
+        (b"[]", "is not a JSON object"),
+    ], ids=["missing", "broken", "not-utf8", "not-an-object"])
+    def test_a_file_that_cannot_be_read_refuses(
+        self, tmp_path: Path, content: bytes | None, said: str,
+    ) -> None:
+        path = tmp_path / "events.schema.json"
+        if content is not None:
+            path.write_bytes(content)
+        with pytest.raises(ContractError, match=said) as caught:
+            load_contract(path)
+        assert str(path) in str(caught.value)
 
+    def test_the_file_of_the_tree_is_read(self) -> None:
+        """The pair: the same reader takes the file the tree ships."""
+        document = load_contract(_REPO / "deploy" / "contract" / "events.schema.json")
+        assert set(document["$defs"]["events"]) == KNOWN_EVENTS
 
-@pytest.mark.parametrize("name", ["version", "telegram_id", "email", "locale",
-                                  "timezone"])
-def test_put_takes_the_events_bounds(name: str) -> None:
-    """Section 5: both write paths take the bounds of the user_upserted
-    table -- the PUT body's constraints are those numbers."""
-    said = " ".join(_section("5").split())
-    assert "Both paths take the bounds of the `user_upserted` table" in said
-    assert _limits(name) == bounds_of(_CELLS["user_upserted"][name])
-
-
-def _shape(path: str) -> str:
-    return re.sub(r"\{[^}]+\}", "{}", path)
-
-
-def test_the_repeat_table_names_real_routes() -> None:
-    """Every call in the table of repeats is a route of the app at that
-    path under /api/v1, with that method."""
-    from app.main import app
-
-    routes = {
-        (method.upper(), _shape(path))
-        for path, item in app.openapi()["paths"].items()
-        for method in item
-    }
-    table = _DOC.split("| call | why a repeat is safe |", 1)[1].split("\n\n", 1)[0]
-    calls = re.findall(r"`([A-Z]+) (/[^`]+)`", table)
-    assert len(calls) >= 13
-    missing = [f"{verb} {path}" for verb, path in calls
-               if (verb, _shape(f"/api/v1{path}")) not in routes]
-    assert missing == []
+    def test_an_event_comms_does_not_parse_refuses_the_start(self) -> None:
+        """The contract names an event comms has no parser for: the import
+        of the parse -- every process's -- refuses. In a subprocess: the
+        parse is imported once per process."""
+        code = (
+            "import app.core.contract as c\n"
+            "c.EVENT_NAMES = c.EVENT_NAMES | {'no_parser_for_it'}\n"
+            "import app.transport.events\n"
+        )
+        done = subprocess.run(
+            [sys.executable, "-c", code], capture_output=True, text=True,
+            cwd=_REPO, timeout=120, check=False,
+        )
+        assert done.returncode != 0
+        assert "ContractError" in done.stderr
+        assert "no_parser_for_it" in done.stderr

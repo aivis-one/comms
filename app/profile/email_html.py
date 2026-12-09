@@ -45,6 +45,8 @@ import re
 import string
 from html.parser import HTMLParser
 
+from app.core.contract import number, prop
+
 # The file of the frame, beside the sheets; the section of its strings in
 # a sheet -- no type takes either name.
 FRAME_FILE = "email_frame.html"
@@ -53,8 +55,12 @@ FRAME_KEY = "email_frame"
 # frame.
 HTML_FIELD = "html"
 # Each HTML -- the frame, a string of it, a field -- at most this many
-# bytes of UTF-8 (the form 4.5): a letter is no page.
-MAX_EMAIL_HTML_BYTES = 100_000
+# bytes of UTF-8 (the form 4.5): a letter is no page. The number is the
+# event contract's bound of a request's `content_html`
+# (deploy/contract/events.schema.json), one for every HTML of a letter.
+MAX_EMAIL_HTML_BYTES = number(
+    prop("notification_request", "content_html"), "x-maxUtf8Bytes",
+)
 # What the frame may name besides its strings, and where the letter goes.
 CONTENT = "content"
 FRAME_PLACEHOLDERS = frozenset({

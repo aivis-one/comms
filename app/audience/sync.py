@@ -73,6 +73,7 @@
 
 import hashlib
 import json
+import re
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
@@ -86,6 +87,7 @@ from app.audience.models import GroupMembership, Recipient, RecipientRole
 from app.audience.schedule import open_zone
 from app.core.config import settings
 from app.core.constants import MAX_OAUTH_NAME_LEN, MAX_RECIPIENT_ROLES
+from app.core.contract import number, the
 from app.core.database import once_more_on_insert_race, wait_for_attempts
 from app.core.exceptions import (
     NotFoundError,
@@ -95,7 +97,7 @@ from app.core.exceptions import (
     ValidationError,
 )
 from app.core.languages import LANGUAGE_CODE
-from app.profile.oauth import NAME
+from app.profile.oauth import is_name
 from app.profile.registry import registry
 
 logger = structlog.get_logger()
@@ -188,10 +190,17 @@ def snapshot_fingerprint(
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
+# The shortest name of a role, for the refusal's text (is_name holds it).
+_MIN_ROLE_LEN = number(the("roleName"), "minLength")
+# "No value" is null, never a blank string: the contract's form of a
+# value with something besides whitespace in it (`notBlank`), searched.
+_NOT_BLANK = re.compile(the("notBlank")["pattern"])
+
+
 def roles_of_snapshot(value: Any, where: str) -> tuple[str, ...]:
     """`roles` of a recipient's snapshot (O-3) -- the event's and PUT
     /api/v1/recipients/{id}'s alike: a list of at most MAX_RECIPIENT_ROLES
-    names of the AI clients' door (app/profile/oauth.py NAME), each once.
+    names of the AI clients' door (app/profile/oauth.py is_name), each once.
     The set, sorted. Whether the profile knows a role is not asked here:
     a role is kept as sent, and one the door does not know gives no
     right (THE ROLES, the header)."""
@@ -202,10 +211,11 @@ def roles_of_snapshot(value: Any, where: str) -> tuple[str, ...]:
             f"{where}: field 'roles' holds more than {MAX_RECIPIENT_ROLES} roles"
         )
     for role in value:
-        if not isinstance(role, str) or not NAME.fullmatch(role):
+        if not is_name(role):
             raise ValidationError(
                 f"{where}: field 'roles[]' is no name of a role -- lower-case "
-                f"letters, digits and _ . : -, 1..{MAX_OAUTH_NAME_LEN}"
+                f"letters, digits and _ . : -, "
+                f"{_MIN_ROLE_LEN}..{MAX_OAUTH_NAME_LEN}"
             )
     if len(set(value)) != len(value):
         raise ValidationError(f"{where}: field 'roles' names a role twice")
@@ -224,7 +234,7 @@ def _refuse_sentinels(
         )
     for name, value in (("email", email), ("locale", locale),
                         ("timezone", timezone)):
-        if value is not None and not value.strip():
+        if value is not None and not _NOT_BLANK.search(value):
             raise ValidationError(
                 f"{name} is blank: send null for no {name}"
             )

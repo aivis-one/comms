@@ -257,6 +257,7 @@ from app.core.constants import (
     MAX_TYPE_KEY_LEN,
     MSG_TYPE_KEYS,
 )
+from app.core.contract import number, prop
 from app.core.exceptions import ProfileError
 from app.core.lanes import Lane
 from app.core.languages import chain
@@ -402,8 +403,13 @@ _DURATION_RE = re.compile(r"([1-9][0-9]*)([smhd])")
 # (app/engine/service.py create_notification, REV-8), so the sum is at
 # most now + 2 x MAX_DURATION_DAYS -- whatever NOTIFICATION_RETENTION_DAYS
 # is (0 is "keep forever", and then answer_keep had no bound at all).
-# The one copy: the intake reads it from here.
-MAX_DURATION_DAYS = 3650
+# The one copy is the event contract's -- the ceiling of a request's
+# `scheduled_at`, x-maxDaysAhead (deploy/contract/events.schema.json):
+# the intake reads it from here. A larger number there must still fit
+# answer_keep_seconds' int32.
+MAX_DURATION_DAYS = number(
+    prop("notification_request", "scheduled_at"), "x-maxDaysAhead",
+)
 _MAX_DURATION_SECONDS = MAX_DURATION_DAYS * 86400
 
 

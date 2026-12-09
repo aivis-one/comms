@@ -39,7 +39,6 @@ from app.core.config import settings
 from app.core.constants import (
     MAX_EMAIL_LEN,
     MAX_GROUP_KEY_LEN,
-    MAX_LOCALE_LEN,
     MAX_TELEGRAM_ID,
     MAX_TIMEZONE_LEN,
     MIN_TELEGRAM_ID,
@@ -332,14 +331,17 @@ class TestSnapshotBounds:
 
     Before R-2 none of these four had a bound here, and each of them
     reached the INSERT: the caller got a 500 naming nothing, on input
-    only the caller could fix.
+    only the caller could fix. The locale is not here since CT-1: its
+    length was right while a locale was a tag of up to eight characters;
+    since DUP-3 it is a language code of two or three letters, its form
+    refuses every longer value first (tests/test_language_rule.py), and
+    the length check was dead -- it is gone from both paths.
     """
 
     @pytest.mark.parametrize(
         ("field", "over"),
         [
             ("email", "a" * (MAX_EMAIL_LEN - 11) + "@example.test"),
-            ("locale", "x" * (MAX_LOCALE_LEN + 1)),
             ("timezone", "z" * (MAX_TIMEZONE_LEN + 1)),
             ("telegram_id", MAX_TELEGRAM_ID + 1),
             ("telegram_id", MIN_TELEGRAM_ID - 1),
@@ -433,7 +435,9 @@ class TestOneWidthPerField:
     but "there is ONE bound, and everybody reads it". The failure it
     pins is the one the release fixed: the envelope accepted 20
     characters of locale against a column of MAX_LOCALE_LEN, and the
-    difference died on the INSERT.
+    difference died on the INSERT. The locale's case left with CT-1: its
+    form, two or three letters, bounds it below the column on both paths
+    (app/audience/sync.py), and the envelope reads no length of it.
     """
 
     def test_group_key_column_width_is_the_constant(self) -> None:
@@ -446,7 +450,6 @@ class TestOneWidthPerField:
         ("field", "constant"),
         [
             ("email", MAX_EMAIL_LEN),
-            ("locale", MAX_LOCALE_LEN),
             ("timezone", MAX_TIMEZONE_LEN),
         ],
     )

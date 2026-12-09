@@ -16,7 +16,7 @@
 #
 # A closed record: `scopes` a list of names, at least one, each once;
 # `roles` a mapping, at least one role, each a list of names of declared
-# rights, at least one, each once. A name of a right or a role is NAME --
+# rights, at least one, each once. A name of a right or a role is is_name's --
 # lower-case letters, digits and _ . : - , at most 64 (velo has
 # diary:write). A right no role gives is lawful. Whether the instance has
 # the door is the option `oauth`: the start refuses the section with the
@@ -46,9 +46,10 @@
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, TypeGuard
 
 from app.core.constants import MAX_OAUTH_NAME_LEN
+from app.core.contract import number, the
 from app.profile.email_html import CONTENT, email_html_problem, placeholders
 
 # The section's name: of types.yaml, of a sheet -- no type takes it.
@@ -58,8 +59,21 @@ ROLES = "roles"
 # The frame of the page, beside the sheets.
 PAGE_FILE = "oauth_page.html"
 # A name of a right or of a role -- in the profile, and of a role in a
-# recipient's snapshot (O-3, app/transport/events.py).
-NAME = re.compile(rf"[a-z0-9_.:-]{{1,{MAX_OAUTH_NAME_LEN}}}")
+# recipient's snapshot (O-3, app/transport/events.py): its characters
+# and its length are the event contract's `roleName`
+# (deploy/contract/events.schema.json) -- is_name.
+_NAME = re.compile(the("roleName")["pattern"])
+_MIN_NAME_LEN = number(the("roleName"), "minLength")
+
+
+def is_name(value: object) -> TypeGuard[str]:
+    """Whether `value` is a name of a right or a role: a string of
+    _MIN_NAME_LEN..MAX_OAUTH_NAME_LEN characters of roleName's form."""
+    return (
+        isinstance(value, str)
+        and _MIN_NAME_LEN <= len(value) <= MAX_OAUTH_NAME_LEN
+        and _NAME.fullmatch(value) is not None
+    )
 # The texts of the page, each required with the option on, in every
 # language: its title; signing in (Telegram, the code by a letter); the
 # consent; the pages that give nothing.
@@ -118,7 +132,7 @@ def _names(value: Any, what: str) -> tuple[list[str], list[str]]:
     good: list[str] = []
     problems: list[str] = []
     for item in value:
-        if not isinstance(item, str) or not NAME.fullmatch(item):
+        if not is_name(item):
             problems.append(
                 f"{what}: {item!r} is no name -- lower-case letters, digits "
                 f"and _ . : -, at most 64"
@@ -153,7 +167,7 @@ def grants_problems(section: Any) -> tuple[OAuthGrants | None, list[str]]:
         )
         given = {}
     for role, rights in given.items():
-        if not isinstance(role, str) or not NAME.fullmatch(role):
+        if not is_name(role):
             problems.append(
                 f"{OAUTH_KEY}.{ROLES}: {role!r} is no name -- lower-case "
                 f"letters, digits and _ . : -, at most 64"
@@ -212,7 +226,7 @@ def texts_problems(section: Any) -> tuple[OAuthTexts, list[tuple[str, str]]]:
                 continue
             for right, text in value.items():
                 at = f"{where}.{right}"
-                if not isinstance(right, str) or not NAME.fullmatch(right):
+                if not is_name(right):
                     problems.append((at, f"{at}: {right!r} is no name of a right"))
                 elif (problem := _text_problem(text, frozenset())) is not None:
                     problems.append((at, f"{at} {problem}"))

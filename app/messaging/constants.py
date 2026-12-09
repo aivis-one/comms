@@ -16,6 +16,8 @@
 
 import enum
 
+from app.core.contract import number, prop
+
 
 class ThreadKind(enum.StrEnum):
     """How a thread dedups on creation (arch doc §2.4).
@@ -77,11 +79,18 @@ class OperatorKind(enum.StrEnum):
 # ---------------------------------------------------------------------------
 
 # sections.key -- opaque product-facing section identifier ("support",
-# "billing", ...). Same width class as group_memberships.group_key.
-MAX_SECTION_KEY_LEN = 100
+# "billing", ...). Same width class as group_memberships.group_key. The
+# `section_key` of section_membership_changed: the number is the event
+# contract's (deploy/contract/events.schema.json).
+MAX_SECTION_KEY_LEN = number(
+    prop("section_membership_changed", "section_key"), "maxLength",
+)
 
-# sections.label -- human-readable section name for operator UIs.
-MAX_SECTION_LABEL_LEN = 200
+# sections.label -- human-readable section name for operator UIs; the
+# event's `section_label`, the same way.
+MAX_SECTION_LABEL_LEN = number(
+    prop("section_membership_changed", "section_label"), "maxLength",
+)
 
 # threads.subject_type -- opaque product entity type ("practice", ...).
 # Comms never parses it (arch doc §2.4: subject_ref is opaque).
