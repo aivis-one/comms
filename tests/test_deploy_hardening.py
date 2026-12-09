@@ -436,7 +436,10 @@ class TestTheMachinePin:
 # a migration waits for a lock 10 s at most
 # ---------------------------------------------------------------------------
 
-_BEFORE = "0036_notification_email"
+# The base revision: the steps after it add recipient_roles, whose foreign
+# key takes a SHARE ROW EXCLUSIVE lock on recipients -- which waits for a
+# write left open there (ROW EXCLUSIVE).
+_BEFORE = "0049_email_contents"
 
 
 def _alembic(*args: str) -> subprocess.CompletedProcess[str]:
@@ -454,7 +457,7 @@ class TestMigrationLockTimeout:
             engine = get_engine()
             async with engine.connect() as holder:
                 await holder.execute(text(
-                    "LOCK TABLE notifications IN ACCESS SHARE MODE"))
+                    "LOCK TABLE recipients IN ROW EXCLUSIVE MODE"))
                 started = time.monotonic()
                 done = await asyncio.to_thread(_alembic, "upgrade", "head")
                 elapsed = time.monotonic() - started

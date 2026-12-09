@@ -133,13 +133,10 @@ jobs:
         run: pytest --collect-only -q
 
       # THE THREE PARTS (CI-2), the one place they are written. Parts 1
-      # and 2 are lists of files, by the time of each file measured in CI
-      # (the step `Suite time by file`, run #299: ~247 s and ~237 s;
-      # W5-3: tests/test_migration_chain.py, ~4 min 50 s by run #350's
-      # durations, moved from part 3 to part 2, the shorter -- run #348's
-      # parts took 6 min 33 s, 5 min 15 s and 13 min 44 s);
-      # part 3 is every other file -- `tests` without them (--ignore),
-      # so a new test file is in part 3 by itself. Held here: the parts
+      # and 2 are lists of files, the slow ones the step `Suite time by
+      # file` names, in two halves; part 3 is every other file -- `tests`
+      # without them (--ignore), so a new test file is in part 3 by
+      # itself. Held here: the parts
       # together collect as many nodes as the whole suite and share no
       # file. By count and by file, not by node id: one id is made at
       # collection from the clock (tests/test_changes_feed.py, the
@@ -149,17 +146,13 @@ jobs:
         id: parts
         env:
           PART_1: >-
-            tests/test_migration_0037.py
-            tests/test_migration_0038.py
-            tests/test_migration_0035.py
-          PART_2: >-
             tests/test_lane_wake.py
             tests/test_lane_jobs.py
             tests/test_unread_index.py
+          PART_2: >-
             tests/test_waiting_probe.py
             tests/test_h9_release.py
             tests/test_json_null.py
-            tests/test_migration_chain.py
         run: |
           set -o pipefail
           part3=tests

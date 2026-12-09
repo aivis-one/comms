@@ -8,8 +8,10 @@
 #
 # RULE: add imports as modules are created.
 # RULES (FIX TX-3), held by tests/test_migration_safety.py for every
-# migration after 0036 -- different for the two directions, because
-# alembic moves alembic_version only after the step returns:
+# migration but the base revision (0049_email_contents, which creates the
+# schema on an empty database and has no downgrade) -- different for the
+# two directions, because alembic moves alembic_version only after the
+# step returns:
 #   upgrade():   no check of existing rows under a lock that stops writes --
 #     a CHECK or FOREIGN KEY on an existing table is added NOT VALID and
 #     VALIDATEd in an autocommit_block; SET NOT NULL only after such a
@@ -21,7 +23,9 @@
 #     partial commit there leaves the stamp AHEAD of the schema, and nothing
 #     gets out of that. downgrade() is no way back on a box: a release of
 #     comms is rolled back by restoring the dump taken before it (decision
-#     of the owner, 30.11); downgrade() serves the tests of the chain.
+#     of the owner, 30.11); downgrade() serves the tests that move a
+#     database back to the base revision (tests/test_deploy_hardening.py
+#     TestMigrationLockTimeout).
 # =============================================================================
 
 import asyncio

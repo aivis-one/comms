@@ -4,9 +4,7 @@ move of the database (protocol 11.2).
 
 One line, `threads=<n> messages=<n>`, exit 0; a refusal is one line on
 stderr and exit 1, and says nothing of the database's address, user or
-password -- in either stream. The session is read only by the server. The
-count runs on 0025's schema too: tests/test_migration_chain.py counts the
-same database before and after the chain.
+password -- in either stream. The session is read only by the server.
 
 The command line runs in a subprocess, through the image's launcher
 (bin/comms): its entry calls asyncio.run, which must not run inside the

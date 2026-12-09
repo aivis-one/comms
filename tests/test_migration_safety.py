@@ -3,9 +3,9 @@
 # writes (the rule in migrations/env.py's header)
 # =============================================================================
 #
-# Every migration after 0036 (those already in main are history, not
-# checked) is RUN against a recording `op` -- upgrade() and downgrade() --
-# so SQL built by f-strings, loops and helpers is seen as it is sent:
+# Every migration but the base revision is RUN against a recording `op`
+# -- upgrade() and downgrade() -- so SQL built by f-strings, loops and
+# helpers is seen as it is sent:
 #   (a) ADD CONSTRAINT ... CHECK on a table the file did not create: NOT
 #       VALID, and VALIDATE CONSTRAINT of that name inside an
 #       autocommit_block of the same migration;
@@ -15,7 +15,9 @@
 #   (c) SET NOT NULL / op.alter_column(nullable=False) only after a
 #       validated CHECK (col IS NOT NULL) in the same migration: Postgres
 #       12+ then skips its own pass.
-# A table created in the same file has no existing rows: exempt.
+# A table created in the same file has no existing rows: exempt. So is
+# the base revision (down_revision None): it creates the schema on an
+# empty database, and has no downgrade().
 # Those rules are upgrade()'s. downgrade() has its own: NO autocommit_block
 # -- alembic moves alembic_version after the step returns, and a partial
 # commit in a downgrade leaves the stamp ahead of the schema. And what
@@ -23,8 +25,8 @@
 # constraint dropped IF EXISTS first): a failure later leaves the stamp
 # behind the schema, and upgrade runs again (migrations/env.py's header).
 #
-# MUTATIONS: a CHECK of 0037 added without NOT VALID, or its VALIDATE out
-# of the autocommit block -> TestEveryMigration red.
+# MUTATIONS: a CHECK on an existing table added without NOT VALID, or its
+# VALIDATE out of the autocommit block -> TestEveryMigration red.
 # =============================================================================
 
 import importlib.util
@@ -38,7 +40,6 @@ from typing import Any
 import pytest
 
 VERSIONS = Path(__file__).resolve().parents[1] / "migrations" / "versions"
-_HISTORY_UNTIL = 36  # in main: 0036 and before are not checked
 
 
 @dataclass
@@ -234,27 +235,21 @@ def _run(path: Path) -> list[str]:
     return found
 
 
-def uses_a_block(path: Path) -> bool:
-    """Whether upgrade() commits part of itself (an autocommit_block) --
-    the migrations tests/test_migration_0037.py re-runs after a stamp
-    left behind."""
-    return _record(path, "upgrade").blocks > 0
-
-
-def _later_migrations() -> list[Path]:
-    later = []
-    for path in sorted(VERSIONS.glob("*.py")):
-        match = re.search(r"_(\d{4})_", path.name)
-        if match and int(match.group(1)) > _HISTORY_UNTIL:
-            later.append(path)
-    return later
+def _steps() -> list[Path]:
+    """Every migration but the base revision."""
+    return [
+        path for path in sorted(VERSIONS.glob("*.py"))
+        if _load(path).down_revision is not None
+    ]
 
 
 class TestEveryMigration:
     def test_there_is_one_to_check(self) -> None:
-        assert [p.name for p in _later_migrations()]  # 0037 today
+        """The pair: the walk finds the steps, and the base is not one."""
+        assert _steps()
+        assert len(_steps()) == len(list(VERSIONS.glob("*.py"))) - 1
 
-    @pytest.mark.parametrize("path", _later_migrations(), ids=lambda p: p.name)
+    @pytest.mark.parametrize("path", _steps(), ids=lambda p: p.name)
     def test_no_pass_under_a_write_stopping_lock(self, path: Path) -> None:
         assert _run(path) == []
 
