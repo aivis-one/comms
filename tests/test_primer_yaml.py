@@ -7,9 +7,9 @@ the `comms` command (app/cli.py). What the machine's loader says of the
 file is asked of the machine itself, in CI's job `machine`
 (scripts/check_primer_yaml.py): the machine is not in comms' locks.
 
-And the contract: the seams comms gives the product, `provides`, and the
-one it takes, `requires` (W4-2), are the ones deploy/INTEGRATION.md
-section 15 describes -- both ways.
+And the seams: what comms gives the product, `provides`, and what it
+takes, `requires` (W4-2) -- each a key of `env`, under the option that
+reads it.
 
 And the hand-over (W1-2): with no env_file, a value reaches a comms
 process only through `environment:` of deploy/docker-compose.yml -- so
@@ -334,54 +334,11 @@ class TestDerived:
 
 
 # ---------------------------------------------------------------------------
-# the contract: deploy/INTEGRATION.md section 15
+# the seams in primer.yaml, as the product reads them
 # ---------------------------------------------------------------------------
-
-_DOC = (_REPO / "deploy" / "INTEGRATION.md").read_text(encoding="utf-8")
-
-
-def _section(number: str) -> str:
-    start = _DOC.index(f"\n## {number}. ")
-    end = _DOC.find("\n## ", start + 1)
-    return _DOC[start:end]
-
-
-def _block(section: str, lead: str) -> str:
-    """The paragraph of `section` that opens with `lead`, through the
-    table after it: up to the next paragraph in bold."""
-    start = section.index(lead)
-    end = section.find("\n**", start + len(lead))
-    return section[start:] if end < 0 else section[start:end]
-
-
-def _seam_rows(text: str) -> list[str]:
-    """The first column of the seams table: | `NAME` | what it is |."""
-    return re.findall(r"^\| `([A-Z][A-Z0-9_]*)` \|", text, flags=re.M)
-
-
-_GIVES = "**The seams: what comms gives the product.**"
-# Was "**The seam comms takes from the product.**": one seam until O-1.
-_TAKES = "**The seams comms takes from the product.**"
 
 
 class TestTheContract:
-    def test_the_seams_described_are_the_seams_given(self) -> None:
-        """Was read off the whole section; since W4-2 the section has a
-        second table, of the seam comms takes, so each table is read
-        under its own paragraph."""
-        rows = _seam_rows(_block(_section("15"), _GIVES))
-        assert rows  # the pair: the table is read
-        assert len(rows) == len(set(rows))
-        assert sorted(rows) == sorted(_PROVIDES)
-
-    def test_the_seam_described_is_the_seam_taken(self) -> None:
-        """Was the storage alone; O-1 added the two seams of the door of
-        the AI clients."""
-        rows = _seam_rows(_block(_section("15"), _TAKES))
-        assert rows == _REQUIRES == [
-            "PRODUCT_STORAGE_ADDRESS", "OAUTH_ISSUER", "OAUTH_RESOURCE_URL",
-        ]
-
     def test_the_seam_taken_is_a_seam_from_the_product(self) -> None:
         """W4-2, both ways: every name of `requires` is a key of `env` from
         the product, and every such key of `env` is in `requires`. Held
@@ -397,17 +354,11 @@ class TestTheContract:
         """S-1 (the machine's DM-122): the product's storage is read by the
         llm channel alone (app/core/config.py), so it is under `when: llm`
         -- with the option off the machine requires nothing of the
-        product -- and section 15 says so in its row, with the option the
-        file names. The pair: the row is read."""
+        product. Until CLEAN, section 15 of deploy/INTEGRATION.md said so
+        in its row, read here; the document is gone."""
         assert _ENV["PRODUCT_STORAGE_ADDRESS"] == {
             "source": "seam", "from": "product", "when": "llm",
         }
-        block = _block(_section("15"), _TAKES)
-        (row,) = [
-            line for line in block.splitlines()
-            if line.startswith("| `PRODUCT_STORAGE_ADDRESS` |")
-        ]
-        assert f"Under `when: {_ENV['PRODUCT_STORAGE_ADDRESS']['when']}`" in row
 
     def test_every_seam_is_a_key_of_env(self) -> None:
         assert _PROVIDES
@@ -415,33 +366,14 @@ class TestTheContract:
 
     def test_the_bot_token_is_a_seam_for_the_transition(self) -> None:
         """W2-3: the token is given for the product's Mini App sign-in until
-        Telegram's public key; the row says so and points at the marker,
-        which stands at the name in primer.yaml (one full copy)."""
-        (row,) = [
-            line for line in _section("15").splitlines()
-            if line.startswith("| `TELEGRAM_BOT_TOKEN` |")
-        ]
-        assert "public key" in row
-        assert "the seam is removed" in row
-        assert "KNOWN CEILING at this name in `primer.yaml`" in row
+        Telegram's public key; the marker stands at the name in primer.yaml
+        (one full copy). Until CLEAN, a row of deploy/INTEGRATION.md
+        section 15 pointed at it, read here; the document is gone."""
         raw = (_REPO / "primer.yaml").read_text(encoding="utf-8")
         marker = raw.index("# KNOWN CEILING (acknowledged by design -- the bot's")
         name = raw.index("  - TELEGRAM_BOT_TOKEN\n")
         assert raw.index("provides:") < marker < name
         assert raw.count("KNOWN CEILING") == 1
-
-    def test_the_reader_sees_the_machine_it_needs(self) -> None:
-        """Was test_the_reader_sees_why_the_bot_id_waits: O-1c gave the
-        key back with `secret: false`, which the machine takes from 0.1.21
-        on -- the section names it, and the wait is gone."""
-        section = _section("15")
-        assert "0.1.21 or newer" in section
-        assert "`TELEGRAM_BOT_ID` is a derived value with `secret: false`" in section
-        assert "waits for the machine" not in section
-
-    def test_the_rows_reader_sees_every_form(self) -> None:
-        text = "| `A_B` | x |\n|---|---|\n| `C` | y |\n| not `D` | z |\n"
-        assert _seam_rows(text) == ["A_B", "C"]
 
 
 # ---------------------------------------------------------------------------
