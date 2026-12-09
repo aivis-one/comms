@@ -8,7 +8,7 @@
 #       that XADDs the keys the registrar collected)
 #                               -> TestCommitted
 #   M8  a field besides the version and the key in an entry
-#                               -> TestEntry, tests/test_push_contract.py
+#                               -> TestEntry
 #   M9  the rows deleted BEFORE the XADD
 #                               -> TestFailure.test_redis_away_...
 #   M10 the rows dropped when redis refuses

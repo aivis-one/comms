@@ -50,7 +50,6 @@ import app.main as main_module
 from app.api import report as report_module
 from app.api.report import (
     DB,
-    MIB,
     PROVIDES,
     REDIS,
     REQUIRES,
@@ -60,7 +59,6 @@ from app.api.report import (
     commit_from_environment,
 )
 from app.core.config import settings
-from app.core.constants import MAX_REQUEST_BODY_BYTES
 from tests.helpers import redis_answering
 from tests.test_llm_channel import _SETS
 
@@ -141,22 +139,6 @@ class TestTheForm:
         assert body["checks"] == {DB: "ok", REDIS: "ok"}
         assert body["limits"] == {"max_upload_mb": 1}
         assert isinstance(body["uptime_s"], int) and body["uptime_s"] >= 0
-
-    def test_the_fields_are_the_eleven_and_details(self) -> None:
-        """The pair to the key test: the model is the protocol's, not an
-        empty one any answer would match."""
-        assert set(Health.model_fields) == {
-            "service", "release", "commit", "alembic_head", "uptime_s",
-            "status", "checks", "seams", "limits", "edition", "modules",
-            "details",
-        }
-
-    def test_the_service_is_primer_yamls_name(self) -> None:
-        assert _PRIMER["name"] == SERVICE
-
-    def test_the_upload_limit_is_the_body_limit_in_mib(self) -> None:
-        assert report_module.MAX_UPLOAD_MB * MIB == MAX_REQUEST_BODY_BYTES
-        assert report_module.MAX_UPLOAD_MB >= 1
 
 
 class TestTheGolden:

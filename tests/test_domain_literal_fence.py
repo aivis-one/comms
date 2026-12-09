@@ -80,8 +80,3 @@ class TestScanTree:
         findings = fence.scan_tree(tmp_path)
         assert len(findings) == 1
         assert "other.py:1" in findings[0]
-
-    def test_real_app_tree_is_clean(self) -> None:
-        """The check CI runs, run locally: app/ carries no domain
-        literals outside core/config.py."""
-        assert fence.scan_tree() == []

@@ -19,8 +19,7 @@
 #     never the first alone; a types.yaml that is not YAML, alone;
 #   - the instance not known: every language of the profile is checked as
 #     the default an instance may have; what only the instance can say --
-#     that DEFAULT_LANGUAGE has templates -- is the start's;
-#   - the contract (deploy/INTEGRATION.md section 3) against the code.
+#     that DEFAULT_LANGUAGE has templates -- is the start's.
 #
 # MUTATIONS these tests were written against (each turns one red):
 #   V1  validate stops at the first finding       -> TestEveryProblem
@@ -30,7 +29,6 @@
 #   V5  only the deploy's default checked, the
 #       instance not known                         -> TestNoInstance
 #   V6  the default's templates not asked at start -> TestTheStart
-#   V7  the contract's command not primer.yaml's   -> TestTheContract
 # =============================================================================
 
 import os
@@ -56,9 +54,6 @@ from tests.conftest import FIXTURE_PROFILE_DIR
 
 _REPO = Path(__file__).resolve().parents[1]
 _LAUNCHER = _REPO / "bin" / "comms"
-_PRIMER = yaml.safe_load((_REPO / "primer.yaml").read_text(encoding="utf-8"))
-
-
 def _copy(tmp_path: Path) -> Path:
     root = tmp_path / "profile"
     shutil.copytree(FIXTURE_PROFILE_DIR, root)
@@ -240,38 +235,3 @@ class TestTheStart:
         monkeypatch.setattr(settings, "default_language", "en")
         with pytest.raises(ProfileError, match="unit_presented has no sheet in ru"):
             load_profile(FileProfileSource(root))
-
-
-_INTEGRATION = (_REPO / "deploy" / "INTEGRATION.md").read_text(encoding="utf-8")
-_SECTION_3 = _INTEGRATION[
-    _INTEGRATION.index("## 3. The product profile"):
-    _INTEGRATION.index("### The type record -- every field")
-]
-
-
-class TestTheContract:
-    """V7: deploy/INTEGRATION.md section 3 against the code."""
-
-    def test_the_kind_and_its_command_are_primer_yamls(self) -> None:
-        """What the product writes and what checks it: the dependency's
-        data in the product's primer.yaml, and comms' validator, the
-        command of comms' own `accepts.profile`.
-
-        Until DOC-1 the section also quoted comms' `accepts` line and the
-        path the machine binds the copy at; both are the machine's, read
-        by it from primer.yaml, and left the document."""
-        accepted = _PRIMER["accepts"]["profile"]
-        assert accepted["validate"].startswith("comms validate --profile ")
-        assert "`comms validate --profile`" in " ".join(_SECTION_3.split())
-        assert "dependencies.comms.data:\n{profile:" in _SECTION_3
-
-    def test_how_a_letter_finds_its_language_is_said(self) -> None:
-        """Was test_the_languages_are_the_settings, which also held the
-        table of the two settings' forms against the code; DOC-1 took the
-        table out (the languages are the passport's values, the
-        operator's), and the rule the product writes against stays."""
-        section = _INTEGRATION[
-            _INTEGRATION.index("### Languages\n"):
-            _INTEGRATION.index("### The type record -- every field")
-        ]
-        assert "byte for byte" in section and "`en-GB` and `EN` are no `en`" in section

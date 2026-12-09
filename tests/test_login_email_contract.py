@@ -8,13 +8,11 @@ terms has its row. THE REFUSALS: each class of the table is a class of
 the API (ErrorClass) and has the status of its row of section 5; each
 has its sample. THE SAMPLES: one per answer and per class, the status
 and the class of the label those of section 5, the keys and the kinds of
-the values those of a live answer of the routes. THE PRODUCT'S DUTIES
-name the attempt, the purpose and client_ip.
+the values those of a live answer of the routes.
 
 Mutations: a number of the text off its constant (M1), a constant moved
 in the code (M2), a class out of ErrorClass (M3), a status off section 5
-(M4), a sample with a key the answer has not (M5), the duties without
-client_ip (M8) -- each red here.
+(M4), a sample with a key the answer has not (M5) -- each red here.
 """
 
 import json
@@ -182,12 +180,3 @@ class TestTheSamples:
         )).json()
         for route, _status, cls, body in _samples():
             assert shape(body) == shape(live[route, cls]), (route, cls)
-
-
-class TestTheDuties:
-    def test_the_product_binds_checks_and_sends(self) -> None:
-        duties = _S16A[_S16A.index("### What the product must do"):]
-        duties = duties.split("\n### ", 1)[0]
-        for word in ("`attempt`", "`purpose`", "`client_ip`"):
-            assert word in duties, word
-

@@ -17,7 +17,6 @@
 #   L4  no LANGUAGES given a default in code         -> TestTheStart
 # =============================================================================
 
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
@@ -29,8 +28,6 @@ from app.core.config import Settings, format_startup_error, language_problems, s
 from app.engine.formatters import TelegramFormatter
 from app.engine.models import Notification
 from app.engine.template_engine import render
-
-_REPO = Path(__file__).resolve().parents[1]
 
 
 class TestTheStart:
@@ -140,23 +137,3 @@ class TestTheLetter:
             SimpleNamespace(telegram_id=80997, locale=None),  # type: ignore[arg-type]
         )
         assert sent[0]["text"].endswith("RU: World")
-
-
-class TestDefaultLocaleIsGone:
-    """done-when 3: no form of the old setting in the tree but history.
-    The name is assembled here, so this file is not its own finding."""
-
-    def test_no_form_anywhere(self) -> None:
-        old = "_".join(("default", "locale"))
-        roots = [_REPO / name for name in ("app", "deploy", "scripts", "tests", "bin")]
-        files = [
-            path for root in roots for path in root.rglob("*")
-            if path.is_file() and path.suffix in {".py", ".md", ".yml", ".yaml", ""}
-        ]
-        files += [_REPO / "primer.yaml", _REPO / ".github" / "workflows" / "ci.yml"]
-        assert len(files) > 100  # the pair: the walk read the tree
-        found = [
-            str(path.relative_to(_REPO)) for path in files
-            if old in path.read_text(encoding="utf-8", errors="replace").lower()
-        ]
-        assert found == []

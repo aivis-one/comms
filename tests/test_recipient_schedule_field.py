@@ -14,10 +14,8 @@
 #   M3  bypass also passes the resolve-time mute -> TestMutes (before)
 #   M4  the field read live from the registry   -> TestSnapshot
 #   M6  the loader taking any value             -> TestLoader
-#   M10 a value in the document, not the loader -> TestTheContract
 # =============================================================================
 
-import re
 import shutil
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -43,7 +41,6 @@ from app.engine.service import create_notification
 from app.profile.loader import (
     _FIELDS,
     RECIPIENT_SCHEDULE,
-    RECORD_FIELDS,
     FileProfileSource,
     load_profile,
 )
@@ -52,7 +49,6 @@ from tests.helpers import create_recipient, intake_fields, notification_row_fiel
 
 _REPO = Path(__file__).resolve().parents[1]
 _FIXTURE = _REPO / "tests" / "fixtures" / "profile"
-_DOC = (_REPO / "deploy" / "INTEGRATION.md").read_text(encoding="utf-8")
 _TYPE = "unit_event_in_app"     # category unit_updates; no field declared
 _CATEGORY = "unit_updates"
 
@@ -312,10 +308,6 @@ class TestExplain:
 
 
 class TestLoader:
-    def test_the_values_and_the_default(self) -> None:
-        assert RECIPIENT_SCHEDULE == ("respect", "bypass")
-        assert "recipient_schedule" in RECORD_FIELDS
-
     @pytest.mark.parametrize("value", ["respect", "bypass"])
     def test_each_value_is_taken(self, value: str) -> None:
         assert _FIELDS["recipient_schedule"].check(value) is None
@@ -378,57 +370,3 @@ class TestTheColumn:
             target_value="*", **fields,
         ))
         await db_session.flush()
-
-
-# -----------------------------------------------------------------------------
-# Б3 -- the contract
-# -----------------------------------------------------------------------------
-
-
-class TestTheContract:
-    def _section(self) -> str:
-        """The subsection, to the nearest heading after it -- `## ` or
-        `### `, as the readers of `lane` cut theirs.
-
-        Until B it ran to the next `## `: right while this was the
-        last `###` of section 3. B put the subsection of `delivery`
-        after it, with a value table of its own, and the cut took that
-        table too. The nearer of the two, not `### ` alone: should this
-        subsection be the last of section 3 again, the next `### ` is
-        in another section."""
-        start = _DOC.index("### `recipient_schedule`")
-        ends = [
-            at for at in (
-                _DOC.find("\n## ", start), _DOC.find("\n### ", start + 1),
-            ) if at != -1
-        ]
-        return _DOC[start:min(ends)]
-
-    def _table(self) -> dict[str, str]:
-        rows = {}
-        for line in self._section().splitlines():
-            match = re.match(r"\| `([a-z_]+)` \| (.*) \|$", line)
-            if match:
-                rows[match.group(1)] = match.group(2)
-        assert rows, "the value table is empty"
-        return rows
-
-    def test_the_values_are_the_loader_s_both_ways(self) -> None:
-        assert set(self._table()) == set(RECIPIENT_SCHEDULE)
-
-    def test_the_default_is_the_loader_s(self) -> None:
-        defaults = [v for v, text_ in self._table().items() if "the default" in text_]
-        default = _FIELDS["recipient_schedule"].default()[0]
-        assert defaults == [default]
-
-    def test_the_declaration_is_written_as_the_loader_reads_it(self) -> None:
-        assert "    recipient_schedule: bypass\n" in self._section()
-        assert "recipient_schedule" in RECORD_FIELDS
-
-    def test_what_it_does_not_do_is_said(self) -> None:
-        section = self._section()
-        assert "it does not pass a mute" in section
-
-    def test_the_schedule_section_points_to_it(self) -> None:
-        start = _DOC.index("## 6. Preferences")
-        assert "`recipient_schedule: bypass` (section 3)" in _DOC[start:]

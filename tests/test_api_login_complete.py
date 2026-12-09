@@ -18,8 +18,7 @@ Telegram inside a transaction of the database; the keys fetched for every
 sign-in; each class with the status of its row of the contract's table;
 one log line per outcome, and none of the secrets in it or in an answer.
 
-Mutations M1-M12 of the gate -- each red here (and M6 in the guard,
-tests/test_login_switched_off.py).
+Mutations M1-M12 of the gate but M6 -- each red here.
 """
 
 import asyncio

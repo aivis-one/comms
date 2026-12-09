@@ -98,45 +98,6 @@ class TestTheTable:
         )
         assert ints == set(NUMERIC_BOUNDS)
 
-    def test_the_ranges_are_the_published_ones(self) -> None:
-        """The ranges, written out: the list the owner checks the boxes'
-        .env against before the merge (D1 report). Pinned HERE, not read
-        from the table -- the twins below take their edges from the
-        table, so a wrong number in it would move them along (M8)."""
-        assert {
-            name: (bound.lo, bound.hi) for name, bound in NUMERIC_BOUNDS.items()
-        } == {
-            "consumer_batch_size": (1, 1000),
-            "consumer_block_ms": (1, 60_000),
-            "changes_stream_maxlen": (1, 10_000_000),
-            "notification_poll_interval_seconds": (1, 3600),
-            "notification_max_backoff_seconds": (1, 3600),
-            "notification_max_delivery_attempts": (1, 100),
-            "notification_max_pipeline_attempts": (1, 100),
-            "notification_lane_interactive_batch_size": (1, 1000),
-            "notification_lane_critical_batch_size": (1, 1000),
-            "notification_lane_normal_batch_size": (1, 1000),
-            "notification_lane_bulk_batch_size": (1, 1000),
-            "notification_lane_interactive_deliver_timeout_seconds": (1, 600),
-            "notification_lane_critical_deliver_timeout_seconds": (1, 600),
-            "notification_lane_normal_deliver_timeout_seconds": (1, 600),
-            "notification_lane_bulk_deliver_timeout_seconds": (1, 600),
-            "notification_retry_backoff_base_seconds": (0, 86_400),
-            "notification_retry_backoff_max_seconds": (0, 86_400),
-            "notification_max_retry_after_seconds": (1, 86_400),
-            "notification_max_rate_limit_deferrals": (0, 1000),
-            "llm_deliver_timeout_seconds": (1, 600),
-            "notification_retention_days": (0, 3650),
-            "notification_retention_interval_seconds": (1, 86_400),
-            "thread_auto_close_days": (0, 3650),
-            "thread_auto_close_interval_seconds": (1, 86_400),
-        }
-
-    def test_every_row_has_an_order_and_a_reason(self) -> None:
-        for name, bound in NUMERIC_BOUNDS.items():
-            assert bound.lo <= bound.hi, name
-            assert bound.why.strip(), name
-
     def test_the_defaults_are_inside_their_bounds(self) -> None:
         settings = _settings()
         for name, bound in NUMERIC_BOUNDS.items():

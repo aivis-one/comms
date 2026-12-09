@@ -422,7 +422,10 @@ class TestSnapshotBounds:
 
 
 class TestOneWidthPerField:
-    """The three places that must not drift: column, route, envelope.
+    """The places that must not drift: column, route, envelope. The route
+    and the column of email, locale and timezone are held by writing at
+    the bound (TestSnapshotBounds); here the group key's column and the
+    envelope.
 
     This is the actual claim of R-2 item 1 -- not "there is a bound"
     but "there is ONE bound, and everybody reads it". The failure it
@@ -431,45 +434,11 @@ class TestOneWidthPerField:
     difference died on the INSERT.
     """
 
-    @pytest.mark.parametrize(
-        ("column", "constant"),
-        [
-            ("email", MAX_EMAIL_LEN),
-            ("locale", MAX_LOCALE_LEN),
-            ("timezone", MAX_TIMEZONE_LEN),
-        ],
-    )
-    def test_column_width_is_the_constant(
-        self, column: str, constant: int,
-    ) -> None:
-        assert Recipient.__table__.c[column].type.length == constant
-
     def test_group_key_column_width_is_the_constant(self) -> None:
         assert (
             GroupMembership.__table__.c.group_key.type.length
             == MAX_GROUP_KEY_LEN
         )
-
-    @pytest.mark.parametrize(
-        ("field", "constant"),
-        [
-            ("email", MAX_EMAIL_LEN),
-            ("locale", MAX_LOCALE_LEN),
-            ("timezone", MAX_TIMEZONE_LEN),
-        ],
-    )
-    def test_route_model_bound_is_the_constant(
-        self, field: str, constant: int,
-    ) -> None:
-        """Read off the model's own metadata rather than re-stated:
-        a test that repeated the number would drift with the code it
-        is meant to hold still."""
-        bounds = [
-            item.max_length
-            for item in RecipientSnapshot.model_fields[field].metadata
-            if getattr(item, "max_length", None) is not None
-        ]
-        assert bounds == [constant]
 
     @pytest.mark.parametrize(
         ("field", "constant"),

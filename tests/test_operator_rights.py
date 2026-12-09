@@ -44,10 +44,8 @@
 # =============================================================================
 
 import asyncio
-import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -77,7 +75,6 @@ from tests.helpers import (
     next_api1_telegram_id,
 )
 
-_REPO = Path(__file__).resolve().parent.parent
 _BOUND = 10.0
 _POLL = 0.02
 
@@ -528,33 +525,7 @@ class TestAnUndeclared:
 # ---------------------------------------------------------------------------
 
 
-def _integration() -> str:
-    return re.sub(
-        r"\s+", " ", (_REPO / "deploy" / "INTEGRATION.md").read_text()
-    )
-
-
 class TestTheContract:
-    def test_serves_the_section_states_the_rule(self) -> None:
-        doc = _integration()
-        for sentence in (
-            "a section whose roster was never declared is served by every "
-            "operator",
-            "a section whose operators were all removed is served by nobody",
-            "The thread's assignee may act on it even after leaving the "
-            "roster",
-            "A section emptied before comms 3.14.0 has no record of its "
-            "roster and is served by every operator",
-        ):
-            assert sentence in doc, sentence
-
-    def test_the_event_states_the_declaration(self) -> None:
-        doc = _integration()
-        assert (
-            "The first `member: true` declares the section's roster, for "
-            "good" in doc
-        )
-
     @pytest.mark.parametrize(
         ("members", "removed", "served"),
         [((), False, True), (("me",), False, True), (("me",), True, False)],

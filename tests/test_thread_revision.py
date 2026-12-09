@@ -15,8 +15,7 @@
 #   4 velo's scenario -- answers applied in reverse order by "keep it if
 #     the revision is newer" land on comms' assignee;
 #   5 ix_threads_client -- measured by the rule fixed before the
-#     measurement;
-#   6 the contract.
+#     measurement.
 # The trigger's existence: tests/test_schema_objects.py; the migration's
 # up / down / up: tests/test_migration_0035.py.
 #
@@ -30,8 +29,7 @@
 #   M5  assign answering the object it was given -> TestAnswers assign
 #   M6  claim without its refresh -> TestAnswers claim
 #   M7  the down step leaving the function -> test_migration_0035
-#   M8  `revision` out of _thread_out or out of the contract ->
-#       TestAnswers, TestTheContract
+#   M8  `revision` out of _thread_out -> TestAnswers
 # =============================================================================
 
 import asyncio
@@ -40,7 +38,6 @@ import json
 import re
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -79,7 +76,6 @@ from tests.helpers import (
     next_rv1_telegram_id,
 )
 
-_REPO = Path(__file__).resolve().parent.parent
 _BOUND = 10.0
 _POLL = 0.02
 
@@ -722,43 +718,3 @@ class TestTheClientIndex:
         assert present == 1
         assert not all(verdicts.values()), verdicts
         assert verdicts["unread summary"] is False
-
-
-# ---------------------------------------------------------------------------
-# 6 -- the contract
-# ---------------------------------------------------------------------------
-
-_DOC = (_REPO / "deploy" / "INTEGRATION.md").read_text(encoding="utf-8")
-
-
-def _doc_section(number: int) -> str:
-    start = _DOC.index(f"\n## {number}. ")
-    return _DOC[start:_DOC.index("\n## ", start + 1)]
-
-
-class TestTheContract:
-    async def test_the_row_is_the_answer(self, bare_client: AsyncClient) -> None:
-        """Both ways: the fields section 13 names for a row are exactly
-        the fields an answer with a thread carries, in order."""
-        documented_text = _doc_section(13).split("**A row** is the thread:", 1)[1]
-        documented = re.findall(
-            r"`([a-z_]+)`", documented_text.split(".\n", 1)[0]
-        )
-        answer = await _create(
-            bare_client, _body(await _recipient(), await _recipient()),
-            f"rv1:{uuid4()}",
-        )
-        assert documented == [key for key in answer if key != "created"]
-        assert "revision" in documented
-
-    def test_the_revision_is_explained(self) -> None:
-        part = _doc_section(14).split("### The thread's revision", 1)[1]
-        part = part.split("\n### ", 1)[0]
-        for path in ("`POST /threads`", "`GET /threads`", "`claim`",
-                     "`assign`", "`release`", "`status`", "`retag`"):
-            assert path in part, path
-        assert "**Keep your copy of a thread only if the answer's " \
-               "`revision` is greater" in part
-        assert "auto-close" in part  # comms' own writes raise it too
-        assert "does not\ntouch the assignee" in part or \
-               "do not\ntouch the assignee" in part

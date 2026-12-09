@@ -35,11 +35,9 @@
 # push_on adds a push_outbox row to the SAME session, so the push
 # commits with the transition or not at all, and the relay publishes it
 # only after the commit (app/transport/push_relay.py). A transition
-# point that forgot to record would forget its push too -- the fence
-# that holds every point to this module (tests/test_transition_journal.py,
-# TestEveryPointRecords) holds the push with it. Channel and gate rows
-# never push; neither does a delivery closed by a mass transition: the
-# job's outcome that follows is its own row.
+# point that forgot to record would forget its push too. Channel and
+# gate rows never push; neither does a delivery closed by a mass
+# transition: the job's outcome that follows is its own row.
 # =============================================================================
 
 import asyncio

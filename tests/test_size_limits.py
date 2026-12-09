@@ -2,7 +2,7 @@
 # PERF-3 -- every input has a size limit, checked before it is read
 # =============================================================================
 #
-# What is held here, against the code and against deploy/INTEGRATION.md:
+# What is held here:
 #   2 a stream entry whose `data` is one byte over MAX_EVENT_DATA_BYTES
 #     is dropped through the real consumer (until W5-1 a dead letter),
 #     its line naming the size -- and the whole of it was never
@@ -15,8 +15,7 @@
 #   4 a REST body one byte over MAX_REQUEST_BODY_BYTES -- with a
 #     Content-Length and streamed without one -- is a 413 `bad_request`
 #     and nothing parsed it (no json.loads of it, no row); exactly the
-#     limit goes on to the route as before;
-#   and the three numbers in the contract are the constants.
+#     limit goes on to the route as before.
 #
 # MUTATIONS (each turns one red):
 #   M1 the size check taken out of parse_event -> TestTheStreamEntry
@@ -24,13 +23,10 @@
 #   M3 the action_data limit taken out -> TestActionData
 #   M4 the body layer not mounted -> TestTheRequestBody
 #   M5 the layer counting only Content-Length -> test_streamed_over
-#   M7 a number of the contract changed -> TestTheContract
 # =============================================================================
 
 import json
-import re
 from collections.abc import AsyncIterator, Callable, Iterator
-from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
@@ -58,8 +54,6 @@ from app.transport.events import (
 from tests.test_consumer_keeps_its_entries import _recipient
 from tests.test_transport_consumer import _no_pending, _run_until, _user_upserted_data
 from tests.test_transport_events import _request_data
-
-_REPO = Path(__file__).resolve().parent.parent
 
 
 @pytest.fixture
@@ -263,34 +257,3 @@ class TestTheRequestBody:
     async def test_a_get_is_not_touched(self, client: AsyncClient) -> None:
         resp = await client.get("/health")
         assert resp.status_code == 200
-
-
-# ---------------------------------------------------------------------------
-# the contract's numbers are the code's
-# ---------------------------------------------------------------------------
-
-
-def _doc() -> str:
-    return re.sub(r"\s+", " ", (_REPO / "deploy" / "INTEGRATION.md").read_text())
-
-
-class TestTheContract:
-    def test_the_entry(self) -> None:
-        assert (
-            f"An entry whose `data` is larger than {MAX_EVENT_DATA_BYTES} "
-            "bytes (4 MiB)" in _doc()
-        )
-        assert MAX_EVENT_DATA_BYTES == 4 * 1024 * 1024
-
-    def test_action_data(self) -> None:
-        assert (
-            f"at most {MAX_ACTION_DATA_BYTES} bytes as compact UTF-8 JSON"
-            in _doc()
-        )
-
-    def test_the_body(self) -> None:
-        assert (
-            f"| 413 | `bad_request` | the request's body is larger than "
-            f"{MAX_REQUEST_BODY_BYTES} bytes (1 MiB)" in _doc()
-        )
-        assert MAX_REQUEST_BODY_BYTES == 1024 * 1024

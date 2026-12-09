@@ -111,9 +111,7 @@ class NoIdToken:
 @dataclass(frozen=True)
 class Exchanged:
     """The exchange's answer: its id_token and the whole answer as a JSON
-    object (the bot's right reads its `scope`). Kept out of the repr.
-    Named `answer`, not `body`: tests/test_g1_hygiene.py watches every
-    read of a letter's field names in app/ by name."""
+    object (the bot's right reads its `scope`). Kept out of the repr."""
 
     id_token: str = field(repr=False)
     answer: dict[str, Any] = field(repr=False)

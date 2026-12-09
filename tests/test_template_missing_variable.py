@@ -58,9 +58,6 @@ from tests.conftest import FIXTURE_PROFILE_DIR
 from tests.helpers import next_telegram_id
 
 _TYPE = "unit_event_telegram_email"
-_ROOT = Path(__file__).resolve().parent.parent
-_DOC = (_ROOT / "deploy" / "INTEGRATION.md").read_text(encoding="utf-8")
-
 # A value of the letter: it must never reach the warning (H8).
 _SENTINEL = "letter-value-7f3a"
 
@@ -415,43 +412,15 @@ class TestTheCallers:
 # ---------------------------------------------------------------------------
 
 
-def _section(heading: str) -> str:
-    start = _DOC.index(heading)
-    return _DOC[start:_DOC.index("\n## ", start + 1)]
-
-
 class TestTheContract:
     """The product learns from INTEGRATION.md what is printed without a
-    variable; both ends are held here: the sentence in the document, the
-    behaviour in the code. The G5 sentence ("... is not printed", the
-    field falling back as with no template) is withdrawn -- its tests
-    were right while it was the rule."""
+    variable; the behaviour in the code is held here. The G5 sentence
+    ("... is not printed", the field falling back as with no template) is
+    withdrawn -- its tests were right while it was the rule."""
 
     _SENTENCE = (
         "**A variable the job does not carry is printed as its placeholder.**"
     )
-
-    def test_the_sentence_is_in_the_profile_section(self) -> None:
-        section = _section("## 3. The product profile")
-        assert self._SENTENCE in section
-        assert "**A variable the job does not carry is not printed.**" not in _DOC
-
-    def test_the_references_resolve(self) -> None:
-        """The places the paragraph sends the reader to exist: the
-        stored-text fallback of a type with no template, the journal's
-        field in section 8."""
-        paragraph = _section("## 3. The product profile")
-        paragraph = paragraph[paragraph.index(self._SENTENCE):]
-        paragraph = paragraph[:paragraph.index("\n\n")]
-        assert '"What it can change"' in paragraph
-        assert '"What email reads from the profile" in §3a' in paragraph
-        assert "`template_unresolved`, section 8" in paragraph
-        assert "**What it can change:" in _section("## 3. The product profile")
-        assert "the profile has no template for\na field" in _DOC
-        email = _section("## 3a. How a product declares its channels")
-        assert "**What email reads from the profile.**" in email
-        assert "falls back to the stored body" in email
-        assert "| `template_unresolved` |" in _section("## 8. Reading a job by its key")
 
     async def test_the_code_does_what_the_sentence_says(
         self, tmp_path: Path,

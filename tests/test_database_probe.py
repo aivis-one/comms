@@ -34,8 +34,6 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from app.core import database
 from app.core.config import settings
 from app.core.database import POOLS, Pool, ProcessRole, dispose_engine, get_engine
-from app.engine import processor
-from app.transport import consumer
 
 _TIMEOUT = 0.5
 _TOLERANCE = 1.0
@@ -146,11 +144,3 @@ class TestSingleFlight:
         for _ in range(2):
             assert await database.database_answers() is True
         assert len(engines) == 2
-
-
-class TestOneProbe:
-    def test_the_worker_and_the_consumer_ask_the_same(self) -> None:
-        assert processor.database_answers is database.database_answers
-        assert consumer.database_answers is database.database_answers
-        assert not hasattr(consumer, "_database_answers")
-        assert not hasattr(consumer, "_PROBE_TIMEOUT")

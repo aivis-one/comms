@@ -91,8 +91,7 @@ _VALID_LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
 
 # Provider base addresses per region. Here and nowhere else: this file
 # is the single exemption of the domain-literal fence. Keys are the
-# closed set validated in app/core/channels.py (EMAIL_REGIONS) -- a test
-# pins the two sides together.
+# closed set validated in app/core/channels.py (EMAIL_REGIONS).
 _EMAIL_API_BASE_URLS = {
     "eu": "https://api.eu.mailgun.net",
     "us": "https://api.mailgun.net",

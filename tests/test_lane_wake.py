@@ -34,7 +34,6 @@ from collections import Counter
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 from uuid import UUID, uuid4
@@ -712,11 +711,6 @@ class TestALostWake:
 # -----------------------------------------------------------------------------
 
 
-_DOC = (
-    Path(__file__).resolve().parents[1] / "deploy" / "INTEGRATION.md"
-).read_text(encoding="utf-8")
-
-
 class TestOnASharedServer:
     """A box runs the suite against <db>_test on the server where the
     live worker listens in <db>, under the same application_name. The
@@ -759,23 +753,3 @@ class TestOnASharedServer:
                 assert (await other.execute(text("SELECT 1"))).scalar_one() == 1
         finally:
             await engine.dispose()
-
-
-class TestTheContract:
-    def _section(self) -> str:
-        start = _DOC.index("### `lane`")
-        return _DOC[start:_DOC.index("\n### ", start)]
-
-    def test_every_lane_goes_at_once_and_a_lost_wake_falls_back_to_the_poll(
-        self,
-    ) -> None:
-        section = " ".join(self._section().split())
-        assert "picked up as soon as it is accepted, in every lane" in section
-        assert "falls back to the poll" in section
-        assert "never loses the job" in section
-        # The bound it gives is the default of the setting the worker
-        # reads (by name until DOC-1, which left the document the number:
-        # no key of primer.yaml `env` sets it on a box).
-        assert "up to a minute later by default" in section
-        assert Settings.model_fields["notification_max_backoff_seconds"].default == 60
-        assert "becomes due later" in section

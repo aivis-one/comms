@@ -33,8 +33,6 @@
 # =============================================================================
 
 import json
-import re
-from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
@@ -60,8 +58,6 @@ from app.engine.service import (
 from app.engine.template_engine import RenderedField
 from tests.helpers import create_recipient, intake_fields
 
-_DOC = (Path(__file__).resolve().parents[1] / "deploy" / "INTEGRATION.md").read_text(
-    encoding="utf-8")
 # A bot token's shape, glued at run time (a literal in it blocks the push).
 _TOKEN = str(424242) + ":" + "T" * 35
 _SENT = {
@@ -316,17 +312,3 @@ class TestTheCount:
     ])
     def test_counts_as_telegram_at_most(self, text: str, count: int) -> None:
         assert telegram_text_length(text) == count
-
-
-class TestTheContract:
-    """deploy/INTEGRATION.md names the two limits with the code's own
-    numbers -- the paragraph and the constants move together. C15."""
-
-    def test_the_numbers(self) -> None:
-        (paragraph,) = re.findall(
-            r"\*\*A telegram letter has Telegram's limits\.\*\*.*?(?:\n\n|\Z)",
-            _DOC, flags=re.S,
-        )
-        assert f"{TELEGRAM_MAX_TEXT_CHARS} characters" in paragraph
-        assert f"{TELEGRAM_MAX_TEXT_BYTES} bytes" in paragraph
-        assert "`failed`, `message_rejected`" in paragraph

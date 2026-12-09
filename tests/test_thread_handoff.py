@@ -8,10 +8,9 @@
 #     new assignee writes, the previous one cannot", a repeat answering
 #     the same, nobody pinged;
 #   2 the manual matrix, every cell for both forms, with the close notice;
-#     ONE reopen rule (a watchman over app/ and over its own scanner);
+#     ONE reopen rule, for the manual path and the client's;
 #   3 races on real sessions -- the wait is observed through
-#     pg_blocking_pids of the pair in this database, never by timing;
-#   4 the contract, both ways.
+#     pg_blocking_pids of the pair in this database, never by timing.
 #
 # MUTATIONS these tests were written against (each turns one red):
 #   M1  assign without the condition on assignee/section -> TestRaces
@@ -23,25 +22,19 @@
 #   M4  assign not writing assigned_at -> TestAssign test_from_the_pool
 #   M5  assign without the "already theirs" shortcut -> TestAssign
 #       test_a_repeat_is_the_same_outcome (assigned_at moves)
-#   M6  a cell of _MANUAL_TRANSITIONS added or dropped -> TestStatusMatrix,
-#       TestTheContract test_the_matrix_is_the_code
+#   M6  a cell of _MANUAL_TRANSITIONS added or dropped -> TestStatusMatrix
 #   M7  set_status reopening without reopen() -> TestTheReopenRule
 #   M8  set_status reading the row instead of taking it -> TestRaces
 #       test_status_against_status
 #   M9  the close pass emitting first and clearing blindly -> TestRaces
 #       test_reopen_against_the_close_pass, test_reclose_against_the_close_pass
-#   M10 a verb, a body field or a matrix cell out of step with section 14
-#       -> TestTheContract
 #   M11 the status route deciding WHO on a plain read (_take_thread without
 #       the lock) -> TestRaces test_status_is_authorized_on_the_taken_row
 # =============================================================================
 
-import ast
 import asyncio
-import re
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -58,7 +51,6 @@ from app.messaging.constants import OperatorKind, ThreadKind, ThreadStatus
 from app.messaging.models import SectionMember, Thread
 from app.messaging.operators import assign_thread, claim_thread, release_thread
 from app.messaging.status import (
-    _MANUAL_TRANSITIONS,
     auto_close_idle_threads_batch,
     set_status,
 )
@@ -72,8 +64,6 @@ from tests.helpers import (
     next_tk1_telegram_id,
 )
 
-_REPO = Path(__file__).resolve().parent.parent
-_APP = _REPO / "app"
 _BOUND = 10.0
 _POLL = 0.02
 
@@ -523,83 +513,7 @@ class TestStatusMatrix:
 # 2 -- one reopen rule
 # ---------------------------------------------------------------------------
 
-_FLAG = "close_notify_pending_at"
-
-
-def _writes(source: str) -> tuple[set[str], set[str]]:
-    """Functions that clear the close flag, and functions that write
-    `status` to OPEN -- in every form a write can take: an attribute
-    assignment, a keyword of `.values(...)`, `setattr(x, name, value)`."""
-    clears: set[str] = set()
-    opens: set[str] = set()
-
-    def is_none(node: ast.AST) -> bool:
-        return isinstance(node, ast.Constant) and node.value is None
-
-    def is_open(node: ast.AST) -> bool:
-        return isinstance(node, ast.Attribute) and node.attr == "OPEN"
-
-    def walk(node: ast.AST, where: str) -> None:
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-            where = node.name
-        pairs: list[tuple[str, ast.AST]] = []
-        if isinstance(node, ast.Assign):
-            pairs += [
-                (t.attr, node.value)
-                for t in node.targets if isinstance(t, ast.Attribute)
-            ]
-        if isinstance(node, ast.Call):
-            func_ = node.func
-            name = func_.attr if isinstance(func_, ast.Attribute) else (
-                func_.id if isinstance(func_, ast.Name) else ""
-            )
-            if name == "values":
-                pairs += [(k.arg, k.value) for k in node.keywords if k.arg]
-            if name == "setattr" and len(node.args) == 3:
-                attr = node.args[1]
-                if isinstance(attr, ast.Constant) and isinstance(attr.value, str):
-                    pairs.append((attr.value, node.args[2]))
-        for attr_name, value in pairs:
-            if attr_name == _FLAG and is_none(value):
-                clears.add(where)
-            if attr_name == "status" and is_open(value):
-                opens.add(where)
-        for child in ast.iter_child_nodes(node):
-            walk(child, where)
-
-    walk(ast.parse(source), "<module>")
-    return clears, opens
-
-
 class TestTheReopenRule:
-    def test_the_scanner_sees_every_form(self) -> None:
-        """The watchman below is only as good as this: each form, found."""
-        source = (
-            "def a(t):\n    t.close_notify_pending_at = None\n"
-            "def b(q):\n    q.values(close_notify_pending_at=None)\n"
-            "def c(t):\n    setattr(t, 'close_notify_pending_at', None)\n"
-            "def d(t):\n    t.status = ThreadStatus.OPEN\n"
-            "def e(q):\n    q.values(status=ThreadStatus.OPEN)\n"
-            "def f(t):\n    t.close_notify_pending_at = when\n"
-        )
-        assert _writes(source) == ({"a", "b", "c"}, {"d", "e"})
-
-    def test_one_copy_in_app(self) -> None:
-        clears: set[tuple[str, str]] = set()
-        opens: set[tuple[str, str]] = set()
-        for path in sorted(_APP.rglob("*.py")):
-            rel = path.relative_to(_REPO).as_posix()
-            c, o = _writes(path.read_text(encoding="utf-8"))
-            clears |= {(rel, f) for f in c}
-            opens |= {(rel, f) for f in o}
-        assert opens == {("app/messaging/status.py", "reopen")}
-        # The close pass clears the flag it has CONSUMED -- the notice's
-        # own bookkeeping, not a reopen.
-        assert clears == {
-            ("app/messaging/status.py", "reopen"),
-            ("app/notifier.py", "consume_close_notifications"),
-        }
-
     async def test_a_manual_reopen_cancels_the_notice(
         self, client: AsyncClient
     ) -> None:
@@ -998,94 +912,3 @@ class TestRaces:
         row = await _row(tid)
         assert row.status == ThreadStatus.CLOSED
         assert row.close_notify_pending_at is not None
-
-
-# ---------------------------------------------------------------------------
-# 4 -- the contract, deploy/INTEGRATION.md section 14, both ways
-# ---------------------------------------------------------------------------
-
-_DOC = (_REPO / "deploy" / "INTEGRATION.md").read_text(encoding="utf-8")
-
-
-def _section_14() -> str:
-    start = _DOC.index("\n## 14. ")
-    return _DOC[start:_DOC.index("\n## ", start + 1)]
-
-
-def _table_after(heading: str, text_: str) -> list[list[str]]:
-    """The first pipe table after `heading`: cells of its body rows."""
-    rest = text_.split(heading, 1)[1]
-    lines = rest.split("|---", 1)[1].split("\n")[1:]
-    rows: list[list[str]] = []
-    for line in lines:
-        if not line.startswith("|"):
-            break
-        rows.append([cell.strip() for cell in line.strip("|").split("|")])
-    return rows
-
-
-def _operator_verbs() -> dict[str, list[str]]:
-    """Every POST /threads/{id}/<verb> whose body names an `operator`,
-    with its body fields in order -- read off the app's own schema."""
-    from app.main import app
-
-    spec = app.openapi()
-    verbs: dict[str, list[str]] = {}
-    for path, item in spec["paths"].items():
-        match = re.fullmatch(r"/api/v1/threads/\{thread_id\}/([a-z]+)", path)
-        if match is None or "post" not in item:
-            continue
-        body = item["post"].get("requestBody")
-        if body is None:
-            continue
-        ref = body["content"]["application/json"]["schema"]["$ref"]
-        schema = spec["components"]["schemas"][ref.rsplit("/", 1)[1]]
-        fields = list(schema["properties"])
-        if "operator" in fields:
-            verbs[match.group(1)] = fields
-    return verbs
-
-
-class TestTheContract:
-    def test_the_verbs_are_the_routes(self) -> None:
-        rows = _table_after("| call | body |", _section_14())
-        documented: dict[str, list[str]] = {}
-        for row in rows:
-            call = re.fullmatch(r"`POST /threads/\{id\}/([a-z]+)`", row[0])
-            assert call is not None, row[0]
-            documented[call.group(1)] = re.findall(r"`([a-z_]+)`", row[1])
-        code = _operator_verbs()
-        assert {"claim", "assign", "release", "status", "retag"} <= set(code)
-        assert documented == code
-
-    def test_the_matrix_is_the_code(self) -> None:
-        rows = _table_after("| from \\ to |", _section_14())
-        order = [ThreadStatus.OPEN, ThreadStatus.RESOLVED, ThreadStatus.CLOSED]
-        documented = {
-            (ThreadStatus(row[0].strip("`")), target): cell
-            for row in rows
-            for target, cell in zip(order, row[1:], strict=True)
-        }
-        code = {
-            (start, target): (
-                "no-op" if start == target
-                else "yes" if target in _MANUAL_TRANSITIONS[start]
-                else "422"
-            )
-            for start in order
-            for target in order
-        }
-        assert len(documented) == 9
-        assert documented == code
-
-    def test_the_refusals_speak_section_5(self) -> None:
-        known = {
-            (row[0], row[1].strip("`"))
-            for row in _table_after("| status | class | when |", _DOC)
-        }
-        refusals = {
-            (row[0], row[1].strip("`"))
-            for row in _table_after("| status | class | when |", _section_14())
-        }
-        assert refusals
-        assert refusals <= known

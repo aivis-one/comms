@@ -1,8 +1,8 @@
 """A-4: POST /api/v1/login/email/start and /complete (app/api/login_email.py).
 
 The suite's application has the router included for a test (the option
-is off in its environment); the flag's own inclusion is held by the
-guard of v4.0.1 and its twins (tests/test_login_switched_off.py).
+is off in its environment; every route of the option absent then:
+tests/test_options_off.py).
 
 START: 202 with the attempt and its term, the same for a locked address;
 429 rate_limited with an honest Retry-After; every rule of the body a

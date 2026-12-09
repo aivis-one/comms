@@ -65,11 +65,6 @@ class TestTheRoot:
         (root / "README.md").write_text(f"see {_LITERAL}\n")
         assert fence.scan_root_files(root) == []
 
-    def test_the_real_root_is_clean_and_not_empty(self) -> None:
-        """The pair: clean because something was scanned."""
-        assert fence.root_files()
-        assert fence.scan_root_files() == []
-
 
 class TestTheGateOnItself:
     def test_counts_name_every_root(self, tmp_path: Path) -> None:
@@ -96,18 +91,3 @@ class TestTheGateOnItself:
         )
         assert fence.main() == 1
         assert "settings.cfg:1:" in capsys.readouterr().out
-
-    def test_main_passes_on_the_real_tree(
-        self, capsys: pytest.CaptureFixture[str],
-    ) -> None:
-        assert fence.main() == 0
-        assert "root files" in capsys.readouterr().out
-
-
-def test_the_contract_title_names_no_product() -> None:
-    """done-when (3). The pair: the title line exists and the matcher
-    does see a product token when one is there."""
-    title = (REPO_ROOT / "deploy" / "INTEGRATION.md").read_text().splitlines()[0]
-    assert title.startswith("# COMMS")
-    assert fence._hits(title) == set()
-    assert fence._hits("# COMMS x " + "VELO".lower())

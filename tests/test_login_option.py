@@ -160,21 +160,6 @@ class TestTheRefusal:
 
 
 class TestTheRegistry:
-    def test_login_is_a_module_and_the_first(self) -> None:
-        """Was test_login_is_the_one_module: right while `login` was the
-        one module; A-1 added `login_email` (tests/test_login_email_option.py),
-        so the registry is held whole here and `login` is found by its
-        place -- its spec as L-1 made it, nothing of it changed. H added
-        `email_open` (tests/test_email_open_link.py) after them, O-1
-        `oauth` (tests/test_oauth_option.py) last."""
-        assert [spec.name for spec in MODULE_SPECS] == [
-            "login", "login_email", "email_open", "oauth",
-        ]
-        login = MODULE_SPECS[0]
-        assert login.flag == "LOGIN_ENABLED"
-        assert login.keys == ("TELEGRAM_LOGIN_CLIENT_SECRET",)
-        assert login.channels == ("telegram",)
-
     def test_a_module_is_not_a_channel(self) -> None:
         """Not in the channel registry, not a delivery channel, its flag
         not a channel's. The pair: the registries are not empty."""

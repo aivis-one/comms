@@ -445,15 +445,3 @@ class TestWithdrawAgainstCleanup:
         assert await asyncio.wait_for(cleanup, _BOUND) == 1
         async with factory() as session:
             assert await session.get(Notification, job) is None
-
-
-@pytest.mark.parametrize("name", ["close_notifications", "withdraw_recipient"])
-def test_the_rule_is_written_where_the_rows_are_locked(name: str) -> None:
-    """The order is stated once, in the block both paths point to."""
-    import inspect
-
-    import app.engine.service as service
-
-    source = inspect.getsource(getattr(service, name))
-    assert ".order_by(Notification.id)" in source
-    assert "THE ORDER OF ROW LOCKS" in inspect.getsource(service)

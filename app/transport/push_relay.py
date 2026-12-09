@@ -16,8 +16,7 @@
 # lead the product to the same read of the current truth (spec §7.2),
 # and the relay needs no ordering and no deduplication beyond
 # collapsing the keys of one batch. The fields are written once, in
-# deploy/INTEGRATION.md section 10, and held to PUSH_FIELDS by
-# tests/test_push_contract.py.
+# deploy/INTEGRATION.md section 10.
 #
 # ONE TICK, THREE STEPS, NO TRANSACTION ACROSS REDIS:
 #   1. read a batch of committed rows with their keys (a short read --

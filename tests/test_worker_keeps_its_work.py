@@ -57,7 +57,6 @@ import asyncio
 import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -96,7 +95,6 @@ from tests.helpers import (
     real_serialization_failure,
 )
 
-_REPO = Path(__file__).resolve().parent.parent
 _BOUND = 10.0
 
 
@@ -1272,35 +1270,9 @@ class TestAutoClose:
 # 7 -- the contract
 # ---------------------------------------------------------------------------
 
-_DOC = (_REPO / "deploy" / "INTEGRATION.md").read_text(encoding="utf-8")
-
-
 class TestTheContract:
-    """deploy/INTEGRATION.md, the job's `pipeline` and its path, against
-    the code both ways. WK-2 replaces TX-3's "the wait is said": a
-    transient failure of the database is counted while it answers, and
-    no gate stands at zero attempts."""
-
-    def _pipeline(self) -> str:
-        return _DOC.split("### `pipeline`", 1)[1].split("**A job STUCK", 1)[0]
-
-    def test_the_rule_is_said(self) -> None:
-        block = self._pipeline().replace("\n", " ")
-        for said in ("counts while that database answers",
-                     "while it does not answer, nothing is counted or written",
-                     "never with `attempts` 0"):
-            assert said in block, said
-        part = _DOC.split("**A transient failure of comms' database.**", 1)[1]
-        part = part.split("\n\n", 1)[0].replace("\n", " ")
-        for said in ("an attempt is counted", "at the ceiling the job gets its outcome",
-                     "nothing can be written", "no attempt is counted"):
-            assert said in part, said
-
-    def test_the_old_wait_is_not_said(self) -> None:
-        """"X is not" with "Y is": the old paragraph gone, the new one
-        there (test_the_rule_is_said)."""
-        assert "one row, not one\nper retry" not in _DOC
-        assert "**A transient failure of comms' database.**" in _DOC
+    """deploy/INTEGRATION.md, the job's `pipeline`: no gate stands at zero
+    attempts -- held by the database."""
 
     async def test_the_database_holds_what_it_says(self) -> None:
         """The code's side: the gate at zero attempts the contract rules

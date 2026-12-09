@@ -453,7 +453,7 @@ class TestTheApi:
 
 async def test_off_the_api_has_no_such_route(client: AsyncClient) -> None:
     """The suite's application, built with the option off: no route
-    (tests/test_oauth_switched_off.py holds the table)."""
+    (tests/test_options_off.py holds every route of the option)."""
     assert (await client.get("/api/v1/oauth/keys")).status_code == 404
 
 

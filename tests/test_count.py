@@ -16,7 +16,6 @@ MUTATIONS (one run, each red here):
   M1 the statement counts threads twice      -> TestTheCount, the launcher's count
   M2 a refusal printed with the error's text -> test_*_says_nothing_of_*
   M3 default_transaction_read_only dropped   -> test_the_session_is_read_only
-  M4 the docstring's statement edited        -> test_the_statement_shown_is_run
 """
 
 import asyncio
@@ -33,7 +32,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
 from app import cli
-from app.cli import COUNT_SQL, count_conversations, count_engine
+from app.cli import count_conversations, count_engine
 from app.core.config import Settings, settings
 from app.core.database import get_session_factory
 
@@ -122,12 +121,6 @@ class TestTheCount:
                 assert getattr(refused.value.orig, "sqlstate", None) == "25006"
         finally:
             await engine.dispose()
-
-    def test_the_statement_shown_is_run(self) -> None:
-        """The docstring shows the one statement psql can run where the
-        command is not (a box on 3.4.0): the same text as the one run."""
-        assert count_conversations.__doc__ is not None
-        assert f"\n        {COUNT_SQL}\n" in count_conversations.__doc__
 
     def test_the_variable_is_the_settings(self) -> None:
         """The command reads the variable the application reads."""

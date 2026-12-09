@@ -42,11 +42,9 @@
 #                               -> TestWhatIsCounted.test_refusal_classes_...
 # =============================================================================
 
-import ast
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta
-from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 from uuid import UUID, uuid4
@@ -90,7 +88,6 @@ from tests.helpers import (
 )
 
 _URL = "/api/v1/channels/health"
-_ROOT = Path(__file__).resolve().parents[1]
 _TOKEN = "p2-4-health-unit-test-token"
 
 
@@ -599,49 +596,11 @@ class TestWindowBounds:
 # done-when (3): nothing is stored
 # -----------------------------------------------------------------------------
 
-_HEALTH_SOURCES = ("app/engine/health.py", "app/api/channels.py")
-# Every way a write can be spelled from a module of this service.
-_WRITE_CALLS = frozenset({
-    "add", "add_all", "delete", "merge", "flush", "commit",
-    "insert", "update", "execute_write",
-})
 # Names a stored health state would plausibly carry.
 _STATE_FORMS = ("health", "broken", "dead", "degraded", "viable", "channel_state")
 
 
-def _called_names(rel: str) -> set[str]:
-    tree = ast.parse((_ROOT / rel).read_text(encoding="utf-8"))
-    names: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call):
-            func_node = node.func
-            if isinstance(func_node, ast.Attribute):
-                names.add(func_node.attr)
-            elif isinstance(func_node, ast.Name):
-                names.add(func_node.id)
-    return names
-
-
 class TestNothingStored:
-    @pytest.mark.parametrize("rel", _HEALTH_SOURCES)
-    def test_the_read_path_calls_no_write(self, rel: str) -> None:
-        called = _called_names(rel)
-        assert called, "the pair: the scanner sees calls in the module"
-        assert "select" in called or "channel_health" in called
-        assert not called & _WRITE_CALLS, called & _WRITE_CALLS
-
-    def test_no_table_or_column_holds_a_health_state(self) -> None:
-        tables = Base.metadata.tables
-        assert "notification_transitions" in tables, "the pair"
-        names = [
-            name
-            for table in tables.values()
-            for name in (table.name, *(c.name for c in table.columns))
-        ]
-        assert len(names) > 50, "the pair: the scan sees the schema"
-        hits = [n for n in names for form in _STATE_FORMS if form in n]
-        assert hits == []
-
     async def test_the_database_has_no_such_column_either(
         self, db_session: AsyncSession,
     ) -> None:

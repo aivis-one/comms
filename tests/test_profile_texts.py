@@ -10,8 +10,7 @@ every type and channel the set has templates of, or the start refuses
 naming each -- and without a set the profile's rule alone holds. VALIDATE:
 --texts alone (no profile: types not asked), --profile with --texts, the
 profile alone as before, neither a wrong command line. THE LETTER of the
-sign-in (A-3) is checked on the templates in effect. THE IMAGE STEP of CI
-runs the set's validator as the machine does.
+sign-in (A-3) is checked on the templates in effect.
 
 Mutations: the set not read (M1), merged (M2), no refusal of both (M3),
 the overlay over templates/ (M4), no coverage, by type only, without the
@@ -43,7 +42,6 @@ from app.profile.loader import (
     validate_texts,
 )
 from app.profile.registry import registry
-from tests.test_deploy_hardening import _CI, _image_runs
 from tests.test_login_letter import _SHEETS, _TYPE
 
 _REPO = Path(__file__).resolve().parents[1]
@@ -404,21 +402,3 @@ class TestTheLetter:
         bare = _write(tmp_path / "bare", _full())
         with pytest.raises(ProfileError, match=re.escape("login.email_code")):
             deploy(templates_texts_dir=str(bare))
-
-
-class TestTheImageStep:
-    def test_the_set_is_validated_as_the_machine_does(self) -> None:
-        """The command of `accepts.texts`, read from primer.yaml, <dir>
-        the copy's path, no network, no capability, nothing of the
-        instance but the path -- in the runtime image."""
-        step = _CI.split("- name: The image has the comms command", 1)[1]
-        step = step.split("\n      - name:", 1)[0]
-        assert "['accepts']['texts']['validate']" in step
-        (stage, run), = [
-            (s, r) for s, r in _image_runs(_CI) if "${texts_validate//<dir>/" in r
-        ]
-        assert stage == "runtime"
-        assert "--network none" in run and "--cap-drop ALL" in run
-        assert "-e TEMPLATES_TEXTS_DIR=/primer/data/texts" in run
-        assert "tests/fixtures/profile/templates:/primer/data/texts:ro" in run
-        assert not re.search(r"-e (?!TEMPLATES_TEXTS_DIR=)", run), run

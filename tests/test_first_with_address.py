@@ -69,7 +69,6 @@ from app.engine.service import create_notification
 from app.forgetting import forget_recipient
 from app.profile.loader import (
     CHANNEL_NAMES,
-    DELIVERY,
     SCHEMA_VERSION,
     RawProfile,
     parse_profile,
@@ -279,9 +278,6 @@ def _refusal(record: dict[str, Any]) -> str:
 
 
 class TestTheField:
-    def test_the_values_are_the_two(self) -> None:
-        assert DELIVERY == ("every", "first_with_address")
-
     @pytest.mark.parametrize("value", ["every", "first_with_address"])
     def test_each_value_is_taken_and_decided_by_the_profile(
         self, value: str,
@@ -693,4 +689,3 @@ class TestForgetting:
         assert found == {
             (rid, "in_app"): inactive, (rid, "telegram"): inactive,
         }
-

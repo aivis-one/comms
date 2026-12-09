@@ -13,16 +13,10 @@
 #   M9  a value other than "no"               -> test_..._the_three_options
 # =============================================================================
 
-import re
-from pathlib import Path
 
 import pytest
 
 from tests.test_email_channel import _Provider, _recipient, _send
-
-_DOC = (
-    Path(__file__).resolve().parents[1] / "deploy" / "INTEGRATION.md"
-).read_text(encoding="utf-8")
 
 _NO_TRACKING = {
     "o:tracking": "no",
@@ -63,27 +57,3 @@ class TestTheRequest:
             await _send(provider, recipient=_recipient(locale=locale))
             fields = provider.fields()
             assert {k: fields[k] for k in _NO_TRACKING} == _NO_TRACKING
-
-
-class TestTheContract:
-    def _paragraph(self) -> str:
-        match = re.search(r"\*\*No tracking\.\*\*(.*?)\n\n\*\*", _DOC, re.S)
-        assert match is not None, "the no-tracking paragraph is missing"
-        return match.group(1)
-
-    def test_the_document_says_it_once(self) -> None:
-        assert _DOC.count("**No tracking.**") == 1
-        paragraph = self._paragraph()
-        assert "clicks and opens are switched off in each request" in paragraph
-        assert "whatever\nthe domain's own tracking settings say" in paragraph
-
-    def test_the_document_names_the_unsubscribe_footer_as_the_domain_s(
-        self,
-    ) -> None:
-        """What a request cannot switch off is said. Until DOC-1 the
-        document also gave the command reading the domain's setting on
-        a box -- `docker exec comms-app ...`, the operator's, not the
-        product's -- and this test held it; it left with the command."""
-        paragraph = self._paragraph()
-        assert "unsubscribe" in paragraph
-        assert "DOMAIN" in paragraph

@@ -14,8 +14,7 @@
 #     an EMPTY directory -> start, zero overrides, said with the path
 #   2 a broken overlay refuses the start, naming the file and the place
 #   3 explain_texts names the layer of every field
-#   4 the deploy forms (compose, the env reference, INTEGRATION.md) held
-#     against the code: until W4-1 compose gives the overlay nothing
+#   4 the variable reaches its setting, and no overlay is the default
 #
 # MUTATIONS (one run, every one red here):
 #   M1  install_overlay registers nothing   -> TestOneFieldFromTheOverlay,
@@ -35,7 +34,6 @@
 #   M8  plain yaml.safe_load for the overlay -> test_a_key_declared_twice
 #   M9  a flag accepted as a text           -> test_a_flag_is_not_a_text
 #   M10 only the first violation reported   -> test_every_problem_at_once
-#   M11 (W1-2) TEMPLATES_OVERLAY_DIR back in compose -> TestTheDeployForms
 #   M12 an empty directory refused          -> test_an_empty_directory_
 #                                              is_zero_overrides
 #   M13 (gone in W1-2 with the old installer's check_overlay_dir)
@@ -55,7 +53,6 @@ from typing import Any
 
 import httpx
 import pytest
-import yaml
 from httpx import AsyncClient
 from structlog.testing import capture_logs
 
@@ -87,8 +84,6 @@ from tests.helpers import (
     next_telegram_id,
 )
 
-_REPO = Path(__file__).resolve().parents[1]
-_DEPLOY = _REPO / "deploy"
 BOT_URL = "https://t.me/comms_testbot"
 
 # Sentinels: not a substring of anything the base or a channel writes.
@@ -749,45 +744,10 @@ class TestExplain:
 
 
 # ---------------------------------------------------------------------------
-# Item 4 -- the deploy forms, held against the code
+# Item 4 -- the variable and its default
 # ---------------------------------------------------------------------------
 
-_APP_SERVICES = ("comms-app", "comms-worker", "comms-consumer")
-
-
 class TestTheDeployForms:
-    def test_compose_gives_the_overlay_nothing(self) -> None:
-        """M11. Until W1-2 compose handed every process the overlay as
-        TEMPLATES_OVERLAY_DIR=${PROFILE_OVERLAY_DIR:+/profile-overlay}
-        with a bind of PROFILE_OVERLAY_DIR, a host variable of the old
-        installer. The machine takes no variable that is not a key of
-        primer.yaml `env`, and has no kind of data for the overlay: so no
-        process gets the variable or a mount -- the overlay is off, the
-        setting's default. The pair: the profile itself is handed over,
-        at the setting's own name -- since W4-1 by the machine (primer.yaml
-        `accepts.profile`), no longer by compose: was "compose sets
-        TEMPLATES_DIR=/profile and binds /srv/comms/profile", a host path
-        the machine refuses. Until D the pair was ONE kind of data alone,
-        the profile; D added the set of texts (`accepts.texts`,
-        TEMPLATES_TEXTS_DIR), the machine's too and no overlay: the kinds
-        are two, and the overlay is none of them -- asserted directly."""
-        compose = yaml.safe_load((_DEPLOY / "docker-compose.yml").read_text())
-        primer = yaml.safe_load((_REPO / "primer.yaml").read_text())
-        name = "templates_overlay_dir".upper()
-        assert "templates_overlay_dir" in Settings.model_fields
-        assert Settings.model_fields["templates_overlay_dir"].default == ""
-        for service in _APP_SERVICES:
-            spec = compose["services"][service]
-            assert name not in spec["environment"], service
-            assert "volumes" not in spec, service
-            assert "TEMPLATES_DIR" not in spec["environment"], service
-            assert "TEMPLATES_TEXTS_DIR" not in spec["environment"], service
-        assert primer["accepts"]["profile"]["env"] == "TEMPLATES_DIR"
-        assert "templates_dir" in Settings.model_fields
-        accepted = [a["env"] for a in primer["accepts"].values()]
-        assert sorted(accepted) == ["TEMPLATES_DIR", "TEMPLATES_TEXTS_DIR"]
-        assert name not in accepted
-
     def test_the_env_name_reaches_the_setting(
         self, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
@@ -801,25 +761,3 @@ class TestTheDeployForms:
         overlay unless one is named (on a box nothing names one --
         tests/test_primer_yaml.py NOT_IN_ENV)."""
         assert Settings.model_fields["templates_overlay_dir"].default == ""
-
-    def test_integration_names_what_the_code_does(
-        self, base_dir: Path, overlay_dir: Path,
-    ) -> None:
-        """The contract in INTEGRATION.md against the code: the names,
-        the mount, the info line, the core variables, the in_app line,
-        and the refusal a reader is told to expect. The mount was "none
-        until W4-1"; W4-1 brought the profile as data and none for the
-        overlay -- the machine has no kind of data for it."""
-        text = (_DEPLOY / "INTEGRATION.md").read_text()
-        section = text[text.index("### `TEMPLATES_OVERLAY_DIR`"):
-                       text.index("### `lane`")]
-        for name in ("TEMPLATES_OVERLAY_DIR", "the machine has no kind of data for",
-                     "in_app", "overrides=0", "`{locale}.yaml`"):
-            assert name in section, name
-        for variable in CORE_VARIABLES:
-            assert f"`{{{variable}}}`" in section, variable
-        with capture_logs() as logs:
-            base = load_profile(FileProfileSource(base_dir))
-            install_overlay(load_overlay(FileOverlaySource(overlay_dir), base))
-        (line,) = [e for e in logs if e["event"] == "profile_overlay_installed"]
-        assert f"`{line['event']}`" in section

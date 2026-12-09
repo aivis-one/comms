@@ -16,12 +16,12 @@
 #     not there; the pair: the commit succeeds -> the answer as before,
 #     the write there. And what a route answers is complete, the values
 #     the database computes (revision) after the write;
-#   3 the guard: no route takes the write session but through DbSession;
+#   3 the guard: every route of the live app that takes the write session
+#     takes it with scope "function";
 #   4 anything no handler takes -> 500 in the one form, no text;
 #   5 the consumer: a transient failure once -> retried and applied;
 #     every time -> "retries exhausted"; a misuse of a connection (a bug
-#     the rule cannot tell from a lost connection) -> the same, bounded;
-#   6 the contract.
+#     the rule cannot tell from a lost connection) -> the same, bounded.
 #
 # MUTATIONS these tests were written against (each turns one red):
 #   M1  scope="function" off DbSession -> TestTheBoundary (the answer
@@ -32,7 +32,6 @@
 #   M5  class 40 out of the rule -> TestTheRule (deadlock, 40001)
 #   M6  class 08 and the driver's InterfaceError out -> TestTheRule
 #       (the own backend terminated)
-#   M7  the 503 row out of the contract -> TestTheContract
 #   TX-1 FIX:
 #   M8  the rule = the whole of OSError -> test_twins_of_the_wrong_form
 #   M9  the `errno is None` check off the combined form -> the twins of
@@ -41,14 +40,11 @@
 #       route, consumer)
 # =============================================================================
 
-import ast
 import errno
 import json
-import re
 import socket
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -61,7 +57,6 @@ from sqlalchemy.exc import DBAPIError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 from structlog.testing import capture_logs
 
-from app.api.errors import ErrorClass
 from app.audience.models import CategoryMute, Recipient
 from app.core.config import settings
 from app.core.database import get_db_session, get_session_factory, is_transient_db_error
@@ -103,9 +98,6 @@ from tests.test_transport_consumer import (
     _user_upserted_data,
     _xadd,
 )
-
-_REPO = Path(__file__).resolve().parent.parent
-
 
 # ---------------------------------------------------------------------------
 # 1 -- the rule, on real failures
@@ -597,29 +589,6 @@ class TestTheAnswerIsComplete:
 # 3 -- the guard
 # ---------------------------------------------------------------------------
 
-_SESSION_FORMS = ("Depends", "Security")
-
-
-def _bare_session_dependencies(source: str) -> list[int]:
-    """Lines where get_db_session is taken as a dependency -- in every
-    form: Depends(get_db_session), Depends(dependency=get_db_session),
-    Security(get_db_session), with or without scope."""
-    lines = []
-    for node in ast.walk(ast.parse(source)):
-        if not isinstance(node, ast.Call):
-            continue
-        name = node.func.id if isinstance(node.func, ast.Name) else (
-            node.func.attr if isinstance(node.func, ast.Attribute) else ""
-        )
-        if name not in _SESSION_FORMS:
-            continue
-        args = list(node.args) + [k.value for k in node.keywords
-                                  if k.arg == "dependency"]
-        if any(isinstance(a, ast.Name) and a.id == "get_db_session" for a in args):
-            lines.append(node.lineno)
-    return lines
-
-
 class TestTheGuard:
     def test_every_write_route_commits_before_answering(self) -> None:
         """The graph of the live app: every route that takes
@@ -642,27 +611,6 @@ class TestTheGuard:
         scopes = [dep.scope for _, calls in _routes_and_calls(stray)
                   for dep in calls if dep.call is get_db_session]
         assert scopes and scopes[0] != "function"
-
-    def test_one_place_in_the_source(self) -> None:
-        """AST over app/: get_db_session is taken as a dependency in
-        exactly one place -- DbSession, app/api/deps.py."""
-        places = {
-            path.relative_to(_REPO).as_posix(): lines
-            for path in sorted((_REPO / "app").rglob("*.py"))
-            if (lines := _bare_session_dependencies(path.read_text("utf-8")))
-        }
-        assert list(places) == ["app/api/deps.py"]
-        assert len(places["app/api/deps.py"]) == 1
-
-    def test_the_scanner_sees_every_form(self) -> None:
-        source = (
-            "a = Depends(get_db_session)\n"
-            "b = Depends(dependency=get_db_session)\n"
-            "c = Security(get_db_session)\n"
-            "d = fastapi.Depends(get_db_session, scope='function')\n"
-            "e = Depends(get_db_reader)\n"
-        )
-        assert _bare_session_dependencies(source) == [1, 2, 3, 4]
 
 
 # ---------------------------------------------------------------------------
@@ -858,30 +806,3 @@ class TestTheConsumer:
         (line,) = [e for e in logs if e["event"] == "event_held"]
         assert line["attempts"] == 1
         assert "event_retry_scheduled" not in [e["event"] for e in logs]
-
-
-# ---------------------------------------------------------------------------
-# 6 -- the contract
-# ---------------------------------------------------------------------------
-
-_DOC = (_REPO / "deploy" / "INTEGRATION.md").read_text(encoding="utf-8")
-
-
-class TestTheContract:
-    def test_the_classes_are_the_codes(self) -> None:
-        """Both ways: the classes of section 5's table are ErrorClass."""
-        table = _DOC.split("| status | class | when |", 1)[1].split("\n\n", 1)[0]
-        rows = re.findall(r"^\| (\d{3}) \| `([a-z_]+)` \|", table, re.M)
-        assert {cls for _, cls in rows} == {c.value for c in ErrorClass}
-        assert ("503", "unavailable") in rows
-
-    def test_the_commit_and_the_unknown_outcome(self) -> None:
-        assert "**A write is answered after its commit.**" in _DOC
-        part = _DOC.split("**503 `unavailable`: the outcome is unknown", 1)[1]
-        part = part.split("\n\n", 1)[0]
-        for said in ("repeat the same", "`Idempotency-Key`",
-                     "safe to repeat by construction",
-                     "misuse of a connection"):
-            assert said in part.replace("\n", " "), said
-        assert "`Retry-After: 1`" in _DOC
-

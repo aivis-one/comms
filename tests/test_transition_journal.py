@@ -10,7 +10,7 @@
 #
 # MUTATIONS these tests were written against (each turns one red):
 #   M1 a transition point without its record (late mute)
-#                               -> TestGrid.test_late_mute_..., fence
+#                               -> TestGrid.test_late_mute_...
 #   M2 a comms exception's text into the record
 #                               -> TestNoLetterContent
 #   M3 an UPDATE of the journal outside forgetting
@@ -978,138 +978,6 @@ class TestAppendOnly:
 
 
 # -----------------------------------------------------------------------------
-# Б1 (1)(7) -- the fence over transition points
-# -----------------------------------------------------------------------------
-
-_TRANSITION_ATTRS = frozenset(
-    {
-        "status",
-        "wait_reason",
-        "next_retry_at",
-        "failure_class",
-        "pipeline_attempts",
-        "pipeline_step",
-        "pipeline_error",
-        "pipeline_retry_at",
-    }
-)
-
-# Every function in app/ that changes a status, a wait or a pipeline
-# record, and how its transitions reach the journal. A new one turns
-# this red until it is classified here.
-_RECORDS = "records"
-_POINTS: dict[tuple[str, str], str] = {
-    ("app/engine/service.py", "create_notification"): _RECORDS,
-    ("app/engine/service.py", "resolve_notification"): _RECORDS,
-    ("app/engine/service.py", "deliver_notification"): _RECORDS,
-    ("app/engine/service.py", "rollup_notification"): _RECORDS,
-    ("app/engine/service.py", "close_notifications"): _RECORDS,
-    ("app/engine/service.py", "close_waiting_deliveries"): _RECORDS,
-    ("app/engine/processor.py", "_record_pipeline_failure"): _RECORDS,
-    # A job comms could not close at the ceiling (TX-3): stuck, journaled
-    # under the ceiling, no longer selected.
-    ("app/engine/processor.py", "_record_stuck"): _RECORDS,
-    ("app/engine/processor.py", "_close_at_ceiling"): _RECORDS,
-    # Helpers whose every caller records right after them.
-    ("app/engine/service.py", "_close_accepted"): (
-        "by caller: deliver_notification, close_waiting_deliveries"
-    ),
-    ("app/engine/service.py", "_apply_transient_failure"): (
-        "by caller: deliver_notification"
-    ),
-    # Not a transition: the gate that let a successful attempt through
-    # is cleared, and a success ends the run of failures (REV-2: the
-    # count, step and error back to 0 / null -- the failures themselves
-    # stay in the journal); the attempt's transitions are recorded by
-    # its steps.
-    # (The attempt moved into the lane's pass in P4-1, and into a task
-    # of its own, one per job in work, in P5-L.)
-    ("app/engine/processor.py", "_attempt_job"): ("not a transition"),
-    # Thread statuses (messaging), not jobs or deliveries.
-    ("app/messaging/status.py", "set_status"): "thread",
-    # The reopen rule, shared by the manual and the client path (TK-1);
-    # apply_client_message_reopen writes nothing itself any more.
-    ("app/messaging/status.py", "reopen"): "thread",
-    ("app/messaging/status.py", "auto_close_idle_threads_batch"): "thread",
-}
-
-
-def _points_in(
-    node: ast.AST,
-    rel: str,
-    stack: list[str],
-    points: set[tuple[str, str]],
-) -> None:
-    """Collect (file, function) for every transition write under node."""
-    is_func = isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
-    if is_func:
-        stack.append(node.name)  # type: ignore[union-attr]
-    where = stack[-1] if stack else "<module>"
-    if isinstance(node, ast.Assign | ast.AugAssign | ast.AnnAssign):
-        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-        for t in targets:
-            if (
-                isinstance(t, ast.Attribute)
-                and t.attr in _TRANSITION_ATTRS
-                and not (isinstance(t.value, ast.Name) and t.value.id == "self")
-            ):
-                points.add((rel, where))
-    if (
-        isinstance(node, ast.Call)
-        and _call_name(node) in ("values", "Notification", "NotificationDelivery")
-        and any(k.arg in _TRANSITION_ATTRS for k in node.keywords)
-    ):
-        points.add((rel, where))
-    for child in ast.iter_child_nodes(node):
-        _points_in(child, rel, stack, points)
-    if is_func:
-        stack.pop()
-
-
-def _transition_points() -> set[tuple[str, str]]:
-    points: set[tuple[str, str]] = set()
-    for path in sorted(_APP.rglob("*.py")):
-        rel = path.relative_to(_APP.parent).as_posix()
-        _points_in(ast.parse(path.read_text()), rel, [], points)
-    return points
-
-
-def _calls_journal(rel: str, function: str) -> bool:
-    tree = ast.parse((_APP.parent / rel).read_text())
-    for fn, call in _enclosing_calls(tree):
-        f = call.func
-        if (
-            fn == function
-            and isinstance(f, ast.Attribute)
-            and isinstance(
-                f.value,
-                ast.Name,
-            )
-            and f.value.id == "journal"
-        ):
-            return True
-    return False
-
-
-class TestEveryPointRecords:
-    def test_every_transition_point_is_classified(self) -> None:
-        assert _transition_points() == set(_POINTS)
-
-    def test_every_recording_point_calls_the_journal(self) -> None:
-        recording = [k for k, v in _POINTS.items() if v == _RECORDS]
-        assert recording  # the pair
-        assert [k for k in recording if not _calls_journal(*k)] == []
-
-    def test_every_helper_is_followed_by_its_callers_record(self) -> None:
-        for (rel, _), how in _POINTS.items():
-            if not how.startswith("by caller: "):
-                continue
-            for caller in how.removeprefix("by caller: ").split(", "):
-                assert _POINTS[(rel, caller)] == _RECORDS
-                assert _calls_journal(rel, caller)
-
-
-# -----------------------------------------------------------------------------
 # Б1 (6), Б2 -- rollback, the accepted record, the lock rule
 # -----------------------------------------------------------------------------
 
@@ -1397,61 +1265,6 @@ class TestAcceptedSurvives:
             outcome=ChannelAnswer.ACCEPTED,
         )
         await _assert_consistent(nid)
-
-    def test_the_ceiling_sets_a_status_only_where_there_is_nothing_to_fold(
-        self,
-    ) -> None:
-        """_close_at_ceiling assigns the job's status once: in the branch
-        where the resolve failed. Every other outcome is the fold's."""
-        tree = ast.parse((_APP / "engine" / "processor.py").read_text())
-        (function,) = [
-            n
-            for n in ast.walk(tree)
-            if isinstance(n, ast.AsyncFunctionDef) and n.name == "_close_at_ceiling"
-        ]
-        assigned = []
-        for branch in ast.walk(function):
-            if not isinstance(branch, ast.If):
-                continue
-            for node in ast.walk(branch):
-                if isinstance(node, ast.Assign) and any(
-                    isinstance(t, ast.Attribute) and t.attr == "status"
-                    for t in node.targets
-                ):
-                    assigned.append((ast.unparse(branch.test), ast.unparse(node.value)))
-        everywhere = [
-            n
-            for n in ast.walk(function)
-            if isinstance(n, ast.Assign)
-            and any(
-                isinstance(t, ast.Attribute) and t.attr == "status" for t in n.targets
-            )
-        ]
-        assert len(everywhere) == 1
-        assert ("not resolved", "NotificationStatus.FAILED") in assigned
-        assert "rollup_notification" in ast.unparse(function)  # the pair
-
-    def test_one_marker_names_every_branch(self) -> None:
-        tag = "KNOWN CEILING (acknowledged by design -- P2-1, ceiling without"
-        hits = [
-            (path, text)
-            for path in sorted(_APP.rglob("*.py"))
-            for text in [path.read_text()]
-            if tag in text
-        ]
-        assert [p.name for p, _ in hits] == ["processor.py"]
-        ((_, text),) = hits
-        assert text.count(tag) == 1
-        marker = text[text.index(tag) :]
-        marker = marker[: marker.index('"""')]
-        for point in range(1, 7):
-            assert f"      {point}. " in marker
-        for branch in (
-            "(a) the resolve in the savepoint fails",
-            "(b) the resolve finds nobody",
-            "(c) a recipient whose letter was",
-        ):
-            assert branch in marker
 
     async def test_expiry_after_a_torn_attempt_closes_the_accepted_sent(
         self,

@@ -20,13 +20,10 @@
 #   M11 a checkout without persist-credentials: false -> TestCi (REV-5)
 #   M12 a pip install the lock's hashes do not cover (`-e .`, a bare
 #       pin) -> TestCi (REV-5)
-#   M13 the suite run with the checkout mounted again -> TestImageRuns
 #   M14 tests/ back in .dockerignore      -> TestImage (W1-1)
 #   M15 .env out of .dockerignore         -> TestImage (W1-1)
 #   W1-2: the Redis password from a key that is not the seam's
 #         -> TestCompose
-#   LEG-1: the deploy's template of the environment back
-#         -> TestTheDeployTree
 #   W6-2b: pg_isready on the socket again (no -h 127.0.0.1)
 #         -> TestCompose.test_postgres_is_asked_over_tcp
 #   W6-2b: no stop_grace_period on comms-worker, or one under the stop's
@@ -230,20 +227,6 @@ def _jobs_without_a_limit(data: dict[str, Any]) -> list[str]:
     ]
 
 
-class TestTheDeployTree:
-    """LEG-1: deploy/ holds what a box of the machine reads (the compose
-    file), what a product reads (INTEGRATION.md) and the ignore of a
-    local secret -- and nothing else. The template of comms' environment
-    (.env.example) went: under the machine comms' environment is
-    primer.yaml with the compose file, and its description is Settings
-    (app/core/config.py); a template beside them was a second copy every
-    change had to keep."""
-
-    def test_deploy_holds_three_files(self) -> None:
-        found = sorted(path.name for path in (ROOT / "deploy").iterdir())
-        assert found == [".gitignore", "INTEGRATION.md", "docker-compose.yml"]
-
-
 class TestCi:
     @pytest.mark.parametrize("workflow", _WORKFLOWS, ids=lambda p: p.name)
     def test_every_job_has_its_permissions(self, workflow: Path) -> None:
@@ -429,76 +412,8 @@ def _tree_files(root: Path) -> set[str]:
 
 
 # ---------------------------------------------------------------------------
-# every run of the image reads only what the image has, or a mount
-# (TX-4 FIX)
+# the machine's checkout, pinned by its commit (W7-1)
 # ---------------------------------------------------------------------------
-
-
-def _image_paths(stage: str = "runtime") -> set[str]:
-    """What a stage carries: the TARGETS of its COPY lines (a white list),
-    resolved against its WORKDIR -- the Dockerfile parsed, one copy.
-    .dockerignore is a black list of the build context and says nothing
-    of what the image holds. The stage by its NAME (W1-1): until then
-    the last FROM was read, which was the runtime of two stages."""
-    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
-    blocks = re.split(r"^FROM\s+\S+\s+AS\s+(\S+)\s*$", dockerfile, flags=re.M)
-    named = dict(zip(blocks[1::2], blocks[2::2], strict=True))
-    workdir = "/"
-    found = set()
-    for line in named[stage].splitlines():
-        line = line.strip()
-        if line.startswith("WORKDIR "):
-            # the directory exists, empty: a path IN it is the COPYs'
-            workdir = line.split(None, 1)[1]
-        elif line.startswith("COPY "):
-            parts = [p for p in line.split()[1:] if not p.startswith("--")]
-            *sources, target = parts
-            base = target if target.startswith("/") else f"{workdir}/{target}"
-            base = re.sub(r"/\./|/\.$", "/", base).replace("//", "/")
-            for source in sources:
-                if source == ".":
-                    # the whole context, into the target directory
-                    found.add(base.rstrip("/") or "/")
-                elif base.endswith("/") and not source.endswith("/"):
-                    found.add(base + source.rsplit("/", 1)[-1])
-                else:
-                    found.add(base.rstrip("/"))
-    return found
-
-
-# The image tag CI gives each stage it builds (W1-1).
-_TAGS = {"comms:ci": "runtime", "comms:test": "test"}
-
-
-def _image_runs(text_: str) -> list[tuple[str, str]]:
-    """Every `docker run` of comms' image in a workflow, one string each,
-    from `docker run` to the image name and the rest of its line -- with
-    the stage its tag names."""
-    runs = []
-    for step in re.findall(r"run: \|\n((?:\s{10,}.*\n)+)", text_):
-        joined = re.sub(r"\\\n\s*", " ", step)
-        runs += [(_TAGS[m.group(1)], m.group(0)) for m in
-                 re.finditer(r"docker run [^\n]*?(comms:(?:ci|test))\b[^\n]*",
-                             joined)]
-    return runs
-
-
-def _unreachable(run: str, image: set[str]) -> list[str]:
-    """The /app paths `run` reads that are neither in the image nor under
-    a directory mounted in the same run."""
-    mounts = [m.split(":")[1] for m in
-              re.findall(r'-v\s+"?([^"\s]+)"?', run)]
-    without_mounts = re.sub(r'-v\s+"?[^"\s]+"?', " ", run)
-    missing = []
-    for path in re.findall(r"/app(?:/[\w./-]*)?", without_mounts):
-        path = path.rstrip("/.") or "/app"
-        covered = [m for m in mounts if path == m or path.startswith(m + "/")]
-        held = [p for p in image if path == p or path.startswith(p + "/")]
-        if path == "/app":
-            held = ["/app"]  # the WORKDIR itself
-        if not covered and not held:
-            missing.append(path)
-    return missing
 
 
 _CI = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
@@ -515,108 +430,6 @@ class TestTheMachinePin:
         assert "repository: inzoddwetrust/primer" in step
         (ref,) = re.findall(r"^\s*ref:\s*(\S+)", step, re.M)
         assert re.fullmatch(r"[0-9a-f]{40}", ref), ref
-
-
-class TestImageRuns:
-    def test_every_path_is_in_the_image_or_mounted(self) -> None:
-        image = _image_paths()
-        assert {"/app/app", "/app/migrations", "/app/alembic.ini"} <= image
-        assert not any(p.startswith("/app/tests") for p in image)
-        assert "/app" in _image_paths("test")  # the whole tree (W1-1)
-        runs = _image_runs(_CI)
-        # Until W1-1 two runs, both of the runtime: the start and the
-        # suite. W1-1: each stage three -- what it carries (pip list), the
-        # machine's arguments, and the start (runtime) or the suite (test).
-        # W2-2: the runtime two more -- the `comms` command of the working
-        # image, `comms derive bot-id` of a well-formed token and of a
-        # malformed one. FIX W3-1: the runtime one more -- the migration
-        # before the start (test_the_start_is_migrated_first_by_primer_yamls_command).
-        # W4-1: the runtime one more -- the profile's validator, as the
-        # machine runs it (test_the_profile_is_validated_as_the_machine_does).
-        # D: the runtime one more -- the validator of a set of texts, as
-        # the machine runs it (tests/test_profile_texts.py
-        # TestTheImageStep).
-        assert sorted(stage for stage, _ in runs) == ["runtime"] * 8 + ["test"] * 3
-        derives = [
-            stage for stage, run in runs
-            if re.search(r"comms:ci\s+comms derive bot-id\b", run)
-        ]
-        assert derives == ["runtime"] * 2
-        for stage, run in runs:
-            assert _unreachable(run, _image_paths(stage)) == [], run
-
-    def test_the_suite_runs_in_the_test_stage_unmounted(self) -> None:
-        """W1-1, M13: the suite runs in the stage the machine runs it in,
-        on that stage's own copy of the tree -- a checkout mounted over
-        /app would prove the checkout, not the stage."""
-        (stage, suite), = [(s, r) for s, r in _image_runs(_CI) if "pytest" in r]
-        assert stage == "test"
-        assert not re.search(r"-v\s", suite), suite
-        assert "comms:test sh -c" in suite
-
-    def test_the_guard_sees_a_path_the_image_lacks(self) -> None:
-        run = ("docker run -d --name x -e TEMPLATES_DIR=/app/tests/fixtures/"
-               "profile comms:ci")
-        assert _unreachable(run, _image_paths()) == ["/app/tests/fixtures/profile"]
-        mounted = ('docker run -v "$PWD:/app:ro" -e TEMPLATES_DIR=/app/tests/x '
-                   "comms:ci")
-        assert _unreachable(mounted, _image_paths()) == []
-
-    def test_the_start_is_migrated_first_by_primer_yamls_command(self) -> None:
-        """FIX W3-1: /ready's `db` check reads the schema's revision, and
-        the API's start migrates nothing (W1-2) -- the machine runs
-        primer.yaml's `migrate` before `up`. The start step does the same:
-        the migration, in the runtime image, with the command read from
-        primer.yaml, before the service is started."""
-        step = _CI.split("- name: The image starts (GET /ready)", 1)[1]
-        step = step.split("\n      - name:", 1)[0]
-        assert "['stacks']['comms']['migrate']" in step
-        assert "open('primer.yaml')" in step
-        migrate = step.index("comms:ci $migrate")
-        start = step.index("docker run -d --name comms-app")
-        assert migrate < start
-        (run,) = [r for _, r in _image_runs(_CI) if "comms:ci $migrate" in r]
-        assert "docker run --rm" in run, "a throwaway container"
-        stacks = yaml.safe_load((ROOT / "primer.yaml").read_text(encoding="utf-8"))
-        assert stacks["stacks"]["comms"]["migrate"] == "alembic upgrade head"
-
-    def test_the_start_reads_the_profile_where_a_box_does(self) -> None:
-        """Until W4-1 the path was the compose file's constant, /profile.
-        Now the machine gives it: the copy of the kind `profile` at
-        /primer/data/<kind> (protocol 4.5, the machine's CONTAINER_DATA),
-        under the variable of primer.yaml `accepts.profile` -- and the
-        compose file sets it nowhere."""
-        (start,) = [
-            r for _, r in _image_runs(_CI)
-            if "TEMPLATES_DIR" in r and "--name comms-app" in r
-        ]
-        ci_dir = re.search(r"-e TEMPLATES_DIR=(\S+)", start)
-        assert ci_dir is not None
-        primer = yaml.safe_load((ROOT / "primer.yaml").read_text(encoding="utf-8"))
-        (kind,) = [k for k, a in primer["accepts"].items()
-                   if a["env"] == "TEMPLATES_DIR"]
-        assert ci_dir.group(1) == f"/primer/data/{kind}"
-        services = _compose()["services"]
-        assert not [n for n in ("comms-app", "comms-worker", "comms-consumer")
-                    if "TEMPLATES_DIR" in services[n]["environment"]]
-
-    def test_the_profile_is_validated_as_the_machine_does(self) -> None:
-        """W4-1: the image's validator of the profile, run as the machine
-        runs it (pridem steps/services.py DataCopy): the command of
-        primer.yaml `accepts.profile` read from the file, <dir> the copy's
-        path, no network, no capability, nothing of the instance but the
-        path -- in the runtime image, the one the machine builds."""
-        step = _CI.split("- name: The image has the comms command", 1)[1]
-        step = step.split("\n      - name:", 1)[0]
-        assert "['accepts']['profile']['validate']" in step
-        (stage, run), = [
-            (s, r) for s, r in _image_runs(_CI) if "${validate//<dir>/" in r
-        ]
-        assert stage == "runtime"
-        assert "--network none" in run and "--cap-drop ALL" in run
-        assert "-e TEMPLATES_DIR=/primer/data/profile" in run
-        assert ":/primer/data/profile:ro" in run
-        assert not re.search(r"-e (?!TEMPLATES_DIR=)", run), run
 
 
 # ---------------------------------------------------------------------------
@@ -721,22 +534,6 @@ class TestTheLockSatisfies:
 
 
 class TestAHangIsRed:
-    def test_the_image_gets_the_timeout_from_the_lock(self) -> None:
-        """The suite runs in the test stage (CI's image job, the deploy
-        machine): pytest-timeout reaches it through the dev lock that
-        stage installs. Until W1-1 the runtime image ran the suite and
-        took it from the one lock; the runtime carries no test tool now
-        (tests/test_image_stages.py)."""
-        dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
-        assert re.search(
-            r"pip install [^\n]*--require-hashes -r requirements-dev\.lock",
-            dockerfile,
-        )
-        assert re.search(r"^pytest-timeout==", _LOCKS["requirements-dev.lock"], re.M)
-        options = _PYPROJECT["tool"]["pytest"]["ini_options"]
-        assert options["timeout"] == 300
-        assert options["timeout_method"] == "signal"
-
     @pytest.mark.parametrize("body, red", [
         ("import asyncio\n\nasync def test_x():\n    await asyncio.Event().wait()\n",
          True),

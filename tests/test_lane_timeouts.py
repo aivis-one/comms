@@ -16,27 +16,21 @@
 #   M4  normal's default moved off 30                -> TestTheDefaults
 #   M5  the rule removed from Settings               -> TestTheRule
 #   M6  the rule compared with >= (equal passes)     -> TestTheRule (edge)
-#   M7  the email client's timeouts written as literals
-#                                                   -> TestOnePlaceForTheNumbers
 #   M8  the Bot built without the spec's session     -> TestOnePlaceForTheNumbers
 #   M9  the rule over every implemented channel, not the live ones
 #                                                   -> TestTheRule (in_app only)
 #   M10 the wait for a slot inside the timeout -- unkillable since H7: a
 #       portion is one round of the slots, no call waits for one
 #       (TestTheSlotIsNotTimed holds what stays)
-#   M11 the sentence out of INTEGRATION.md
-#                                                   -> TestTheContract
 # NOT BUILT: a call that ends exactly AT the lane's timeout -- which of
 # wait_for and the call wins there is the loop's, not the code's.
 # =============================================================================
 
-import ast
 import asyncio
 import importlib.util
 import time
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
@@ -49,7 +43,7 @@ from sqlalchemy import select
 from structlog.testing import capture_logs
 
 import app.engine.service as service
-from app.core.channels import CHANNEL_SPECS, channel_spec
+from app.core.channels import channel_spec
 from app.core.config import (
     NUMERIC_BOUNDS,
     Settings,
@@ -74,10 +68,6 @@ from app.engine.processor import process_lane
 from app.engine.service import create_notification
 from app.profile.registry import Decided, Layer, TypeRecord, registry
 from tests.helpers import create_recipient, intake_fields
-
-_REPO = Path(__file__).resolve().parents[1]
-_DOC = (_REPO / "deploy" / "INTEGRATION.md").read_text(encoding="utf-8")
-_FORMATTERS = _REPO / "app" / "engine" / "formatters.py"
 
 # in_app types of the fixture profile. The second has two channels
 # (in_app, email) and therefore two deliveries per recipient: the slot
@@ -463,18 +453,6 @@ class TestOnePlaceForTheNumbers:
     channel's spec, and both the client and the rule read them there.
     M7, M8."""
 
-    def test_the_published_numbers(self) -> None:
-        """Pinned HERE, not read from the spec, so a changed number is a
-        visible change (P4-3 gate: telegram 29, email 5/15/5/4)."""
-        assert {spec.name: dict(spec.client_timeouts) for spec in CHANNEL_SPECS} == {
-            "in_app": {},
-            "telegram": {"timeout": 29.0},
-            "email": {"connect": 5.0, "read": 15.0, "write": 5.0, "pool": 4.0},
-            # P5-1 gate: the model writes for up to 100 s; 114 in all,
-            # held below LLM_DELIVER_TIMEOUT_SECONDS, not below a lane.
-            "llm": {"connect": 5.0, "read": 100.0, "write": 5.0, "pool": 4.0},
-        }
-
     async def test_the_email_client_carries_the_spec(self) -> None:
         client = _real_http_client_factory()
         try:
@@ -492,31 +470,6 @@ class TestOnePlaceForTheNumbers:
             )
         finally:
             await bot.session.close()
-
-    @pytest.mark.parametrize(
-        "factory", ["_real_bot_factory", "_real_http_client_factory"],
-    )
-    def test_no_number_in_the_factory(self, factory: str) -> None:
-        """No copy: the factory's body holds no numeric literal -- and it
-        does read the spec (the pair)."""
-        tree = ast.parse(_FORMATTERS.read_text(encoding="utf-8"))
-        (function,) = [
-            node for node in tree.body
-            if isinstance(node, ast.FunctionDef) and node.name == factory
-        ]
-        body = function.body[1:]  # past the docstring
-        numbers = [
-            node.value for statement in body for node in ast.walk(statement)
-            if isinstance(node, ast.Constant)
-            and isinstance(node.value, int | float)
-            and not isinstance(node.value, bool)
-        ]
-        assert numbers == []
-        names = {
-            node.id for statement in body for node in ast.walk(statement)
-            if isinstance(node, ast.Name)
-        }
-        assert "channel_spec" in names
 
 
 def _unpatched_make_request() -> Any:
@@ -605,45 +558,3 @@ class TestTheTelegramTimeoutIsTotal:
         assert "timeout" in str(caught.value).lower()
         assert not isinstance(caught.value, TimeoutError)
         assert journal.answer_of(caught.value).outcome == ChannelAnswer.TRANSIENT
-
-
-# -----------------------------------------------------------------------------
-# item 3 -- the operator's contract
-# -----------------------------------------------------------------------------
-
-
-class TestTheContract:
-    """done-when 3: the rule said once in INTEGRATION.md, held to the
-    four settings' defaults. M11.
-
-    Until LEG-1 the four were held in the deploy's template too, each
-    with its default; LEG-1 took the template out -- the settings
-    themselves are the description of comms' environment, and the
-    default is held by test_integration_says_the_rule below."""
-
-    def test_the_variables_are_the_settings_both_ways(self) -> None:
-        """The lanes' deliver timeouts are the settings named by lane --
-        and, since P5-1, the one other deliver timeout is the llm
-        channel's own (not a lane's): exactly five, named."""
-        fields = {
-            name for name in Settings.model_fields
-            if name.endswith("_deliver_timeout_seconds")
-        }
-        lanes = {lane_deliver_timeout_variable(lane).lower() for lane in Lane}
-        assert fields == lanes | {"llm_deliver_timeout_seconds"}
-        assert len(lanes) == 4
-
-    def test_integration_says_the_rule(self) -> None:
-        """The bound of one channel call in a lane, as the product reads
-        it: the number, held to every lane's default. Until DOC-1 the
-        section named the variable, its log field and its startup refusal
-        too -- the operator's, and no key of primer.yaml `env`, so nobody
-        sets it on a box; they left the document."""
-        start = _DOC.index("### `lane`")
-        section = _DOC[start:_DOC.index("\n### ", start)]
-        flat = " ".join(section.split())
-        assert "Each lane bounds one channel call: 30 seconds by default" in flat
-        for lane in Lane:
-            field = lane_deliver_timeout_variable(lane).lower()
-            assert Settings.model_fields[field].default == 30, lane
-

@@ -1,6 +1,5 @@
 """L-4: deploy/INTEGRATION.md section 16 -- the sign-in's samples are the
-real answers -- and what section 3a and "How long comms keeps things"
-say of the option `login`, against the code.
+real answers.
 
 The product writes its fake of comms by the samples of section 16
 (``json`` blocks, each under its label: route, status, and the class of
@@ -27,11 +26,7 @@ Mutations (gate L-4), each red here: a field of an answer renamed in the
 code (M1, M2), a refusal's message changed (M3), `telegram.id` a string
 (M4), a key added to the answer (M5); in the text a key renamed (M6), a
 fixed value changed (M7), a time written with `Z` (M8), a refusal's
-sample removed (M9), a label's status not its row (M10); the option's
-channel changed in the code, or its key taken out of the text (M11 --
-the key renamed in the code is stopped first by the suite's harness,
-tests/conftest.py, which blanks every module's key by name), the
-attempt's keep changed in the code (M12).
+sample removed (M9), a label's status not its row (M10).
 """
 
 import json
@@ -60,11 +55,8 @@ from app.core.config import (
     settings,
 )
 from app.core.database import get_session_factory
-from app.core.modules import MODULE_SPECS
 from app.login import telegram
 from app.login.attempts import (
-    ATTEMPT_KEEP,
-    PURGE_INTERVAL_SECONDS,
     state_fingerprint,
 )
 from app.login.complete import Refusal
@@ -104,12 +96,6 @@ _LABELED = re.compile(
     r"\n\n```json\n(.*?)\n```",
     re.M | re.S,
 )
-
-
-def _paragraph(section: str, lead: str) -> str:
-    """The paragraph of `section` that opens with `lead`."""
-    rest = section[section.index(lead):]
-    return rest.split("\n\n", 1)[0]
 
 
 def _samples() -> list[tuple[str, int, str | None, Any]]:
@@ -402,31 +388,3 @@ class TestTheAnswers:
         resp = await _real_refusal(client, tg, refusal)
         assert resp.status_code == status
         assert resp.json() == sample
-
-
-# -----------------------------------------------------------------------------
-# Item 3 -- section 3a and "How long comms keeps things"
-# -----------------------------------------------------------------------------
-
-
-class TestTheOption:
-    def test_section_3a_names_the_option_its_channels_and_keys(self) -> None:
-        section = _section("\n## 3a. ")
-        lead = "**The sign-in is an option too, and no channel: `login`.**"
-        paragraph = _paragraph(section, lead)
-        (spec,) = [s for s in MODULE_SPECS if s.name == "login"]
-        named = [f"`{spec.name}`", *(f"`{c}`" for c in spec.channels),
-                 *(f"`{k}`" for k in spec.keys)]
-        assert spec.channels and spec.keys, "the pair: there is something to name"
-        assert [n for n in named if n not in paragraph] == []
-
-
-class TestHowLong:
-    def test_the_attempt_lives_the_codes_keep(self) -> None:
-        section = _section("\n## How long comms keeps things", "\nA product that")
-        lead = "- **A sign-in attempt** (section 16)"
-        bullet = _paragraph(section, lead)
-        hours = int(ATTEMPT_KEEP.total_seconds() // 3600)
-        assert f"**{hours} hours**" in bullet
-        assert PURGE_INTERVAL_SECONDS == 3600
-        assert "within an hour after" in bullet

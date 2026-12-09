@@ -1,9 +1,8 @@
 """L-2: POST /api/v1/login/start (app/api/login.py).
 
 The suite's application is built with the option off (tests/conftest.py),
-so the route is not in it -- exactly what a deploy without `login` has;
-the flag's include itself is held by the guard's twin
-(tests/test_login_switched_off.py TestTheRoutesWithLoginOn). Here the
+so the route is not in it -- exactly what a deploy without `login` has
+(every route of the option absent: tests/test_options_off.py). Here the
 route's behaviour: `login_on` includes its router in the suite's
 application for one test and takes it back after (the first test holds
 that the harness does both), with the bot's token the option needs.

@@ -45,11 +45,10 @@ permissions: {}
 
 jobs:
   # THE FAST CHECKS FIRST (CI-1): until CI-1 ruff, mypy and the fences
-  # ran after the whole suite, and a broken reference in a comment (the
-  # guard in tests/test_g2_hygiene.py) was red only at its end -- a
-  # one-line fix cost the full run. Everything here reads the tree or the
-  # schema; the guards are listed by file (a file renamed or gone is an
-  # error of pytest, red), and they stay in the full suite too.
+  # ran after the whole suite, and a guard of the tree was red only at
+  # its end -- a one-line fix cost the full run. Everything here reads the
+  # tree or the schema; the guards are listed by file (a file renamed or
+  # gone is an error of pytest, red), and they stay in the full suite too.
   checks:
     runs-on: ubuntu-latest
     # Its commands take ~1 min, the setup ~2 min.
@@ -212,8 +211,9 @@ jobs:
       - name: Schema matches the models (alembic check)
         run: alembic check
 
-      # The guards that read the tree and take seconds: references in
-      # comments, the pytest cache, SQL by shape, the fences' own tests.
+      # The tests that take seconds and start no app: the type record of
+      # the contract, the reader of a statement's shape, the fences' own
+      # tests.
       # Not here: tests/test_g1_hygiene.py (it calls the API and races
       # real sessions) and tests/test_hygiene_r7.py (it starts the app).
       - name: The tree's guards

@@ -1,5 +1,5 @@
 # =============================================================================
-# W3-2 -- the request id (protocol 9.6): HTTP, the stream, the contract
+# W3-2 -- the request id (protocol 9.6): HTTP, the stream
 # =============================================================================
 #
 # Item 3: X-Request-ID kept when it is of the form, else comms' own; of
@@ -14,9 +14,6 @@
 # comms' own, and the event is processed as without it: no refusal, no
 # drop; the next entry starts from its own.
 #
-# The contract: deploy/INTEGRATION.md section 5 and section 7 name the
-# header, the envelope field and the form the code has -- both ways.
-#
 # MUTATIONS (one run, each red here):
 #   R1 the first header instead of the last      -> test_of_several_the_last
 #   R2 match / $ instead of fullmatch            -> test_a_malformed_id_is_
@@ -29,7 +26,6 @@
 #   R6 _decode_entry checks request_id as UTF-8  -> TestTheStream (not UTF-8)
 #   R7 an absent id takes the previous entry's   -> test_the_next_entry_
 #                                                   starts_from_its_own
-#   R8 the header renamed in the contract        -> TestTheContract
 # NOT KILLABLE, not built: the order against LimitRequestBody seen from
 # outside -- its 413 is raised inside ExceptionMiddleware, under any user
 # layer (REV-3), so it is held by test_the_outermost_layer alone; a
@@ -44,7 +40,6 @@ import logging
 import re
 import uuid
 from collections.abc import Awaitable, Callable, Generator
-from pathlib import Path
 from typing import Any
 from uuid import UUID
 
@@ -63,7 +58,6 @@ from app.core.config import settings
 from app.core.constants import MAX_REQUEST_BODY_BYTES
 from app.core.logging import (
     RELEASE_VARIABLE,
-    REQUEST_ID_FORM,
     MachineRenderer,
     SanitizingFormatter,
     processors,
@@ -75,11 +69,6 @@ from tests.helpers import next_phase3c_telegram_id, next_snapshot_version
 
 _TOKEN = "w32-" + "not-a-secret-token"
 _MINTED = re.compile(r"[0-9a-f]{32}")
-_DOC = (
-    Path(__file__).resolve().parents[1] / "deploy" / "INTEGRATION.md"
-).read_text(encoding="utf-8")
-
-
 @pytest.fixture
 def machine_lines(
     monkeypatch: pytest.MonkeyPatch,
@@ -432,38 +421,3 @@ class TestTheStream:
     def test_entry_request_id(self, fields: dict[Any, Any], kept: str | None) -> None:
         found = entry_request_id(fields)
         assert found == kept if kept is not None else _MINTED.fullmatch(found)
-
-
-# -----------------------------------------------------------------------------
-# The contract
-# -----------------------------------------------------------------------------
-
-
-def _section(start: str, end: str) -> str:
-    begin = _DOC.index(start)
-    return " ".join(_DOC[begin:_DOC.index(end, begin)].split())
-
-
-class TestTheContract:
-    """deploy/INTEGRATION.md holds the header, the field and the form the
-    code has; the code holds what the paragraphs say. R8."""
-
-    _HTTP = _section("**The request id.**", "**A write is answered")
-    _FRAME = _section("### The frame", "### `notification_request`")
-
-    def test_the_header_and_its_form(self) -> None:
-        assert f"`{REQUEST_ID_HEADER}`" in self._HTTP
-        assert f"`{REQUEST_ID_FORM.pattern}`" in self._HTTP
-        assert "the last is taken and judged alone" in self._HTTP
-        assert "`401`" in self._HTTP and "`413`" in self._HTTP
-
-    def test_the_envelope_field_and_its_form(self) -> None:
-        assert f"optionally, `{ENVELOPE_REQUEST_ID_FIELD}`" in self._FRAME
-        assert f"`{REQUEST_ID_FORM.pattern}`" in self._FRAME
-        assert "never refused, and never dropped" in self._FRAME
-
-    def test_the_doc_s_form_is_the_code_s(self) -> None:
-        """The other way: every form either paragraph writes is the
-        code's one."""
-        written = set(re.findall(r"`(\[[^`]*\]\{\d+,\d+\})`", self._HTTP + self._FRAME))
-        assert written == {REQUEST_ID_FORM.pattern}

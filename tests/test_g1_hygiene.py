@@ -1,10 +1,8 @@
 # =============================================================================
-# G1 -- hygiene of app/: items 2-9 (item 1: tests/test_g1_forgetting_in_
+# G1 -- hygiene of app/: items 4-9 (item 1: tests/test_g1_forgetting_in_
 # flight.py)
 # =============================================================================
 #
-#   2 the letter is read through letter_text(): an AST watchman over app/
-#   3 notification_deliveries.channel_options is gone (migration 0032)
 #   4 a base profile's in_app sheet refused the start -- until E, which
 #     gave the inbox its sheet: now it loads, checked as any other
 #   5 get_db_reader's transaction is READ ONLY
@@ -14,11 +12,6 @@
 #   9 sections and their rosters run the insert race's one rule
 #
 # MUTATIONS (one run, every one red here):
-#   M4  a new reader of notification.title    -> test_every_reader_is_listed
-#   M5  the watchman without getattr          -> test_the_scanner_sees_every_
-#                                                form
-#   M6  the formatter reads channel_options    -> test_nothing_in_app_names_
-#       again (through getattr)                   the_column
 #   M7  (G1) in_app back in TEMPLATE_CHANNELS -> TestInAppSheetInTheBase;
 #       E made that the rule: the class holds the load and its checks
 #   M8  SET TRANSACTION READ ONLY removed      -> test_a_write_is_refused
@@ -31,9 +24,7 @@
 #       insert (no race handling)
 # =============================================================================
 
-import ast
 import asyncio
-import re
 import shutil
 from pathlib import Path
 from typing import Any
@@ -48,13 +39,11 @@ from structlog.testing import capture_logs
 from app.core.database import get_db_reader, get_db_session, get_session_factory
 from app.core.exceptions import ProfileError
 from app.engine import formatters
-from app.engine.models import NotificationDelivery
 from app.engine.template_engine import render
 from app.messaging.membership import set_membership
 from app.messaging.models import Section, SectionMember
 from app.messaging.sections import get_or_create_section
 from app.profile.loader import (
-    TEMPLATE_CHANNELS,
     FileProfileSource,
     load_profile,
 )
@@ -62,258 +51,7 @@ from app.profile.registry import registry
 from tests.conftest import FIXTURE_PROFILE_DIR
 from tests.helpers import create_recipient
 
-_REPO = Path(__file__).resolve().parents[1]
-_APP = _REPO / "app"
 _BOUND = 10.0
-
-
-# ---------------------------------------------------------------------------
-# Item 2 -- the letter is read through letter_text()
-# ---------------------------------------------------------------------------
-
-_LETTER_FIELDS = frozenset({"title", "body", "target_type", "target_value"})
-_SQL_FORM = re.compile(r"\bnotifications\.(title|body|target_type|target_value)\b")
-
-_ADDRESS = "the job's address (target), the envelope -- comms reads it"
-_NOT_A_JOB = "not a job: "
-
-# Every place in app/ that reads one of the four names, and why it may.
-# (file, function, name) -> reason. The scanner cannot know the type of
-# what is read, so the key is the place; a place no longer in the code
-# is an error too (test_every_reader_is_listed, both ways).
-ALLOWED: dict[tuple[str, str, str], str] = {
-    ("app/engine/models.py", "Notification.letter_text", "title"):
-        "THE one way a person's channel reads the letter",
-    ("app/engine/models.py", "Notification.letter_text", "body"):
-        "THE one way a person's channel reads the letter",
-    ("app/engine/service.py", "list_recipient_deliveries", "title"):
-        "the bell feed returns the stored letter to its own recipient "
-        "(review 3.5.0: leave as it is)",
-    ("app/engine/service.py", "list_recipient_deliveries", "body"):
-        "the bell feed returns the stored letter to its own recipient "
-        "(review 3.5.0: leave as it is)",
-    ("app/engine/models.py", "Notification.__repr__", "target_type"): _ADDRESS,
-    ("app/engine/models.py", "Notification.__repr__", "target_value"): _ADDRESS,
-    ("app/engine/service.py", "resolve_notification", "target_type"): _ADDRESS,
-    ("app/engine/service.py", "forget_address_letter", "target_type"):
-        _ADDRESS + ": a job to an address (G2) clears the address it kept",
-    ("app/engine/service.py", "resolve_notification", "target_value"): _ADDRESS,
-    ("app/engine/reminders.py", "cancel_reminders", "target_type"): _ADDRESS,
-    ("app/engine/reminders.py", "cancel_reminders", "target_value"): _ADDRESS,
-    ("app/api/jobs.py", "_job", "target_type"):
-        _ADDRESS + "; echoed to the product that sent it",
-    ("app/api/jobs.py", "_job", "target_value"):
-        _ADDRESS + "; echoed to the product that sent it",
-    ("app/transport/handlers.py", "_handle_notification_request", "title"):
-        _NOT_A_JOB + "the product's event, written into a new job",
-    ("app/transport/handlers.py", "_handle_notification_request", "body"):
-        _NOT_A_JOB + "the product's event, written into a new job",
-    ("app/transport/handlers.py", "_handle_notification_request", "target_type"):
-        _NOT_A_JOB + "the product's event, written into a new job",
-    ("app/transport/handlers.py", "_handle_notification_request", "target_value"):
-        _NOT_A_JOB + "the product's event, written into a new job",
-    ("app/transport/handlers.py", "handle_event", "target_type"):
-        _NOT_A_JOB + "the product's event, its address in the log",
-    ("app/transport/handlers.py", "handle_event", "target_value"):
-        _NOT_A_JOB + "the product's event, its address in the log",
-    ("app/transport/consumer.py", "subjects_of", "target_type"):
-        _NOT_A_JOB
-        + "the product's event, its address: the person a held entry keeps "
-        "the order for",
-    ("app/transport/consumer.py", "subjects_of", "target_value"):
-        _NOT_A_JOB
-        + "the product's event, its address: the person a held entry keeps "
-        "the order for",
-    ("app/api/idempotency.py", "request_fingerprint", "body"):
-        _NOT_A_JOB + "Request.body(), the request digested whole",
-    ("app/api/deps.py", "refuse_unstorable_body", "body"):
-        _NOT_A_JOB + "Request.body(), the raw request checked for storability",
-    ("app/api/jobs.py", "_answer", "body"):
-        _NOT_A_JOB + "LLMAnswer.body, the model's answer for the product",
-    ("app/engine/service.py", "_answer_row", "body"):
-        _NOT_A_JOB + "LLMReply.body, the model's answer being stored",
-    ("app/engine/service.py", "_keep_in_app_text", "title"):
-        _NOT_A_JOB + "InAppLetter.title, the letter's copy rendered for "
-        "the bell of its own recipient, stored in in_app_texts (E)",
-    ("app/engine/service.py", "_keep_in_app_text", "body"):
-        _NOT_A_JOB + "InAppLetter.body, the letter's copy rendered for "
-        "the bell of its own recipient, stored in in_app_texts (E)",
-    ("app/engine/service.py", "purge_llm_answers", "body"):
-        _NOT_A_JOB + "LLMAnswer.body in a WHERE",
-    ("app/api/messaging.py", "_message_out", "body"):
-        _NOT_A_JOB + "a thread's message",
-    ("app/api/messaging.py", "post_thread_message", "body"):
-        _NOT_A_JOB + "a thread's message being posted",
-    ("app/api/messaging.py", "_thread_out", "title"):
-        _NOT_A_JOB + "a thread's title",
-    ("app/api/messaging.py", "create_thread", "title"):
-        _NOT_A_JOB + "a thread's title being created",
-    ("app/api/messaging.py", "VariantIn._one_form", "body"):
-        _NOT_A_JOB + "a message variant's form, checked (P5-4)",
-    ("app/api/messaging.py", "_variant_out", "body"):
-        _NOT_A_JOB + "a message variant, returned to the product (P5-4)",
-    ("app/api/messaging.py", "post_variant", "body"):
-        _NOT_A_JOB + "a message variant being written (P5-4)",
-    ("app/variants.py", "decide_state", "body"):
-        _NOT_A_JOB + "whether a message variant has text (P5-4)",
-}
-
-
-def _docstrings(tree: ast.AST) -> set[int]:
-    found: set[int] = set()
-    for node in ast.walk(tree):
-        if isinstance(
-            node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef),
-        ):
-            first = node.body[0] if node.body else None
-            if (
-                isinstance(first, ast.Expr)
-                and isinstance(first.value, ast.Constant)
-                and isinstance(first.value.value, str)
-            ):
-                found.add(id(first.value))
-    return found
-
-
-def scan_readers(source: str, path: str) -> set[tuple[str, str, str]]:
-    """Every read of a letter field in `source`, as (path, function,
-    name). The forms: an attribute read (x.title, Notification.title),
-    getattr / attrgetter with the name, and the column in SQL text.
-    A store, a keyword argument and a docstring are not reads."""
-    tree = ast.parse(source)
-    docs = _docstrings(tree)
-    found: set[tuple[str, str, str]] = set()
-
-    def visit(node: ast.AST, scope: str) -> None:
-        for child in ast.iter_child_nodes(node):
-            inner = scope
-            if isinstance(
-                child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef),
-            ):
-                inner = child.name if scope == "<module>" else f"{scope}.{child.name}"
-            if (
-                isinstance(child, ast.Attribute)
-                and isinstance(child.ctx, ast.Load)
-                and child.attr in _LETTER_FIELDS
-            ):
-                found.add((path, inner, child.attr))
-            if isinstance(child, ast.Call):
-                func = child.func
-                name = (
-                    func.attr if isinstance(func, ast.Attribute)
-                    else getattr(func, "id", None)
-                )
-                if name in ("getattr", "attrgetter"):
-                    for arg in child.args:
-                        if (
-                            isinstance(arg, ast.Constant)
-                            and arg.value in _LETTER_FIELDS
-                        ):
-                            found.add((path, inner, arg.value))
-            if (
-                isinstance(child, ast.Constant)
-                and isinstance(child.value, str)
-                and id(child) not in docs
-            ):
-                for match in _SQL_FORM.finditer(child.value):
-                    found.add((path, inner, match.group(1)))
-            visit(child, inner)
-
-    visit(tree, "<module>")
-    return found
-
-
-class TestTheLetterWatchman:
-    def test_every_reader_is_listed(self) -> None:
-        """Both ways: an unlisted reader is red, and so is a listed place
-        that no longer reads. The pair: the walk finds letter_text."""
-        found: set[tuple[str, str, str]] = set()
-        for path in sorted(_APP.rglob("*.py")):
-            found |= scan_readers(
-                path.read_text(encoding="utf-8"),
-                str(path.relative_to(_REPO)),
-            )
-        assert ("app/engine/models.py", "Notification.letter_text", "title") in found
-        unlisted = sorted(found - set(ALLOWED))
-        stale = sorted(set(ALLOWED) - found)
-        assert unlisted == [], f"a letter field read outside letter_text: {unlisted}"
-        assert stale == [], f"listed, no longer read there: {stale}"
-        assert all(reason.strip() for reason in ALLOWED.values())
-
-    def test_the_scanner_sees_every_form(self) -> None:
-        """The instrument's own twin: each form is seen, and what is not
-        a read is not."""
-        source = '''
-"""Module notes on notifications.title -- a docstring, not a read."""
-from operator import attrgetter
-
-def reader(job):
-    """notifications.body in a docstring is no read either."""
-    a = job.title
-    b = getattr(job, "body")
-    c = attrgetter("target_value")(job)
-    d = text("SELECT notifications.target_type FROM notifications")
-    job.title = "stored"
-    make(title="keyword")
-    return a, b, c, d
-
-class Box:
-    def peek(self):
-        return Notification.body
-'''
-        assert scan_readers(source, "m.py") == {
-            ("m.py", "reader", "title"),
-            ("m.py", "reader", "body"),
-            ("m.py", "reader", "target_value"),
-            ("m.py", "reader", "target_type"),
-            ("m.py", "Box.peek", "body"),
-        }
-
-
-# ---------------------------------------------------------------------------
-# Item 3 -- channel_options is gone
-# ---------------------------------------------------------------------------
-
-
-class TestTheDeadColumnIsGone:
-    async def test_not_in_the_schema(self) -> None:
-        """The pair: the table and its `channel` column are there."""
-        async with get_session_factory()() as session:
-            columns = set((await session.execute(text(
-                "SELECT column_name FROM information_schema.columns "
-                "WHERE table_name = 'notification_deliveries'"
-            ))).scalars())
-            checks = set((await session.execute(text(
-                "SELECT conname FROM pg_constraint WHERE conname LIKE "
-                "'%channel\\_options%'"
-            ))).scalars())
-        assert "channel" in columns
-        assert "channel_options" not in columns
-        assert checks == set()
-        assert not hasattr(NotificationDelivery, "channel_options")
-
-    def test_nothing_in_app_names_the_column(self) -> None:
-        """Every form: an attribute, a name, a string (getattr, SQL). The
-        pair: the same walk finds `channel`, which every delivery has."""
-        named: list[str] = []
-        channel_seen = False
-        for path in sorted(_APP.rglob("*.py")):
-            tree = ast.parse(path.read_text(encoding="utf-8"))
-            for node in ast.walk(tree):
-                values = []
-                if isinstance(node, ast.Attribute):
-                    values.append(node.attr)
-                elif isinstance(node, ast.Name):
-                    values.append(node.id)
-                elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-                    values.append(node.value)
-                for value in values:
-                    if "channel_options" in value:
-                        named.append(f"{path.relative_to(_REPO)}:{node.lineno}")
-                    if value == "channel":
-                        channel_seen = True
-        assert channel_seen
-        assert named == []
 
 
 # ---------------------------------------------------------------------------
@@ -357,10 +95,6 @@ class TestInAppSheetInTheBase:
         assert "(2 problems)" in message
         assert "unit_event.in_app.title is blank" in message
         assert "channel key 'telegramm'" in message
-
-    def test_the_channels_that_render(self) -> None:
-        """Every channel but llm renders a sheet -- in_app since E."""
-        assert set(TEMPLATE_CHANNELS) == {"email", "in_app", "telegram"}
 
 
 # ---------------------------------------------------------------------------

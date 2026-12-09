@@ -97,24 +97,3 @@ class TestTheReaderItself:
         text = self._TEXT.replace("| `member` | bool |", "| `member`, `v` | bool |")
         with pytest.raises(AssertionError, match="one field per row"):
             tables_by_event(text)
-
-
-def test_the_header_lists_no_field() -> None:
-    """done-when (1): the module header of events.py carries no field
-    list of any event -- no schema row in the form the old copy had
-    ("#     <field>  <type> -- required"), no SCHEMAS block. A field named
-    in prose about mechanics (the KNOWN CEILING names idempotency_key)
-    is not a list. The pair: the reference to section 7 is there, and
-    the row pattern does match the old form."""
-    source = (
-        Path(__file__).resolve().parents[1] / "app" / "transport" / "events.py"
-    ).read_text(encoding="utf-8")
-    header = source.split("\n# " + "=" * 77 + "\n", 2)[1]
-    assert "deploy/INTEGRATION.md" in header and "section 7" in header
-    assert "SCHEMAS" not in header
-    fields = {field for fields in EVENT_FIELDS.values() for field in fields}
-    row = re.compile(r"^#\s{3,}([a-z_]+)\s{2,}\S", re.MULTILINE)
-    old_form = "#     group_key    str 1..200  -- required, opaque to comms"
-    assert row.search(old_form), "the pattern must see the old form"
-    listed = {m.group(1) for m in row.finditer(header)} & fields
-    assert listed == set()

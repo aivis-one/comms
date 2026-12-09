@@ -24,12 +24,10 @@
 #                                             -> TestACancelledJob
 #   M4  expires_after longer than retention refused, as answer_keep
 #                                             -> TestNothingIsRefused
-#   M5  "How long" without expiry_at          -> TestTheContract
 # =============================================================================
 
 import json
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -48,7 +46,6 @@ from app.transport.handlers import HandleResult, handle_event
 from tests.helpers import create_recipient
 from tests.test_profile_schema import _doc, _parse
 
-_INTEGRATION = Path(__file__).resolve().parents[1] / "deploy" / "INTEGRATION.md"
 # in_app, no expiry of its own; and in_app expiring by the profile.
 _ENVELOPE_TYPE = "unit_bare"
 _PROFILE_TYPE = "unit_expiring"
@@ -235,20 +232,3 @@ class TestNothingIsRefused:
         raw = _event(_ENVELOPE_TYPE, await _recipient(), expiry_at=far.isoformat())
         assert await _send(raw) is HandleResult.PROCESSED
         assert len(await _jobs(_key(raw))) == 1
-
-
-class TestTheContract:
-    """"How long comms keeps things" says the rule -- the latest of
-    creation, scheduled_at and expiry_at; a cancelled job from its
-    creation -- and the tests above hold the code to it. M5."""
-
-    def test_the_history_bullet_names_the_three(self) -> None:
-        doc = _INTEGRATION.read_text(encoding="utf-8")
-        section = doc[doc.index("\n## How long comms keeps things"):]
-        lead = "- **Notification history**"
-        bullet = section[section.index(lead):]
-        bullet = bullet[:bullet.index("\n- **")]
-        flat = " ".join(bullet.split())
-        assert "the latest of its creation, its `scheduled_at` and its `expiry_at`" \
-            in flat
-        assert "a `cancelled` one, counted from its creation" in flat

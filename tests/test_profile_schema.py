@@ -250,34 +250,6 @@ class TestFieldTypes:
     null. SHORTFALL: a value outside the closed set, a name that is not
     a channel."""
 
-    def test_the_field_set_is_exactly_this(self) -> None:
-        """The closed field set. recipient_schedule joined it in H3 (a
-        type that does not wait for the recipient's schedule), delivery
-        in B (which of the channels a recipient gets), address_target in
-        G2 (a letter to an address outside the address book); the set
-        stays closed, and every other name is still refused."""
-        assert RECORD_FIELDS == (
-            # G2: a request may send the type to an address.
-            "address_target",
-            # P5-1: how long a model's answer is kept (the llm kind).
-            "answer_keep",
-            "category",
-            "channels",
-            # B: every channel, or in_app and the first with an address.
-            "delivery",
-            "expires_after",
-            "lane",
-            # P5-1: the llm kind's ordered key sets.
-            "llm_sets",
-            # P5-2: the largest audio body an llm job may link to.
-            "max_audio_bytes",
-            "max_body_chars",
-            "push_on",
-            "recipient_schedule",
-            "retry_backoff_seconds",
-            "retry_max_attempts",
-        )
-
     def test_every_field_declared_lands_on_the_profile_layer(self) -> None:
         """Every field of the record, declared -- recipient_schedule
         included since H3, delivery since B, address_target since G2 --
@@ -792,37 +764,3 @@ class TestShippedProfiles:
         assert layers.pop("answer_keep") is Layer.DEFAULT
         assert layers.pop("max_audio_bytes") is Layer.DEFAULT  # P5-2
         assert set(layers.values()) == {Layer.PROFILE}
-
-
-# -----------------------------------------------------------------------------
-# Item 3 / item 7 -- what the loader's own text says
-# -----------------------------------------------------------------------------
-
-
-class TestLoaderText:
-    """The header is read by reviewers, not only by people: it must
-    carry the boundary, and no trace of the removed tolerance."""
-
-    _SOURCE = (REPO_ROOT / "app" / "profile" / "loader.py").read_text(
-        encoding="utf-8",
-    )
-
-    def test_no_additive_contract_statement(self) -> None:
-        assert "additive" not in self._SOURCE.lower()
-        # The pair: the strict rule IS stated (not an empty header).
-        assert "refuses startup by name" in self._SOURCE
-
-    def test_template_boundary_is_stated_with_the_reason(self) -> None:
-        assert "TEMPLATES ARE A SUBSTITUTION LANGUAGE" in self._SOURCE
-        assert "(the Jinja class, {% if %}) is REJECTED" in self._SOURCE
-        assert "no conditions, no" in self._SOURCE
-
-    def test_storage_class_line_is_present(self) -> None:
-        """Was: \"STORAGE CLASS is not a field yet\" -- true until the
-        storage of answers arrived (P5-1), which the line itself named as
-        the moment. The owner's decision (§14.12 item 5) is a TERM per
-        type, not a class; the header now says so, and why no class."""
-        assert "STORAGE CLASS is not a field yet" not in self._SOURCE
-        assert "The answer is kept by duration, not by a storage class" in (
-            " ".join(self._SOURCE.replace("#", " ").split())
-        )

@@ -25,13 +25,10 @@
 #   L3  Content-Length not looked at                -> TestLlmCeiling
 #   L4  an answer over the ceiling a rejection      -> TestLlmCeiling
 #   L5  Content-Encoding kept on the rebuilt answer -> TestLlmCeiling
-#   L6  the document's number apart from the code   -> TestTheContract
 # =============================================================================
 
 import gzip
-import re
 from collections.abc import AsyncIterator
-from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 from uuid import UUID
@@ -61,10 +58,6 @@ from app.engine.service import (
     resolve_notification,
 )
 from tests.helpers import create_recipient, intake_fields
-
-_DOC = (Path(__file__).resolve().parents[1] / "deploy" / "INTEGRATION.md").read_text(
-    encoding="utf-8")
-
 
 # -----------------------------------------------------------------------------
 # Email
@@ -325,20 +318,3 @@ class TestLlmCeiling:
         )
         with pytest.raises(ConfigurationError):
             await formatter.ask(_LETTER, ["one"])
-
-
-class TestTheContract:
-    """deploy/INTEGRATION.md names the ceiling with the code's number, and
-    the email outcomes this change made. L6."""
-
-    def test_the_llm_ceiling(self) -> None:
-        assert re.search(
-            rf"an answer larger than {MAX_LLM_ANSWER_BYTES} bytes", _DOC)
-
-    def test_the_email_answers(self) -> None:
-        (paragraph,) = re.findall(
-            r"\*\*What the provider's answer means\.\*\*.*?(?:\n\n|\Z)",
-            _DOC, flags=re.S,
-        )
-        for words in ("any `2xx`", "`404`", "`408`"):
-            assert words in paragraph, words

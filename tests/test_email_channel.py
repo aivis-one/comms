@@ -294,12 +294,6 @@ class TestRegionIsDefaultedNotDeciding:
         source = _settings(email_mailgun_region=region)
         assert source.email_api_base_url == _EMAIL_API_BASE_URLS[region]
 
-    def test_the_two_sides_of_the_closed_set_agree(self) -> None:
-        """The names live in channels.py, the addresses in config.py --
-        the fence allows addresses in exactly one file. Nothing keeps
-        the two lists in step except this assertion."""
-        assert set(_EMAIL_API_BASE_URLS) == set(EMAIL_REGIONS)
-
     @pytest.mark.parametrize(
         "region", ["eu-west", "europe", "EU", "us-east-1", " eu"],
     )

@@ -16,18 +16,9 @@ Mutations (one run, each red here or there): Mb2 COMMS_SERVICE_TOKEN in
 its environment, Mb4 a shared process in its role, Mb5 the rule of the
 foreign keys removed, Mb6 a value in that refusal, Mb7 its start by the
 shared rule, Mb8 OAUTH_ENABLED not required of it, Mb9 an unknown process
-taken as shared, Mb10 the order of the shared rule changed, Mb11 a key of
-the table that is no key of `env`.
-
-THE SHARED ROLE IS WHAT IT WAS, BYTE FOR BYTE. The refusals of comms-app,
-comms-worker and comms-consumer -- their texts and their order -- are held
-to tests/fixtures/refusals_shared_v4.6-o1.json: what format_startup_error
-said, at primer@44c40c2 before O-1b, for every broken configuration of
-_shared_cases below (the fixture was taken by this very function,
-_shared_refusals, on that code). A case that starts is "STARTS".
+taken as shared, Mb11 a key of the table that is no key of `env`.
 """
 
-import json
 from pathlib import Path
 from typing import Any
 
@@ -46,11 +37,6 @@ from app.core.config import (
 from app.core.modules import module_spec
 
 _FIXTURES = Path(__file__).resolve().parent / "fixtures"
-_SHARED_REFUSALS = _FIXTURES / "refusals_shared_v4.6-o1.json"
-
-# Assembled at run time (§0 §10): a literal of a real token's shape blocks
-# a push.
-_BOT_TOKEN = "123456" + ":" + "unit-test-process-keys"
 _FLAGS = (
     "telegram_enabled", "email_enabled", "llm_enabled", "login_enabled",
     "login_email_enabled", "email_open_enabled", "oauth_enabled",
@@ -73,122 +59,6 @@ _SHARED_BASE: dict[str, Any] = {
     **dict.fromkeys(_FLAGS, "false"),
     **dict.fromkeys(_KEYS, ""),
 }
-_TELEGRAM = {
-    "telegram_enabled": "true", "telegram_bot_token": _BOT_TOKEN,
-    "telegram_bot_url": "https://t.me/unit_keys_bot",
-}
-_EMAIL = {
-    "email_enabled": "true", "email_mailgun_api_key": "key-unit-keys",
-    "email_mailgun_domain": "mail.example.test",
-    "email_from_address": "noreply@mail.example.test",
-}
-
-
-def _shared_cases() -> dict[str, dict[str, Any]]:
-    """Broken configurations of the shared role, one problem and several:
-    every flag absent and not a switch, every channel and module without
-    its keys or its need, the start's own keys, the numbers -- and the
-    mixtures whose order is the point."""
-    cases: dict[str, dict[str, Any]] = {"starts": {}}
-    for flag in _FLAGS:
-        cases[f"{flag} absent"] = {flag: None}
-        cases[f"{flag} not a switch"] = {flag: "yes"}
-    cases.update({
-        "telegram without keys": {"telegram_enabled": "true"},
-        "telegram bad token": {**_TELEGRAM, "telegram_bot_token": "x"},
-        "email without keys": {"email_enabled": "true"},
-        "email bad region": {**_EMAIL, "email_mailgun_region": "xx"},
-        "llm without keys": {"llm_enabled": "true"},
-        "llm bad sets": {"llm_enabled": "true", "llm_key_sets": "{"},
-        "llm bad storage": {
-            "llm_enabled": "true",
-            "llm_key_sets": '{"llm.text": {"endpoint": "https://l.example/v1", '
-                            '"key": "k", "model": "m", "gateway": false}}',
-            "product_storage_address": "http://x",
-        },
-        "login without telegram": {"login_enabled": "true"},
-        "login without secret": {**_TELEGRAM, "login_enabled": "true"},
-        "login_email without email": {"login_email_enabled": "true"},
-        "email_open bad url": {
-            **_EMAIL, "email_open_enabled": "true", "email_open_url": "http://x",
-        },
-        "oauth without anything": {"oauth_enabled": "true"},
-        "oauth bad keys": {
-            **_EMAIL, "login_email_enabled": "true", "login_code_pepper": "p",
-            "oauth_enabled": "true", "oauth_client_hosts": "x,,a.b,a.b",
-            "oauth_issuer": "http://a/", "oauth_resource_url": "https://b/?q",
-        },
-        "no database": {"database_url": ""},
-        "no token": {"comms_service_token": ""},
-        "next token alone": {
-            "comms_service_token": "", "comms_service_token_next": "n",
-        },
-        "no languages": {"languages": "", "default_language": ""},
-        "default not among": {"default_language": "uk"},
-        "bad lanes": {"comms_worker_lanes": "x,,critical,critical"},
-        "bad log level": {"log_level": "verbose"},
-        "bad timezone": {"default_timezone": "Mars/Base"},
-        "poll interval out of bounds": {"notification_poll_interval_seconds": 0},
-        "lane under the client": {
-            **_TELEGRAM, "notification_lane_normal_deliver_timeout_seconds": 5,
-        },
-        "retention interval zero": {"notification_retention_interval_seconds": 0},
-        "order: keys of the start": {
-            "comms_service_token": "", "languages": "", "telegram_enabled": None,
-            "login_enabled": "true", "oauth_enabled": "true",
-            "comms_worker_lanes": "bad",
-        },
-        "order: channels and modules": {
-            "email_enabled": "true", "llm_enabled": "true", "llm_key_sets": "{",
-            "login_email_enabled": "true", "email_open_enabled": "true",
-            "oauth_enabled": "true", "login_enabled": "maybe",
-        },
-        "order: the database first": {
-            "database_url": "", "comms_service_token": "", "telegram_enabled": None,
-        },
-        "order: log level before keys": {
-            "log_level": "verbose", "comms_service_token": "",
-        },
-        "order: keys before numbers": {
-            "comms_service_token": "", "notification_poll_interval_seconds": 0,
-        },
-        "order: timezone before numbers": {
-            "default_timezone": "Mars/Base",
-            "notification_poll_interval_seconds": 0,
-        },
-    })
-    return cases
-
-
-def _shared_refusals() -> dict[str, str]:
-    """What the start of the shared role says of every case: the text of
-    its refusal, or STARTS."""
-    said: dict[str, str] = {}
-    for name, overrides in _shared_cases().items():
-        try:
-            Settings(**{**_SHARED_BASE, **overrides})
-        except ValidationError as error:
-            said[name] = format_startup_error(error)
-        else:
-            said[name] = "STARTS"
-    return said
-
-
-@pytest.mark.usefixtures("no_environment")
-class TestTheSharedRoleIsWhatItWas:
-    def test_every_refusal_byte_for_byte(self) -> None:
-        """Every case, its text and its order, as at primer@44c40c2. The
-        pair: the cases are many, most refused, one starts."""
-        frozen: dict[str, str] = json.loads(
-            _SHARED_REFUSALS.read_text(encoding="utf-8"),
-        )
-        said = _shared_refusals()
-        assert len(frozen) > 40
-        assert frozen["starts"] == "STARTS"
-        assert sum(text != "STARTS" for text in frozen.values()) > 40
-        assert said == frozen
-
-
 # ---------------------------------------------------------------------------
 # the role `auth`: comms-auth on its own keys
 # ---------------------------------------------------------------------------

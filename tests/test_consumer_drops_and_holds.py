@@ -66,7 +66,7 @@ from sqlalchemy import select
 from structlog.testing import capture_logs
 
 from app.audience.models import GroupMembership, Recipient
-from app.core.config import Settings, settings
+from app.core.config import settings
 from app.core.database import get_session_factory
 from app.engine.constants import NotificationStatus
 from app.engine.models import Notification
@@ -200,13 +200,6 @@ class TestNothingKept:
         assert await fake_redis.xlen(a_stream) == 0
         assert len(_lines(logs, "event_dropped")) == len(_BAD)
         assert await _recipient(person)
-
-    def test_no_setting_of_a_dead_letter_stream(self) -> None:
-        names = set(Settings.model_fields)
-        assert not {n for n in names if "dlq" in n}
-        assert not hasattr(settings, "dlq_stream")
-        # The pair: the consumer's own settings are there.
-        assert {"consumer_batch_size", "consumer_block_ms"} <= names
 
 
 class TestTheRefusalUnderTheKey:

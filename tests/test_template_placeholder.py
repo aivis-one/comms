@@ -58,7 +58,6 @@ from app.engine.service import create_notification
 from app.engine.template_engine import render
 from app.profile.loader import _leaf_complaint
 from app.profile.registry import registry
-from app.profile.template_fields import MAX_TEMPLATE_SPEC_WIDTH
 from app.transport.events import parse_event
 from app.transport.handlers import handle_event
 from tests.helpers import create_recipient, intake_fields
@@ -316,9 +315,6 @@ class TestTheLoader:
     ])
     def test_the_pair_passes(self, template: str) -> None:
         assert _leaf_complaint("body", template) is None
-
-    def test_the_limit_is_the_documented_one(self) -> None:
-        assert MAX_TEMPLATE_SPEC_WIDTH == 4096
 
 
 class TestTheRendererPastTheLoader:

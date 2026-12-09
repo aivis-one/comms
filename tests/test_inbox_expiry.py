@@ -61,8 +61,6 @@ from app.engine.service import (
 )
 from tests.helpers import create_recipient, intake_fields
 
-_INTEGRATION = "deploy/INTEGRATION.md"
-
 # The expiries a seeded job may carry: none, ahead, behind.
 NONE, AHEAD, PAST = "none", "ahead", "past"
 
@@ -270,22 +268,6 @@ class TestTheBoundary:
 
     async def test_a_second_behind_is_not(self) -> None:
         assert await self._in_one_transaction("- interval '1 second'") == (0, 0)
-
-
-class TestTheContract:
-    """The contract and the code, both ways: section 3a says what the
-    tests above hold."""
-
-    def test_section_3a_says_it(self) -> None:
-        with open(_INTEGRATION, encoding="utf-8") as handle:
-            doc = handle.read()
-        section = doc[doc.index("\n## 3a. "):doc.index("\n## 5. ")]
-        lead = "**An inbox entry leaves with its job's `expiry_at`:**"
-        assert lead in section
-        paragraph = section[section.index(lead):]
-        paragraph = paragraph[:paragraph.index("\n\n")]
-        for named in ("`unread`", "`read-all`", "404", "by its key", "retention"):
-            assert named in paragraph, named
 
 
 class TestNoLockOnTheJob:

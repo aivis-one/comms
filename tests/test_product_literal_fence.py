@@ -79,7 +79,7 @@ class TestScopeBoundaries:
 
 
 class TestTreeScan:
-    """scan_tree formatting + the real-tree gate."""
+    """scan_tree formatting."""
 
     def test_findings_carry_file_and_line(self, tmp_path: Path) -> None:
         bad = tmp_path / "bad.py"
@@ -87,11 +87,6 @@ class TestTreeScan:
         findings = fence.scan_tree(tmp_path)
         assert len(findings) == 1
         assert "bad.py:1" in findings[0]
-
-    def test_real_app_tree_is_clean(self) -> None:
-        """The check CI runs: app/ behavior carries no product
-        vocabulary (invariant #15, confirmed by the release audit)."""
-        assert fence.scan_tree() == []
 
 
 class TestDeployScan:
@@ -116,8 +111,3 @@ class TestDeployScan:
         findings = fence.scan_deploy_tree(tmp_path)
         assert len(findings) == 1
         assert "bad.env:1" in findings[0]
-
-    def test_real_deploy_tree_is_clean(self) -> None:
-        """The check CI runs: deploy/ behavior is product-agnostic
-        (DD §7) -- no whitelists, no pragmas."""
-        assert fence.scan_deploy_tree() == []

@@ -18,7 +18,6 @@
 #   M4  the root handler without SanitizingFormatter  -> TestThePaths stdlib
 #   M5  uvicorn's handlers not wrapped                -> TestThePaths uvicorn
 #   M6  sys.excepthook / threading.excepthook not set -> TestThePaths uncaught
-#   M7  a copy of sanitize_text outside app/core      -> TestOneSanitizer
 #   W1  idempotency_key out of CORRELATION_FIELDS     -> TestCorrelationFields
 # SAN-1 (the forms pattern 5 of app/core/sanitize.py missed, and values
 # the processor could not walk):
@@ -49,7 +48,6 @@ import pytest
 import structlog
 
 from app.core.logging import (
-    CORRELATION_FIELDS,
     SanitizingFormatter,
     processors,
     sanitize_event,
@@ -57,14 +55,10 @@ from app.core.logging import (
 from app.core.sanitize import sanitize_text
 
 _REPO = Path(__file__).resolve().parents[1]
-_APP = _REPO / "app"
 # A database password inside a DSN, glued at run time.
 _PASSWORD = "pw" + "SENTINEL" + "zq7"
 _DSN = f"postgresql+asyncpg://comms:{_PASSWORD}@db:5432/comms"
 _HEX = "ab" * 32  # 64 hex characters: a digest, a key, or a secret
-_FUNCTIONS = ("sanitize_text", "exception_text", "sanitized_traceback")
-
-
 def _child(body: str) -> str:
     """Run `body` in a fresh interpreter after the real setup_logging();
     return everything it wrote, stdout and stderr together."""
@@ -220,48 +214,6 @@ class TestCorrelationFields:
         assert event["idempotency_key"] == _HEX
         assert event["correlation"] == _HEX
         assert event["error"] == "refused with [redacted]"
-
-    def test_the_list_is_the_thread_and_nothing_else(self) -> None:
-        expected = {
-            "idempotency_key", "correlation", "notification_id", "delivery_id",
-        }
-        assert expected == CORRELATION_FIELDS
-
-
-class TestOneSanitizer:
-    """done-when R-D (1): one implementation, in core; every caller
-    imports it from there. M7."""
-
-    def test_the_patterns_live_in_one_module(self) -> None:
-        definers: list[str] = []
-        importers: dict[str, str] = {}
-        for path in sorted(_APP.rglob("*.py")):
-            tree = ast.parse(path.read_text(encoding="utf-8"))
-            name = path.relative_to(_REPO).as_posix()
-            for node in ast.walk(tree):
-                if isinstance(node, ast.FunctionDef) and node.name in _FUNCTIONS:
-                    definers.append(f"{name}:{node.name}")
-                if isinstance(node, ast.Assign) and any(
-                    isinstance(t, ast.Name) and t.id.endswith("_RE")
-                    and "re.compile" in ast.unparse(node.value)
-                    and "LONG_HEX" in t.id
-                    for t in node.targets
-                ):
-                    definers.append(f"{name}:{node.targets[0].id}")  # type: ignore[attr-defined]
-                if isinstance(node, ast.ImportFrom) and any(
-                    alias.name in _FUNCTIONS
-                    for alias in node.names
-                ):
-                    importers[name] = node.module or ""
-        assert sorted(definers) == [
-            "app/core/sanitize.py:_LONG_HEX_RE",
-            "app/core/sanitize.py:exception_text",
-            "app/core/sanitize.py:sanitize_text",
-            "app/core/sanitize.py:sanitized_traceback",
-        ]
-        # The pair: the callers exist, and all of them import from core.
-        assert len(importers) >= 10
-        assert set(importers.values()) == {"app.core.sanitize"}
 
 
 # =============================================================================

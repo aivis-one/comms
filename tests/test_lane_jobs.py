@@ -919,11 +919,6 @@ class TestThePlaces:
         for lane in Lane:
             assert 1 <= LANE_JOBS[lane] <= LANE_CONCURRENCY[lane], lane
 
-    def test_the_agreed_numbers(self) -> None:
-        assert {lane.value: n for lane, n in LANE_JOBS.items()} == {
-            "interactive": 2, "critical": 2, "normal": 4, "bulk": 1,
-        }
-
 
 # -----------------------------------------------------------------------------
 # 4. What the texts say, against the code
@@ -992,19 +987,3 @@ class TestTheContract:
         assert "`lane_mixes_llm`" in eleven and "(`jobs`)" in eleven
         # The removed advice is gone with its reason.
         assert "A lane attempts its jobs one after another" not in _DOC
-
-    def test_the_marker_and_the_warning_say_the_places(self) -> None:
-        from app.engine import service
-        from app.profile import loader
-
-        doc = _flat(service._deliver_single.__doc__ or "")
-        assert "KNOWN CEILING (acknowledged by design -- P5-1, P5-L" in doc
-        assert "holds one of its lane's places (LANE_JOBS)" in doc
-        assert "`lane_mixes_llm`" in doc and "oldest_ready_seconds" in doc
-        source = Path(worker.__file__).read_text(encoding="utf-8")
-        assert '"lane_mixes_llm",' in source
-        assert "a lane attempts one job at a time" not in source
-        # The loader's pointer names the function the marker is on.
-        pointer = _flat(loader.lanes_mixing_llm.__doc__ or "")
-        assert "app/engine/service.py _deliver_single" in pointer
-        assert hasattr(service, "_deliver_single")

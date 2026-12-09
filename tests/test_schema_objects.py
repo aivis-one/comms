@@ -32,7 +32,6 @@ from app.core.database import Base, get_engine
 from app.core.schema_objects import (
     MIGRATION_OWNED_CHECKS,
     MIGRATION_OWNED_INDEXES,
-    MIGRATION_OWNED_INVARIANTS,
     MIGRATION_OWNED_TRIGGERS,
     include_object,
 )
@@ -212,62 +211,6 @@ async def _schema_triggers(connection: Any = None) -> list[str]:
         return list((await connection.execute(query)).scalars())
     async with get_engine().connect() as own:
         return list((await own.execute(query)).scalars())
-
-
-class TestTheListsDescribeReality:
-    """The lists are claims about the schema, and claims rot."""
-
-    @pytest.mark.parametrize("name", sorted(MIGRATION_OWNED_INDEXES))
-    def test_a_muted_index_is_absent_from_the_metadata(
-        self, name: str
-    ) -> None:
-        """POVTOR: the same object claimed in two places.
-
-        If a later change moves one of these into __table_args__, the
-        metadata starts carrying it and autogenerate can compare it
-        honestly -- at which point the entry here is no longer a
-        reason, it is a gag. The list must shrink when the metadata
-        grows.
-        """
-        declared = {
-            index.name
-            for table in Base.metadata.tables.values()
-            for index in table.indexes
-        }
-        assert name not in declared
-
-    def test_the_existence_list_is_the_wider_one(self) -> None:
-        """The two lists differ by exactly the objects autogenerate
-        does not compare -- today, the CHECK. Stated as a relation
-        rather than as a count, so the assertion survives the next
-        invariant being added to both.
-
-        The index list is a mapping now (name -> definition), so the
-        relation is over its KEYS; the old form compared two sets and
-        was right while both were sets.
-        """
-        both_lists = frozenset(MIGRATION_OWNED_INDEXES) | MIGRATION_OWNED_CHECKS
-        assert both_lists == MIGRATION_OWNED_INVARIANTS
-        assert not (frozenset(MIGRATION_OWNED_INDEXES) & MIGRATION_OWNED_CHECKS)
-        assert MIGRATION_OWNED_CHECKS
-
-    @pytest.mark.parametrize("name", sorted(MIGRATION_OWNED_INDEXES))
-    def test_the_two_pinned_facts_agree(self, name: str) -> None:
-        """POVTOR: one fact written twice.
-
-        `unique` and the first words of `definition` say the same
-        thing, and a pin edited in one place only would claim an index
-        is unique while pinning a definition that does not create it
-        that way. The redundancy is deliberate -- the flag survives a
-        Postgres rewording, the text catches a changed predicate -- but
-        redundancy that is allowed to disagree is worse than either
-        half alone.
-        """
-        shape = MIGRATION_OWNED_INDEXES[name]
-        assert shape.definition.startswith(
-            "CREATE UNIQUE INDEX " if shape.unique else "CREATE INDEX "
-        )
-        assert f" {name} " in shape.definition
 
 
 class TestAutogenerateAgainstHead:

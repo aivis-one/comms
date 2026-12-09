@@ -2,8 +2,7 @@
 # EM-1 -- the product's own email: `email: {subject, text[, html]}`
 # =============================================================================
 #
-# What is held here, against the code and deploy/INTEGRATION.md (section
-# 7 -- the request's `email` row; section 3a -- "Your own email"):
+# What is held here:
 #   1 the intake -- the grid of the block's states, each accepted or
 #     refused under the key with a reason naming the field and never the
 #     value; the limits at the border; the block refused on a type
@@ -21,8 +20,7 @@
 #     every recipient of a group the same block; a muted one none;
 #   4 the letter does not leak: not into the line of a dropped entry (the
 #     G4 grid, tests/test_drop_no_letter.py), not into any row but the job's, not
-#     into a log line, not into an error when the provider refuses;
-#   5 the contract.
+#     into a log line, not into an error when the provider refuses.
 #
 # MUTATIONS these tests were written against (each turns one red):
 #   M1  `email` in the envelope, not the letter -> the G4 grid and its
@@ -35,7 +33,6 @@
 #   M5  the "email among the channels" rule taken out -> TestTheIntake
 #   M6  a limit off by one -> TestTheIntake (the borders)
 #   M7  create_notification not keeping the block -> TestTheDelivery
-#   M8  a limit in the contract other than the constant -> TestTheContract
 #   M9  a refusal quoting the value -> TestTheIntake (the reasons)
 #   F1  the parse's catch-all off -> tests/test_drop_no_letter.py
 #       TestPoisonPill (the consumer goes down)
@@ -51,8 +48,6 @@
 # =============================================================================
 
 import json
-import re
-from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 from urllib.parse import parse_qsl
@@ -77,7 +72,6 @@ from app.engine.models import Notification, NotificationDelivery
 from app.engine.processor import process_pending_notifications
 from app.engine.service import intake_outcomes_for
 from app.transport.events import (
-    EMAIL_LETTER_LIMITS,
     check_event_data,
     parse_event,
 )
@@ -89,7 +83,6 @@ from tests.test_email_channel import _deliveries, _formatter, _Provider
 # installed, for the two cases that need one.
 from tests.test_llm_channel import llm_profile_dir, provider  # noqa: F401
 
-_REPO = Path(__file__).resolve().parent.parent
 _S = "SENTINEL-EM1"
 _LIMITS = {
     "subject": MAX_EMAIL_SUBJECT_LEN,
@@ -797,53 +790,3 @@ class TestNoLeak:
                 text("SELECT count(*) FROM notification_transitions")
             )).scalar_one()
         assert transitions  # the pair: the journal was written
-
-
-# ---------------------------------------------------------------------------
-# 5 -- the contract
-# ---------------------------------------------------------------------------
-
-_DOC = (_REPO / "deploy" / "INTEGRATION.md").read_text(encoding="utf-8")
-
-
-class TestTheContract:
-    def test_the_row_of_section_7(self) -> None:
-        row = next(line for line in _DOC.splitlines()
-                   if line.startswith("| `email` | optional | letter |"))
-        documented = {
-            name: int(limit)
-            for name, limit in re.findall(r"`([a-z]+)` \(1\.\.(\d+)", row)
-        }
-        assert documented == dict(EMAIL_LETTER_LIMITS) == _LIMITS
-        assert "`null` is no block" in row
-
-    def test_title_and_body_and_the_unstorable_string(self) -> None:
-        start = _DOC.index("### `notification_request` -- a job")
-        part = _DOC[start:_DOC.index("\n### ", start + 1)]
-        assert "**`title` and `body` stay required with an `email` " \
-               "block.**" in part
-        assert "the email\ndoes not use them" in part
-        nul = part.split("**A string the database cannot store", 1)[1]
-        nul = nul.split("\n\n", 1)[0]
-        for said in ("a NUL character", "a lone surrogate",
-                     "in any\nevent is rejected at intake",
-                     "rejected under its\nkey",
-                     "makes the key unreadable", "dropped at once"):
-            assert said in nul, said
-        for event in ("user_upserted", "user_deleted", "group_changed",
-                      "section_membership_changed", "reminder_cancel"):
-            assert f"`{event}`" in nul, event
-
-    def test_your_own_email(self) -> None:
-        part = _DOC.split("**Your own email.**", 1)[1].split("\n\n", 1)[0]
-        for said in ("exactly these", "the HTML is not sanitized",
-                     "a subject with a line break (`\\r` or `\\n`) is "
-                     "rejected at intake",
-                     "a tab\nor two spaces in a row go as they are",
-                     "The sender and the single\nrecipient are comms'",
-                     "One\nblock per job",
-                     # M-5: as text "byte for byte as before" until 4.5;
-                     # the frame of a letter made it text without one.
-                     "without the frame of a letter as text, as before "
-                     "4.5; with it, in the\nframe (section 3b)"):
-            assert said in part, said

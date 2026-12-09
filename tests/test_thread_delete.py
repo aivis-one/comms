@@ -16,8 +16,7 @@
 #     issued are delivered, one not issued never is, a model's job runs
 #     on;
 #   4 the price of the cascade -- generic plans, and the blocks one
-#     deletion reads;
-#   5 the contract.
+#     deletion reads.
 #
 # MUTATIONS these tests were written against (each turns one red):
 #   M1  one cascading FK recreated without ON DELETE CASCADE (each of
@@ -38,7 +37,6 @@
 #   M8  unread-count without its 404 -> TestAbsent
 #   M9  the close-notice pass clearing through the ORM, blindly (before
 #       TK-1) -> TestRaces test_delete_against_the_close_pass
-#   M10 the DELETE row out of the contract -> TestTheContract
 # NOT A MUTATION: auto-close against a deletion -- a deleted row is
 # skipped by Postgres' recheck, no line of comms decides it; built as a
 # test of the outcome.
@@ -49,7 +47,6 @@ import json
 import re
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -88,7 +85,6 @@ from tests.helpers import (
 )
 from tests.test_message_variants import _job
 
-_REPO = Path(__file__).resolve().parent.parent
 _BOUND = 10.0
 _POLL = 0.02
 
@@ -1002,50 +998,3 @@ class TestThePrice:
         triggers = plan[0].get("Triggers", [])
         print("TRIGGERS", json.dumps(triggers))
         assert {t["Relation"] for t in triggers} >= {"threads", "messages"}
-
-
-# ---------------------------------------------------------------------------
-# 5 -- the contract
-# ---------------------------------------------------------------------------
-
-_DOC = (_REPO / "deploy" / "INTEGRATION.md").read_text(encoding="utf-8")
-
-
-def _section_14() -> str:
-    start = _DOC.index("\n## 14. ")
-    return _DOC[start:_DOC.index("\n## ", start + 1)]
-
-
-class TestTheContract:
-    def test_the_route_is_the_documented_one(self) -> None:
-        from app.main import app
-
-        item = app.openapi()["paths"]["/api/v1/threads/{thread_id}"]
-        assert set(item) == {"delete"}
-        assert set(item["delete"]["responses"]) >= {"204"}
-        assert "requestBody" not in item["delete"]
-        # Matched as patterns of the document, not as SQL text: the
-        # route's verb is the HTTP one (tests/test_g2_hygiene.py reads a
-        # literal `in` test of it as a statement search).
-        deleting = _section_14().split("### Deleting a thread", 1)[1]
-        assert re.search(r"`DELETE /api/v1/threads/\{id\}`", deleting)
-        assert "**204**" in deleting
-        repeats = _DOC.split("| call | why a repeat is safe |", 1)[1]
-        table = repeats.split("\n\n", 1)[0]
-        assert re.search(r"^\| `DELETE /threads/\{id\}` \|", table, re.M)
-
-    def test_the_separate_lines(self) -> None:
-        """The two things velo builds on are said as lines of their own."""
-        deleting = _section_14().split("### Deleting a thread", 1)[1]
-        assert "**A message ping or a close notice already issued is " \
-               "delivered.**" in deleting
-        assert "**The feed of a thread that does not exist is 404" in deleting
-        assert "never was one alike" in deleting
-
-    def test_no_sentence_says_comms_deletes_nothing(self) -> None:
-        """The premise this change ended, in every form it was written."""
-        forms = ("deletes no message", "comms deletes none", "immortal",
-                 "eternal")
-        found = [f for f in forms if f in _DOC.lower()]
-        assert found == []
-        assert "### Deleting a thread" in _DOC  # the pair

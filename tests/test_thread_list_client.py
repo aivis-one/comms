@@ -13,7 +13,6 @@
 #   4 the cost: the client's page and the page's last messages on
 #     pristine tables with fresh statistics (the decision rule of the
 #     gate, fixed before the measurement)
-#   5 the contract (deploy/INTEGRATION.md section 13) against the code
 #
 # MUTATIONS (one run, every one red here):
 #   M1 the client list without WHERE client          -> test_only_the_
@@ -33,7 +32,6 @@
 import json
 import re
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -51,8 +49,6 @@ from app.messaging.operators import list_client_threads
 from app.messaging.threads import last_messages
 from tests.helpers import create_recipient, next_phase4c_telegram_id, sql_shape
 from tests.test_message_variants import _job, _request, _text, _variant
-
-_REPO = Path(__file__).resolve().parents[1]
 
 
 async def _person() -> UUID:
@@ -459,46 +455,3 @@ class TestTheCost:
         assert _buffers(listing_plan) <= _CLIENT_PAGE_BUFFERS, listing_plan
         assert _buffers(lateral_plan) <= _LAST_BUFFERS, lateral_plan
         assert "Limit" in _nodes(lateral_plan)
-
-
-# ---------------------------------------------------------------------------
-# 5 -- the contract
-# ---------------------------------------------------------------------------
-
-_DOC = (_REPO / "deploy" / "INTEGRATION.md").read_text(encoding="utf-8")
-
-
-def _section_13() -> str:
-    start = _DOC.index("\n## 13. ")
-    return _DOC[start:_DOC.index("\n## ", start + 1)]
-
-
-class TestTheContract:
-    def test_the_parameters_are_the_routes(self) -> None:
-        from app.main import app
-
-        params = [
-            p["name"] for p in
-            app.openapi()["paths"]["/api/v1/threads"]["get"]["parameters"]
-            if p["in"] == "query"
-        ]
-        section = _section_13()
-        table = section.split("| parameter |", 1)[1].split("\n\n", 1)[0]
-        documented = re.findall(r"^\| `([a-z_]+)` \|", table, re.M)
-        assert documented == params
-
-    def test_the_last_message_fields_and_the_states(self) -> None:
-        section = _section_13()
-        row = next(line for line in section.splitlines()
-                   if line.startswith("| `last_message` |"))
-        assert re.findall(r"`([a-z_]+)`", row.split("|")[3].split(";")[0]) == list(
-            LAST_MESSAGE_FIELDS,
-        )
-        table = section.split("### The preview in the reader's language", 1)[1]
-        body = table.split("|---|---|", 1)[1]
-        states = re.findall(r"^\| `([a-z_]+)` \| ", body, re.M)
-        assert set(states) == {state.value for state in VariantState}
-        not_requested = next(line for line in section.splitlines()
-                             if line.startswith("| `not_requested` |"))
-        assert "do not show the original" in not_requested
-

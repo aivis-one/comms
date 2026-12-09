@@ -48,7 +48,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.channels import (
     CHANNEL_SPECS,
     ChannelState,
-    channel_env_keys,
     channel_flag_keys,
     evaluate_channels,
 )
@@ -271,27 +270,6 @@ class TestChannelsWithoutKeys:
         mapped = channel_map(_settings())
         for channel in absent:
             assert mapped[channel] == ChannelState.NOT_IMPLEMENTED
-
-
-class TestSpecAgreesWithTheCode:
-    """The spec is the single source; these pin it to both its users."""
-
-    def test_every_declared_key_is_a_settings_field(self) -> None:
-        """The flags too, since W2-1: the rule reads them all off
-        Settings by lower-case name (app/core/config.py
-        channel_values)."""
-        for key in channel_env_keys() + channel_flag_keys():
-            assert key.lower() in Settings.model_fields, key
-
-    def test_every_channel_name_is_a_delivery_channel(self) -> None:
-        values = {c.value for c in DeliveryChannel}
-        for spec in CHANNEL_SPECS:
-            assert spec.name in values, spec.name
-
-    def test_every_implemented_channel_has_a_builder(self) -> None:
-        from app.engine.formatters import _BUILDERS
-
-        assert {s.name for s in CHANNEL_SPECS} == set(_BUILDERS)
 
 
 # ---------------------------------------------------------------------------

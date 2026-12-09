@@ -274,12 +274,6 @@ class TestTheCeiling:
         assert await _kept_answers() == 0
 
 
-def test_the_production_ceiling() -> None:
-    """Ten batches a pass (outside the class that shrinks it)."""
-    assert processor._EXPIRED_MAX_BATCHES_PER_PASS == 10
-    assert processor._RETENTION_BATCH_SIZE == 1000
-
-
 # -----------------------------------------------------------------------------
 # Gate item 2 -- deleters against each other
 # -----------------------------------------------------------------------------

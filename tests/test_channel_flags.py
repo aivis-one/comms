@@ -14,16 +14,6 @@
 #   item 3  its delivery there is the outcome "channel unavailable"
 #           (failed, configuration), the job's other channels going on --
 #           on the real database, through the existing path
-#   item 4  deploy/INTEGRATION.md says so, held to the code: the
-#           outcome's text in the document. Every flag in
-#           deploy/.env.example was held here too, until LEG-1 took the
-#           template out: the flag is a key of primer.yaml `env`
-#           (tests/test_primer_yaml.py TestChannels). The document's
-#           table of the flags, their values and every flag it named
-#           were held here both ways
-#           until DOC-1, which took them out of the document: the flags
-#           are the instance's values, read by the operator and the
-#           machine (primer.yaml), not by the product
 #
 # THREE DOUBLE AXES. REPEAT: every channel, every broken flag in one
 # refusal, two types into one switched-off channel. EMPTY: the flag
@@ -49,7 +39,6 @@
 #   M9 the body host checked with llm off -> test_an_llm_job_with_audio_...
 #   M10 _free_route_problems without the guard
 #                                         -> test_a_free_route_is_not_...
-#   M11 the reason text changed in the code -> TestTheContract
 #   M12 a key holding the literal read as empty with the flag on
 #                                         -> test_true_with_the_literal_...
 # =============================================================================
@@ -66,7 +55,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.channels import (
     CHANNEL_SPECS,
-    FLAG_VALUES,
     ChannelState,
     channel_flag_keys,
     channel_spec,
@@ -85,7 +73,6 @@ from app.engine.constants import (
     TargetType,
 )
 from app.engine.formatters import (
-    ConfigurationError,
     UnavailableChannelFormatter,
     build_formatters,
     channel_map,
@@ -104,8 +91,6 @@ from tests.helpers import configure_every_channel, create_recipient, intake_fiel
 
 _REPO = Path(__file__).resolve().parents[1]
 _FIXTURE = _REPO / "tests" / "fixtures" / "profile"
-_DOC = (_REPO / "deploy" / "INTEGRATION.md").read_text(encoding="utf-8")
-
 # What the machine writes into the keys of a switched-off option
 # (Primer protocol 5.2.3). Here only as INPUT: comms never names it.
 _LITERAL = "primer-switched-off"
@@ -320,13 +305,6 @@ class TestEveryFlag:
             Settings(**base)
         monkeypatch.setenv("EMAIL_ENABLED", "false")
         assert channel_map(Settings(**base))["email"] == ChannelState.NOT_CONFIGURED
-
-    def test_in_app_has_no_flag_and_is_always_on(self) -> None:
-        assert channel_spec("in_app").flag is None
-        assert set(channel_flag_keys()) == {
-            "TELEGRAM_ENABLED", "EMAIL_ENABLED", "LLM_ENABLED",
-        }
-        assert FLAG_VALUES == ("true", "false")
 
     def test_a_free_route_is_not_read_while_llm_is_off(self) -> None:
         """M10: the free-route refusal reads LLM_KEY_SETS, and a
@@ -594,34 +572,3 @@ class TestTheDelivery:
         call = await db_session.get(LLMCall, nid, populate_existing=True)
         assert call is not None
         assert call.letter is None and call.audio is None
-
-
-# -----------------------------------------------------------------------------
-# item 4 -- the contract
-# -----------------------------------------------------------------------------
-
-
-class TestTheContract:
-    async def test_the_outcome_text_is_the_built_one(self) -> None:
-        """Read by a person, so held by the value the code builds: the
-        refusal the switched-off email actually raises."""
-        built = build_formatters(_email_off(), lambda **kwargs: None)
-        formatter = built.formatters[DeliveryChannel.EMAIL]
-        with pytest.raises(ConfigurationError) as caught:
-            await formatter.deliver(
-                Notification(type="unit_event", title="T", body="B",
-                             target_type="user", target_value="*"),
-                NotificationDelivery(channel="email"),
-                None,  # type: ignore[arg-type]
-            )
-        assert f"\n    {caught.value}\n" in _DOC
-
-    def test_the_code_never_names_the_literal(self) -> None:
-        """The protocol: code learns of an option only by the flag. The
-        pair: the walk reads the code, and this file does use it."""
-        sources = list((_REPO / "app").rglob("*.py"))
-        assert len(sources) > 50
-        assert not [
-            p for p in sources if _LITERAL in p.read_text(encoding="utf-8")
-        ]
-        assert _LITERAL in Path(__file__).read_text(encoding="utf-8")

@@ -10,9 +10,9 @@
 # names a kid it does not know, never for every call.
 #
 # Behind the service token like the whole API (app/api/service_auth.py).
-# The route exists only with the option `oauth` on (app/main.py); off,
-# comms-app's routes are v4.5.0's (tests/test_oauth_switched_off.py). It
-# reads the public columns only, in a read-only snapshot.
+# The route exists only with the option `oauth` on (app/main.py,
+# tests/test_options_off.py). It reads the public columns only, in a
+# read-only snapshot.
 # =============================================================================
 
 from typing import Any

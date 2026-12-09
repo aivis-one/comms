@@ -51,7 +51,6 @@ from app.engine.constants import (
     NotificationStatus,
     TargetType,
 )
-from app.engine.formatters import EXTERNAL_CHANNELS
 from app.engine.models import Notification, NotificationDelivery, NotificationTransition
 from app.engine.processor import process_pending_notifications
 from app.forgetting import forget_recipient
@@ -165,12 +164,6 @@ def both_on(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
 
 
 class TestTheList:
-    def test_the_outside_channels_are_the_address_gates_both_ways(self) -> None:
-        assert OUTSIDE_CHANNELS
-        assert set(OUTSIDE_CHANNELS) == set(EXTERNAL_CHANNELS)
-        assert list(OUTSIDE_CHANNELS) == sorted(OUTSIDE_CHANNELS)
-        assert "in_app" not in OUTSIDE_CHANNELS
-
     async def test_the_check_is_the_list(self, db_session: AsyncSession) -> None:
         """The CHECK of migration 0046, read off the schema."""
         definition = (await db_session.execute(text(

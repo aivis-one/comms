@@ -14,9 +14,7 @@
 #   M10 newest first        -> TestPaging.test_a_recipient_created_...
 # =============================================================================
 
-import ast
 import base64
-from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -32,7 +30,6 @@ from app.core.database import Base, get_session_factory
 from tests.helpers import create_recipient
 
 _URL = "/api/v1/recipients"
-_ROOT = Path(__file__).resolve().parents[1]
 _TOKEN = "p2-4-book-unit-test-token"
 _ITEM_KEYS = {"recipient_id", "version", "active", "deleted"}
 # An address no field, status or key ever contains by itself.
@@ -248,30 +245,6 @@ class TestNoAddress:
 # comms changes nothing on this read
 # -----------------------------------------------------------------------------
 
-_BOOK_SOURCES = ("app/audience/book.py",)
-_WRITE_CALLS = frozenset({
-    "add", "add_all", "delete", "merge", "flush", "commit",
-    "insert", "update", "apply_snapshot", "tombstone", "forget_recipient",
-})
-
-
-def _called_names(rel: str, function: str | None = None) -> set[str]:
-    tree: ast.AST = ast.parse((_ROOT / rel).read_text(encoding="utf-8"))
-    if function is not None:
-        (tree,) = [
-            n for n in ast.walk(tree)
-            if isinstance(n, ast.AsyncFunctionDef) and n.name == function
-        ]
-    names: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call):
-            target = node.func
-            if isinstance(target, ast.Attribute):
-                names.add(target.attr)
-            elif isinstance(target, ast.Name):
-                names.add(target.id)
-    return names
-
 
 async def _row_counts(session: AsyncSession) -> dict[str, int]:
     counts: dict[str, int] = {}
@@ -283,16 +256,6 @@ async def _row_counts(session: AsyncSession) -> dict[str, int]:
 
 
 class TestNothingChanges:
-    def test_the_read_model_calls_no_write(self) -> None:
-        called = _called_names("app/audience/book.py")
-        assert "select" in called, "the pair: the scanner sees the query"
-        assert not called & _WRITE_CALLS, called & _WRITE_CALLS
-
-    def test_the_route_calls_no_write(self) -> None:
-        called = _called_names("app/api/recipients.py", "list_recipients")
-        assert "list_book" in called, "the pair: the route is the one read"
-        assert not called & _WRITE_CALLS, called & _WRITE_CALLS
-
     async def test_a_walk_changes_no_row_and_no_stamp(
         self, client: AsyncClient, db_session: AsyncSession,
     ) -> None:

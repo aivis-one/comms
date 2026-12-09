@@ -165,8 +165,7 @@ app.include_router(recipients_router)
 app.include_router(channels_router)
 app.include_router(lanes_router)
 # The sign-in (the option `login`, app/core/modules.py): its routes exist
-# only with the option on. Off, comms is v4.0.1 -- the same routes
-# (tests/test_login_switched_off.py).
+# only with the option on (tests/test_options_off.py).
 if settings.login_enabled == "true":
     app.include_router(login_router)
 # The sign-in by a code sent by e-mail (the option `login_email`, A-4):

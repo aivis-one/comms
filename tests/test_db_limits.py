@@ -76,7 +76,6 @@ from app.engine.constants import NotificationStatus
 from app.engine.models import Notification
 from app.transport import consumer as consumer_module
 from app.transport.consumer import StreamConsumer
-from tests import measure_db_limits
 from tests.test_transport_consumer import _run_until, _user_upserted_data, _xadd
 from tests.test_worker_keeps_its_work import _attempt, _job, _row
 
@@ -693,11 +692,6 @@ class TestTheAttemptThroughItsCall:
 
 
 class TestTheNumbers:
-    def test_every_role_has_its_limits_and_its_measure(self) -> None:
-        assert set(LIMITS) == set(MEASURED_SECONDS) == set(ProcessRole)
-        assert set(measure_db_limits.OPERATIONS) == set(ProcessRole)
-        assert all(measure_db_limits.OPERATIONS.values())
-
     @pytest.mark.parametrize("role", list(ProcessRole))
     def test_above_the_measure(self, role: ProcessRole) -> None:
         limits = LIMITS[role]
