@@ -54,7 +54,6 @@ from app.engine.processor import _close_at_ceiling, process_lane
 from app.engine.service import close_notifications
 from app.profile.loader import FileProfileSource, install_profile, load_profile
 from app.profile.registry import Layer, registry
-from app.transport.events import LLM_AUDIO_FIELDS
 from tests.test_llm_channel import (
     _FIXTURE,
     _GW_HOST,
@@ -74,7 +73,6 @@ from tests.test_llm_channel import (
 )
 
 _REPO = Path(__file__).resolve().parents[1]
-_DOC = (_REPO / "deploy" / "INTEGRATION.md").read_text(encoding="utf-8")
 
 _STORE = "store.internal"
 _STORE_PORT = 9000
@@ -919,54 +917,7 @@ class TestTheLinkIsNowhere:
 # =============================================================================
 
 
-def _section_11() -> str:
-    start = _DOC.index("\n## 11. ")
-    return _DOC[start:_DOC.index("\n## ", start + 1)]
-
-
-def _first_column(heading: str) -> list[str]:
-    import re
-
-    block = _section_11().split(f"\n### {heading}", 1)[1]
-    lines = block.split("\n### ")[0].splitlines()
-    start = next(i for i, line in enumerate(lines) if line.startswith("|"))
-    rows: list[str] = []
-    for line in lines[start:]:  # the FIRST table under the heading
-        if not line.startswith("|"):
-            break
-        rows.append(line)
-    assert rows[0].split("|")[1].strip() == "field"
-    return [re.findall(r"`([^`]+)`", row.split("|")[1])[0] for row in rows[2:]]
-
-
 class TestTheContract:
-    def test_the_link_is_its_fields(self) -> None:
-        assert set(_first_column("`llm_audio`")) == LLM_AUDIO_FIELDS
-
-    def test_the_insertion_rule_is_the_codes(self) -> None:
-        from app.core.channels import LLMKeySet
-        from app.engine.formatters import build_llm_request
-
-        request = build_llm_request(
-            {"messages": [{"role": "user", "content": "x"}]},
-            LLMKeySet("s", "https://a.invalid", "k", "m", False),
-            ("<base64>", "<format>"),
-        )
-        documented = json.dumps(request["messages"][-1], separators=(", ", ": "))
-        assert documented in " ".join(_section_11().split())
-
-    def test_the_product_finds_the_seam(self) -> None:
-        """Was test_the_operator_finds_the_list: the list is gone from
-        every place it was named (W4-2) -- the pair: the seam is named
-        there instead. The deploy's template named it too, until LEG-1
-        took the template out: primer.yaml is where a box gets it."""
-        primer = (_REPO / "primer.yaml").read_text()
-        flat = " ".join(_section_11().split())
-        assert "`http://<PRODUCT_STORAGE_ADDRESS>/`" in flat
-        assert "PRODUCT_STORAGE_ADDRESS" in primer
-        for text in (_DOC, primer):
-            assert "LLM_BODY_HOSTS" not in text
-
     def test_no_body_kept_anywhere(self) -> None:
         """The body is in no column: the two new ones are the link (until
         the outcome) and its hash."""

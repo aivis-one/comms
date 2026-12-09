@@ -60,11 +60,6 @@ class TestTheRoot:
         assert fence.scan_root_files(root) == []
         assert [p.name for p in fence.root_files(root)] == ["settings.cfg"]
 
-    def test_documentation_at_the_root_is_not_scanned(self, tmp_path: Path) -> None:
-        root = _tree(tmp_path, "OK=1")
-        (root / "README.md").write_text(f"see {_LITERAL}\n")
-        assert fence.scan_root_files(root) == []
-
 
 class TestTheGateOnItself:
     def test_counts_name_every_root(self, tmp_path: Path) -> None:

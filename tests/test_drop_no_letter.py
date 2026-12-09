@@ -28,8 +28,8 @@
 #      that is not UTF-8 -- dropped by the parse, at once, and the next
 #      entry processed by the same loop (TestUnstorable, TestPoisonPill,
 #      TestNotUtf8)
-#   5  the contract: the line of a drop is the one section 7 describes
-#      (TestTheContract)
+#   5  the contract: the line of a drop, as the event contract describes
+#      it (TestTheContract)
 #
 # Mutations (built once, by hand, each failing the named class):
 #   M1  the drop's reason the refusal's text           -> TestTheGrid
@@ -41,10 +41,8 @@
 
 import asyncio
 import json
-import re
 import uuid
 from collections.abc import Awaitable, Callable
-from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
@@ -66,8 +64,6 @@ from tests.helpers import (
     real_serialization_failure,
 )
 
-_REPO = Path(__file__).resolve().parents[1]
-_DOC = (_REPO / "deploy" / "INTEGRATION.md").read_text(encoding="utf-8")
 _WAIT_TIMEOUT = 5.0
 
 # Not a substring of anything comms writes on its own: a uuid in hex.
@@ -647,21 +643,20 @@ class TestNotUtf8:
 
 
 class TestTheContract:
-    async def test_the_line_of_a_drop_is_section_7s(
+    async def test_the_line_of_a_drop(
         self, redis: fakeaioredis.FakeRedis, stream: str,
     ) -> None:
-        """What section 7 says a drop leaves -- its line's name, its
-        stages and its fields by name -- against the line the loop writes:
-        every field of the line the product can use is named there."""
-        start = _DOC.index('**What "dropped" is.**')
-        paragraph = _DOC[start:_DOC.index("\n\n", start)]
-        named = set(re.findall(r"`([a-z_]+)`", paragraph))
-        assert {"event_dropped", "parse", "handle", "retries", "unknown",
-                "data_fingerprint", "data_bytes"} <= named
+        """What a drop leaves -- the line the event contract describes to
+        the product (deploy/contract/events.schema.json): its name and its
+        fields, the fingerprint and the size of the data among them.
+
+        Was test_the_line_of_a_drop_is_section_7s, which read the names off
+        deploy/INTEGRATION.md too; CLEAN deleted the document -- the line is
+        held here by what the loop writes."""
         await redis.xadd(stream, _entry(b"user_deleted", b"{}"))
         with capture_logs() as logs:
             (line,) = await _consume(redis, stream, logs,
                                      said="event_dropped", count=1)
         assert set(line) == _DROP_LINE
-        assert line["event"] in named
-        assert {"data_fingerprint", "data_bytes"} <= set(line) & named
+        assert line["event"] == "event_dropped"
+        assert {"data_fingerprint", "data_bytes"} <= set(line)

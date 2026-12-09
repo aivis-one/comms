@@ -169,19 +169,13 @@ def scan_deploy_text(source: str) -> list[tuple[int, str]]:
 
 
 def scan_deploy_tree(deploy_dir: Path = DEPLOY_DIR) -> list[str]:
-    """Scan the deploy/ tree; return human-readable violation lines.
-
-    Markdown is DOCUMENTATION and is skipped wholesale -- the exact
-    analogue of the docstring whitelist in the AST scan (deploy/
-    INTEGRATION.md documents the product-side steps and legitimately
-    names the product). The cost is the same and equally honest:
-    flavor drifting into docs is caught by release audits, not here.
-    """
+    """Scan the deploy/ tree, every file of it; return human-readable
+    violation lines."""
     findings: list[str] = []
     if not deploy_dir.is_dir():
         return findings
     for path in sorted(deploy_dir.rglob("*")):
-        if not path.is_file() or path.suffix == ".md":
+        if not path.is_file():
             continue
         rel = path.relative_to(deploy_dir).as_posix()
         source = path.read_text(encoding="utf-8")
@@ -191,11 +185,8 @@ def scan_deploy_tree(deploy_dir: Path = DEPLOY_DIR) -> list[str]:
 
 
 def root_files(repo_root: Path = REPO_ROOT) -> list[Path]:
-    """The files directly at the repository root, documentation aside."""
-    return sorted(
-        path for path in repo_root.iterdir()
-        if path.is_file() and path.suffix != ".md"
-    )
+    """The files directly at the repository root."""
+    return sorted(path for path in repo_root.iterdir() if path.is_file())
 
 
 def scan_root_files(repo_root: Path = REPO_ROOT) -> list[str]:
@@ -215,8 +206,7 @@ def scanned_counts(repo_root: Path = REPO_ROOT) -> dict[str, int]:
     return {
         "app/": len(list(app_dir.rglob("*.py"))) if app_dir.is_dir() else 0,
         "deploy/": len([
-            path for path in deploy_dir.rglob("*")
-            if path.is_file() and path.suffix != ".md"
+            path for path in deploy_dir.rglob("*") if path.is_file()
         ]) if deploy_dir.is_dir() else 0,
         "the repository root": len(root_files(repo_root)),
     }

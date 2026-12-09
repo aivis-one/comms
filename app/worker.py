@@ -540,8 +540,7 @@ async def run_worker_loop() -> None:
                 "LLM_DELIVER_TIMEOUT_SECONDS per key set), and while "
                 f"{jobs} model(s) write, every job of these other types "
                 "waits behind them -- give the llm types a lane without "
-                "types for people and with more than one job at a time "
-                "(deploy/INTEGRATION.md)"
+                "types for people and with more than one job at a time"
             ),
         )
 

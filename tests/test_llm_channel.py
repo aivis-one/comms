@@ -87,15 +87,12 @@ from app.profile.loader import (
 )
 from app.profile.registry import Layer, registry
 from app.transport.events import (
-    LLM_LETTER_FIELDS,
-    LLM_RESERVED_PARAMS,
     parse_event,
 )
 from app.transport.handlers import handle_event
 
 _REPO = Path(__file__).resolve().parents[1]
 _FIXTURE = _REPO / "tests" / "fixtures" / "profile"
-_DOC = (_REPO / "deploy" / "INTEGRATION.md").read_text(encoding="utf-8")
 _BASE = "/api/v1/notifications/by-key"
 
 # -- Sentinels: joined at runtime, never a substring of routine text --------
@@ -1522,47 +1519,7 @@ class TestTheLaneWarning:
 # =============================================================================
 
 
-def _section_11() -> str:
-    start = _DOC.index("\n## 11. ")
-    return _DOC[start:_DOC.index("\n## ", start + 1)]
-
-
-def _table(heading: str) -> list[str]:
-    block = _section_11().split(f"\n### {heading}", 1)[1]
-    rows = [line for line in block.split("\n### ")[0].splitlines()
-            if line.startswith("|")]
-    assert rows[0].split("|")[1].strip() == "field"
-    return [re.findall(r"`([^`]+)`", row.split("|")[1])[0] for row in rows[2:]]
-
-
 class TestTheContract:
-    def test_the_letter_is_its_fields(self) -> None:
-        assert set(_table("`llm`")) == LLM_LETTER_FIELDS
-
-    def test_the_reserved_params_are_listed(self) -> None:
-        start = _section_11().index("`params` may not name")
-        sentence = _section_11()[start:start + 400]
-        named = set(re.findall(r"`([a-z_]+)`", sentence.split("--")[0])) - {"params"}
-        assert named == LLM_RESERVED_PARAMS
-
-    def test_the_gateway_conditions_are_the_codes(self) -> None:
-        """Section 11 says what a gateway set asks of the gateway, and the
-        block comms sends is exactly that, both ways: no fallback to
-        another provider, no provider that collects the data.
-
-        Was test_the_gateway_block_is_the_documented_one, which held the
-        JSON block printed in section 11 word for word. DOC-1 took the
-        block out with the operator's part of the section: the product
-        neither sends nor sets it, and reads the conditions as prose.
-        That comms sends the block in every gateway request is held by
-        test_a_gateway_set_carries_the_routing_block."""
-        flat = " ".join(_section_11().split())
-        assert "does not silently fall back to another provider" in flat
-        assert "only providers that do not collect the data are used" in flat
-        assert LLM_GATEWAY_ROUTING == {
-            "allow_fallbacks": False, "data_collection": "deny",
-        }
-
     def test_the_passport_carries_the_key(self) -> None:
         """Was test_the_env_example_and_the_generated_env_carry_the_key:
         the deploy's template held the key and the timeout's default,

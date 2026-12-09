@@ -177,7 +177,7 @@
             "additionalProperties": {"type": ["string", "number", "boolean", "null"]}
           },
           "llm": {
-            "description": "Letter, by type: the model's letter -- required for an llm type, refused for any other. comms checks its FORM only; what it says is never read, logged or kept past the job's outcome. At most x-maxCanonicalJsonChars characters of canonical JSON, the whole letter (checked at intake). The job has no addressee: forgetting a person does not reach it.",
+            "description": "Letter, by type: the model's letter -- required for an llm type, refused for any other. comms checks its FORM only; what it says is never read, logged or kept past the job's outcome. At most x-maxCanonicalJsonChars characters of canonical JSON, the whole letter (checked at intake). The job has no addressee: forgetting a person does not reach it. A key set that goes through a gateway asks the gateway, in every request, not to fall back silently to another provider and to use only providers that do not collect the data.",
             "type": "object",
             "additionalProperties": false,
             "required": ["messages"],
@@ -246,7 +246,7 @@
             "x-maxUtf8Bytes": 100000
           },
           "llm_audio": {
-            "description": "Envelope, an llm type only: the signed link to the letter's audio body, beside the letter and never inside it. Whether the link is on the product's storage (PRODUCT_STORAGE_ADDRESS) is decided at intake.",
+            "description": "Envelope, an llm type only: the signed link to the letter's audio body, beside the letter and never inside it. Whether the link is on the product's storage (PRODUCT_STORAGE_ADDRESS) is decided at intake. The body reaches the model as ONE MORE user message at the end of `messages` -- a content part of type input_audio, the raw bytes in base64 with `format` -- and nothing of the letter is changed: write the prompt knowing the audio comes last.",
             "type": "object",
             "additionalProperties": false,
             "required": ["url", "format"],

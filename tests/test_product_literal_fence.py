@@ -101,11 +101,10 @@ class TestDeployScan:
         """Heritage notes mirror the AST scan's comment invisibility."""
         assert fence.scan_deploy_text("# velo pattern note\nKEY=value\n") == []
 
-    def test_tree_skips_markdown_and_formats_findings(self, tmp_path: Path) -> None:
-        """.md is documentation (the docstring-whitelist analogue);
-        everything else is behavior and carries file:line."""
-        doc = tmp_path / "doc.md"
-        doc.write_text("velo is named here\n", encoding="utf-8")
+    def test_tree_formats_findings(self, tmp_path: Path) -> None:
+        """A finding carries file:line. Was
+        test_tree_skips_markdown_and_formats_findings: CLEAN deleted the
+        last .md of the tree and the fence's branch that skipped one."""
         bad = tmp_path / "bad.env"
         bad.write_text("STREAM=booking_confirmed\n", encoding="utf-8")
         findings = fence.scan_deploy_tree(tmp_path)

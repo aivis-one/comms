@@ -343,7 +343,7 @@ class TestImage:
         ignored = _ignored()
         tree = _tree_files(ROOT)
         # The pair: the walk sees what the suite reads.
-        assert {"tests/conftest.py", "deploy/INTEGRATION.md",
+        assert {"tests/conftest.py", "deploy/contract/events.schema.json",
                 ".github/workflows/ci.yml", "scripts/check_domain_literals.py",
                 ".gitignore", ".dockerignore", "Dockerfile",
                 "requirements-dev.lock"} <= tree
@@ -356,8 +356,8 @@ class TestImage:
         assert _in("tests/conftest.py", ["tests/"])
         assert _in("deploy/.env", ["**/.env"])
         assert not _in("deploy/.env.local", ["**/.env", ".env.*"])
-        assert _in("deploy/INTEGRATION.md", ["*.md"]) is False
-        assert _in("README.md", ["*.md"])
+        assert _in("deploy/contract/openapi.json", ["*.json"]) is False
+        assert _in("openapi.json", ["*.json"])
 
 
 def _ignored() -> list[str]:
