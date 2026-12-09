@@ -1,0 +1,112 @@
+# =============================================================================
+# COMMS Service -- the connections of the AI clients as the product sees
+# them, and their purge (O-9; the form of v4.6, sections 7 and 8)
+# =============================================================================
+#
+# A CONNECTION IS LIVE while it is not revoked AND has a live refresh token
+# (unused, not expired): the one a client may still refresh. One whose
+# token expired -- 30 days without a refresh -- is DEAD: no refresh can
+# take it again (a refresh needs a live token; an exchange makes a new
+# connection), so the worker marks it revoked, and it is deleted with the
+# revoked ones.
+#
+# live_connections -- the product's listing (app/api/oauth.py): the live
+# connections of a person, newest first, a page at a time (app/api/
+# paging.py): the client by its document's copy -- its name and logo when
+# comms keeps a copy (app/oauth/copies.py), whatever its age; none, none
+# --, the rights the person granted, when it was made, and when it was
+# last refreshed: the time of its live token, made by the exchange or the
+# last refresh. Reads only.
+#
+# purge_connections -- the worker's, every PURGE_INTERVAL_SECONDS: the dead
+# connections marked revoked, then the ones revoked REVOKED_KEPT ago and
+# more deleted, their tokens with them by the foreign key's cascade (the
+# form, section 8). Two statements, each of one table, each in its own
+# transaction, holding nothing while the other runs. The mark cannot race
+# a refresh into a wrong state: a connection it marks has no live token,
+# so no refresh of it can succeed (app/oauth/tokens.py, the lock order).
+#
+# The revocation and the erasure of a person's connections are
+# app/oauth/tokens.py's (revoke_of_person, erase_of_person): one
+# revocation for every caller.
+# =============================================================================
+
+from datetime import datetime, timedelta
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import Interval, bindparam, text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.database import get_session_factory
+
+# The form of 4.6, section 8.
+REVOKED_KEPT = timedelta(days=30)
+PURGE_INTERVAL_SECONDS = 3600
+
+_LIVE = (
+    "SELECT c.id, c.client_id, d.client_name, d.logo_uri, c.scopes,"
+    " c.created_at, t.refreshed_at"
+    " FROM oauth_connections c"
+    " CROSS JOIN LATERAL (SELECT max(created_at) AS refreshed_at"
+    "   FROM oauth_refresh_tokens"
+    "   WHERE connection_id = c.id AND used_at IS NULL AND expires_at > now()) t"
+    " LEFT JOIN oauth_client_documents d ON d.client_id = c.client_id"
+    " WHERE c.recipient_id = :recipient_id AND c.revoked_at IS NULL"
+    " AND t.refreshed_at IS NOT NULL"
+)
+_PAGE = text(_LIVE + " ORDER BY c.created_at DESC, c.id DESC LIMIT :rows")
+_PAGE_AFTER = text(
+    _LIVE + " AND (c.created_at, c.id) < (:created_at, :id)"
+    " ORDER BY c.created_at DESC, c.id DESC LIMIT :rows"
+)
+
+
+async def live_connections(
+    session: AsyncSession, *, recipient_id: UUID, limit: int,
+    cursor: tuple[datetime, UUID] | None,
+) -> tuple[list[dict[str, Any]], tuple[datetime, UUID] | None]:
+    """One page of the person's live connections (the header), newest
+    first; the next page's cursor or None. `limit` is the route's,
+    bounded already."""
+    values: dict[str, Any] = {"recipient_id": recipient_id, "rows": limit + 1}
+    if cursor is None:
+        rows = (await session.execute(_PAGE, values)).all()
+    else:
+        values["created_at"], values["id"] = cursor
+        rows = (await session.execute(_PAGE_AFTER, values)).all()
+    more = len(rows) > limit
+    rows = rows[:limit]
+    items = [
+        {
+            "client_id": row.client_id, "client_name": row.client_name,
+            "logo_uri": row.logo_uri, "scopes": list(row.scopes),
+            "created_at": row.created_at, "refreshed_at": row.refreshed_at,
+        }
+        for row in rows
+    ]
+    return items, (rows[-1].created_at, rows[-1].id) if more else None
+
+
+_MARK_DEAD = text(
+    "UPDATE oauth_connections c SET revoked_at = now()"
+    " WHERE c.revoked_at IS NULL AND NOT EXISTS ("
+    "   SELECT 1 FROM oauth_refresh_tokens t WHERE t.connection_id = c.id"
+    "   AND t.used_at IS NULL AND t.expires_at > now())"
+)
+_DELETE_REVOKED = text(
+    "DELETE FROM oauth_connections WHERE revoked_at <= now() - :kept"
+).bindparams(bindparam("kept", REVOKED_KEPT, type_=Interval()))
+
+
+async def purge_connections() -> int:
+    """The worker's purge (the header): the dead connections marked
+    revoked, the ones revoked REVOKED_KEPT ago deleted; how many rows
+    either statement touched."""
+    touched = 0
+    for statement in (_MARK_DEAD, _DELETE_REVOKED):
+        async with get_session_factory()() as session:
+            result = await session.execute(statement)
+            await session.commit()
+        touched += getattr(result, "rowcount", 0) or 0
+    return touched

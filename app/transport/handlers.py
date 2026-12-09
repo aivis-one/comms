@@ -12,8 +12,11 @@
 #   RejectedNotificationRequest / a request create_notification cannot
 #                          accept -> recorded under its key as
 #                          rejected_at_intake
-#   UserUpserted        -> audience.sync.apply_snapshot  (versioned,
-#                          F1.4 -- one rule with the PUT route)
+#   UserUpserted        -> forgetting.take_snapshot: the snapshot by
+#                          audience.sync.apply_snapshot (versioned,
+#                          F1.4 -- one rule with the PUT route), the
+#                          AI clients' connections of a person no
+#                          longer active revoked (O-9)
 #   UserDeleted         -> forgetting.forget_recipient    (F1.4)
 #   GroupChanged        -> audience.sync.group_changed   (item 4)
 #   ReminderCancel      -> engine.reminders.cancel_reminders: jobs
@@ -65,7 +68,7 @@ from app.engine.service import (
     accept_notification,
     record_intake_outcome,
 )
-from app.forgetting import forget_recipient
+from app.forgetting import forget_recipient, take_snapshot
 from app.messaging.membership import set_membership
 from app.transport.events import (
     GroupChanged,
@@ -105,7 +108,7 @@ async def handle_event(
             session, event.idempotency_key, event.fingerprint, event.reason,
         )
     if isinstance(event, UserUpserted):
-        await sync.apply_snapshot(
+        await take_snapshot(
             session,
             recipient_id=event.recipient_id,
             version=event.version,

@@ -375,7 +375,10 @@
             "type": ["string", "null"],
             "maxLength": 64
           },
-          "active": {"type": "boolean"},
+          "active": {
+            "description": "false revokes every connection of an AI client to the person, in the same transaction as the snapshot; true again brings none back.",
+            "type": "boolean"
+          },
           "roles": {
             "description": "The person's roles of the AI clients' door, each once; absent or [] is no role, and the snapshot replaces the roles stored before. A role the profile does not declare is stored as sent and gives no right, said in comms' log.",
             "type": "array",
@@ -387,7 +390,7 @@
       },
       "user_deleted": {
         "title": "user_deleted -- forgetting",
-        "description": "comms forgets how to reach the person -- chat, address, language, time zone, schedule, groups, mutes, sections, read pointers -- and keeps only an id-bearing tombstone; their waiting deliveries close as recipient_inactive. Ordered against the snapshots by the version (user_upserted). Forgetting does not reach a model's jobs: a job of an llm type has no addressee, so it stays as it is even when its letter carries that person's words; its letter and the link to its audio body are deleted at the job's outcome.",
+        "description": "comms forgets how to reach the person -- chat, address, language, time zone, schedule, groups, mutes, sections, read pointers -- and keeps only an id-bearing tombstone; their waiting deliveries close as recipient_inactive, and every connection of an AI client to them is erased. Ordered against the snapshots by the version (user_upserted). Forgetting does not reach a model's jobs: a job of an llm type has no addressee, so it stays as it is even when its letter carries that person's words; its letter and the link to its audio body are deleted at the job's outcome.",
         "type": "object",
         "additionalProperties": false,
         "required": ["v", "recipient_id", "version"],

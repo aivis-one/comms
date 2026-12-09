@@ -1,6 +1,7 @@
 # =============================================================================
 # COMMS Service -- the tokens of the AI clients: the exchange of a code, the
-# refresh, the revocation (O-8; the form of v4.6, sections 2, 4, 6, 8)
+# refresh, the revocation (O-8); the revocation and the erasure of a
+# person's connections (O-9; the form of v4.6, sections 2, 4, 6-8)
 # =============================================================================
 #
 # The routes are app/auth.py's (POST /token, POST /revoke); here what they
@@ -15,10 +16,16 @@
 #      S256 of the verifier against the challenge, the resource when the
 #      client names one. A mismatch is a refusal AND THE CODE IS SPENT --
 #      the transaction commits its deletion;
-#   3. the person is read again: inactive (a forgotten one is: its
-#      tombstone is inactive by the database's CHECK) or no right left of
-#      the code's among the rights of their roles now -- a refusal, the
-#      code spent, no connection;
+#   3. the person is read again, their row FOR SHARE: inactive (a
+#      forgotten one is: its tombstone is inactive by the database's
+#      CHECK) or no right left of the code's among the rights of their
+#      roles now -- a refusal, the code spent, no connection. FOR SHARE,
+#      not a plain read: a snapshot of `active: false` (FOR NO KEY UPDATE)
+#      or a tombstone (FOR UPDATE) of the person and the exchange go one
+#      after the other -- else the exchange could read `active` before the
+#      snapshot's commit and add a connection its revocation never saw
+#      (O-9). It waits for no attempt of the engine: FOR SHARE and their
+#      KEY SHARE agree;
 #   4. A CONNECTION -- a row of its own for every exchange (two accounts
 #      of one client may connect one person twice): the person, the
 #      client, the rights granted (the code's met with the roles now) --,
@@ -52,26 +59,44 @@
 # nothing (RFC 7009: the answer is the same).
 #
 # A REVOKED CONNECTION has revoked_at and no token: its tokens are deleted
-# with the revocation. A token of it given in a refresh that raced the
+# with the revocation -- ONE revocation, revoke_connections, for every
+# caller: the refresh's replay, the person no longer active or with no
+# right left, /revoke, the product's API (app/api/oauth.py) and a
+# snapshot of `active: false` (app/forgetting.py take_snapshot,
+# revoke_of_person). The forgetting of the person ERASES their
+# connections (erase_of_person; the tokens go by the foreign key's
+# cascade), in the transaction of their tombstone (app/forgetting.py).
+# A token of a revoked connection given in a refresh that raced the
 # revocation is refused by the connection's revoked_at, and purged at its
 # time.
 #
 # THE LOCK ORDER (this module's; its rows' only writers but the cascades
-# and the purge):
-#   the exchange   the code's row (the DELETE), then the person's row in
-#                  KEY SHARE (the connection's foreign key), then its own
-#                  new rows, then the current signing key FOR SHARE;
-#   the refresh,   the connection's row FOR NO KEY UPDATE -- found by the
-#   the revocation token's row without a lock, then locked, then the
-#                  token's state read again under it -- then the rows of
-#                  its tokens (the UPDATE, the INSERT, the DELETE), then
-#                  the current signing key FOR SHARE.
-# The others: the worker's purges -- one statement each, each of one table
-# (codes, tokens), holding no row of another while it waits; a snapshot or
-# the forgetting of the person -- FOR NO KEY UPDATE of the person's row,
-# which KEY SHARE neither waits for nor makes wait, and the person's row
-# is read here without a lock; ensure_keys -- the signing keys alone
-# (app/oauth/keys.py). No cycle.
+# and the worker's purges):
+#   the exchange      the code's row (the DELETE), then the person's row
+#                     FOR SHARE, then its own new rows, then the current
+#                     signing key FOR SHARE;
+#   the refresh,      the connection's row FOR NO KEY UPDATE -- found by
+#   /revoke           the token's row without a lock, then locked, then
+#                     the token's state read again under it -- then the
+#                     rows of its tokens (the UPDATE, the INSERT, the
+#                     DELETE), then the current signing key FOR SHARE; the
+#                     person's row is read without a lock;
+#   the product's     the person's connections FOR NO KEY UPDATE, by id,
+#   revocation        then their tokens; the person's row is not taken;
+#   a snapshot of     the person's row FOR NO KEY UPDATE (app/audience/
+#   active: false     sync.py), then their connections FOR NO KEY UPDATE,
+#                     by id, then their tokens;
+#   the forgetting    the person's row FOR UPDATE (the tombstone), then
+#                     their connections FOR UPDATE, by id, then their
+#                     tokens (the cascade of the DELETE);
+#   the worker        one statement, one table at a time: the dead codes,
+#                     the dead tokens; the connections without a live
+#                     token marked revoked, the ones revoked 30 days ago
+#                     deleted with their tokens (app/oauth/connections.py).
+# Nobody takes the person's row after a connection, nor a connection after
+# a token; the connections of a person are taken in the order of their
+# ids. ensure_keys takes the signing keys alone (app/oauth/keys.py). No
+# cycle.
 #
 # NOTHING OF A PERSON, A TOKEN OR A CODE is logged here.
 #
@@ -89,14 +114,15 @@ import hmac
 import re
 import secrets
 import time
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
 import structlog
-from sqlalchemy import Interval, bindparam, text
+from sqlalchemy import Interval, Uuid, bindparam, text
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audience.sync import recipient_roles
@@ -150,14 +176,18 @@ def _holds(challenge: str, verifier: str) -> bool:
 
 
 _ACTIVE = text("SELECT active FROM recipients WHERE id = :id")
+_ACTIVE_HELD = text("SELECT active FROM recipients WHERE id = :id FOR SHARE")
 
 
 async def _rights_now(
-    session: AsyncSession, recipient_id: UUID, door: OAuthDoor,
+    session: AsyncSession, recipient_id: UUID, door: OAuthDoor, *,
+    hold: bool = False,
 ) -> frozenset[str] | None:
     """The rights the person's roles give now; None when they are not
-    active. A read: no lock."""
-    if not await session.scalar(_ACTIVE, {"id": recipient_id}):
+    active. The person's row FOR SHARE when `hold` (the exchange, the
+    header), else read without a lock."""
+    read = _ACTIVE_HELD if hold else _ACTIVE
+    if not await session.scalar(read, {"id": recipient_id}):
         return None
     return rights_of(await recipient_roles(session, recipient_id), door)
 
@@ -221,7 +251,7 @@ async def exchange(
             return Refused(INVALID_GRANT)
         refused = _mismatch(given, client_id, redirect_uri, verifier, resource)
         rights = None if refused else await _rights_now(
-            session, given.recipient_id, door,
+            session, given.recipient_id, door, hold=True,
         )
         granted = tuple(sorted(set(given.scopes) & (rights or frozenset())))
         if refused is None and not granted:
@@ -281,13 +311,14 @@ _TOKEN = text(
 _USE = text(
     "UPDATE oauth_refresh_tokens SET used_at = now() WHERE key_hash = :key_hash"
 )
+_IDS = bindparam("ids", type_=ARRAY(Uuid()))
 _REVOKE = text(
     "UPDATE oauth_connections SET revoked_at = now()"
-    " WHERE id = :id AND revoked_at IS NULL"
-)
+    " WHERE id = ANY(:ids) AND revoked_at IS NULL"
+).bindparams(_IDS)
 _FORGET_TOKENS = text(
-    "DELETE FROM oauth_refresh_tokens WHERE connection_id = :id"
-)
+    "DELETE FROM oauth_refresh_tokens WHERE connection_id = ANY(:ids)"
+).bindparams(_IDS)
 
 
 async def _locked(session: AsyncSession, key_hash: str, *, live: bool) -> Any:
@@ -301,10 +332,59 @@ async def _locked(session: AsyncSession, key_hash: str, *, live: bool) -> Any:
     return (await session.execute(_LOCK_CONNECTION, {"id": found})).one_or_none()
 
 
-async def _revoke(session: AsyncSession, connection_id: UUID) -> None:
-    """Revoke the connection and forget its tokens (the header)."""
-    await session.execute(_REVOKE, {"id": connection_id})
-    await session.execute(_FORGET_TOKENS, {"id": connection_id})
+async def revoke_connections(
+    session: AsyncSession, connection_ids: Sequence[UUID],
+) -> int:
+    """THE revocation (the header): the connections revoked, their tokens
+    forgotten; how many were revoked now -- one revoked before counts
+    nothing. The caller holds the rows (the header's order) and commits."""
+    if not connection_ids:
+        return 0
+    ids = list(connection_ids)
+    revoked = await session.execute(_REVOKE, {"ids": ids})
+    await session.execute(_FORGET_TOKENS, {"ids": ids})
+    count: int = getattr(revoked, "rowcount", 0) or 0
+    return count
+
+
+_PERSON_LIVE = text(
+    "SELECT id FROM oauth_connections"
+    " WHERE recipient_id = :recipient_id AND revoked_at IS NULL"
+    " ORDER BY id FOR NO KEY UPDATE"
+)
+_PERSON_CLIENT_LIVE = text(
+    "SELECT id FROM oauth_connections"
+    " WHERE recipient_id = :recipient_id AND client_id = :client_id"
+    " AND revoked_at IS NULL ORDER BY id FOR NO KEY UPDATE"
+)
+
+
+async def revoke_of_person(
+    session: AsyncSession, recipient_id: UUID, client_id: str | None = None,
+) -> int:
+    """Revoke every connection of the person not revoked yet -- of the
+    client `client_id` alone when named; how many. Uncommitted."""
+    if client_id is None:
+        found = await session.scalars(_PERSON_LIVE, {"recipient_id": recipient_id})
+    else:
+        found = await session.scalars(_PERSON_CLIENT_LIVE, {
+            "recipient_id": recipient_id, "client_id": client_id,
+        })
+    return await revoke_connections(session, list(found))
+
+
+_PERSON_ALL = text(
+    "SELECT id FROM oauth_connections WHERE recipient_id = :recipient_id"
+    " ORDER BY id FOR UPDATE"
+)
+_ERASE = text("DELETE FROM oauth_connections WHERE recipient_id = :recipient_id")
+
+
+async def erase_of_person(session: AsyncSession, recipient_id: UUID) -> None:
+    """Delete every connection of the person, revoked or not, and their
+    tokens by the cascade -- the forgetting's (the header). Uncommitted."""
+    await session.execute(_PERSON_ALL, {"recipient_id": recipient_id})
+    await session.execute(_ERASE, {"recipient_id": recipient_id})
 
 
 async def refresh(
@@ -328,7 +408,7 @@ async def refresh(
             await session.rollback()
             return Refused(INVALID_GRANT)
         if state.used_at is not None:
-            await _revoke(session, connection.id)
+            await revoke_connections(session, [connection.id])
             await session.commit()
             logger.warning("oauth_connection_revoked", reason="refresh_replayed")
             return Refused(INVALID_GRANT)
@@ -339,7 +419,7 @@ async def refresh(
         rights = await _rights_now(session, connection.recipient_id, door)
         left = set(connection.scopes) & (rights or frozenset())
         if not left:
-            await _revoke(session, connection.id)
+            await revoke_connections(session, [connection.id])
             await session.commit()
             logger.info(
                 "oauth_connection_revoked",
@@ -386,7 +466,7 @@ async def revoke(*, token: str, client_id: str) -> bool:
         ):
             await session.rollback()
             return False
-        await _revoke(session, connection.id)
+        await revoke_connections(session, [connection.id])
         await session.commit()
     logger.info("oauth_connection_revoked", reason="client_revoked")
     return True

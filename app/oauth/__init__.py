@@ -25,7 +25,9 @@
 # The consent (app/oauth/consent.py, O-7) shows the rights to grant and
 # gives the code of authorization. The tokens (app/oauth/tokens.py, O-8)
 # exchange the code for a connection and its tokens, refresh and revoke
-# it; the access tokens are signed by the keys of app/oauth/keys.py.
+# it; the access tokens are signed by the keys of app/oauth/keys.py. The
+# product sees the live connections of a person and the worker purges the
+# dead and the long revoked ones (app/oauth/connections.py, O-9).
 #
 # Rank 3 of the package graph (app/__init__.py): it imports core, the
 # profile (rank 1), login and audience (rank 2).

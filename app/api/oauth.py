@@ -1,6 +1,6 @@
 # =============================================================================
-# COMMS Service -- the signing keys for the product (O-4; the form of v4.6,
-# section 7)
+# COMMS Service -- the door of the AI clients for the product: the signing
+# keys (O-4), the connections (O-9) -- the form of v4.6, section 7
 # =============================================================================
 #
 # GET /api/v1/oauth/keys: the public keys that sign the access tokens of
@@ -9,21 +9,38 @@
 # JWK Set. The product's MCP takes them at its start and when a token
 # names a kid it does not know, never for every call.
 #
+# GET /api/v1/oauth/connections?recipient_id=: the person's live
+# connections, a page at a time (app/oauth/connections.py live_connections)
+# -- what the product shows the person beside a button to disconnect.
+# POST /api/v1/oauth/connections/revoke {recipient_id, client_id?}: that
+# button -- the person's connections of the client, or all of them,
+# revoked by the one revocation of the door (app/oauth/tokens.py
+# revoke_of_person); how many, 0 for a repeat. A person comms does not
+# know has none: [] and 0, as the inbox of one is empty.
+#
 # Behind the service token like the whole API (app/api/service_auth.py).
-# The route exists only with the option `oauth` on (app/main.py,
-# tests/test_options_off.py). It reads the public columns only, in a
-# read-only snapshot.
+# The routes exist only with the option `oauth` on (app/main.py,
+# tests/test_options_off.py). The keys are read from the public columns
+# only, in a read-only snapshot.
 # =============================================================================
 
+from datetime import datetime
 from typing import Any
+from uuid import UUID
 
-from fastapi import APIRouter, Depends
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Body, Depends, Query
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.contract import ContractRoute
+from app.api.deps import DbSession
 from app.api.jobs import read_only_snapshot
+from app.api.paging import Page, decode_cursor, page, page_limit
+from app.core.constants import PAGE_LIMIT_DEFAULT
+from app.core.database import get_db_reader
+from app.oauth.connections import live_connections
 from app.oauth.keys import public_jwks
+from app.oauth.tokens import revoke_of_person
 
 router = APIRouter(prefix="/api/v1/oauth", tags=["oauth"], route_class=ContractRoute)
 
@@ -60,3 +77,87 @@ async def get_signing_keys(
 ) -> dict[str, Any]:
     """The public signing keys, as a JWK Set; reads only."""
     return await public_jwks(session)
+
+
+class Connection(BaseModel):
+    """A live connection of an AI client to the person."""
+
+    client_id: str = Field(description="The address of the client's document.")
+    client_name: str | None = Field(
+        description="The client's name from its document; null when comms "
+        "keeps no copy of it.",
+    )
+    logo_uri: str | None = Field(
+        description="The client's logo (https) from its document; null when "
+        "it has none or comms keeps no copy.",
+    )
+    scopes: list[str] = Field(description="The rights the person granted.")
+    created_at: datetime = Field(description="When the person granted them.")
+    refreshed_at: datetime = Field(
+        description="When the client last refreshed its tokens -- the time "
+        "of the grant when it never did.",
+    )
+
+
+class Connections(Page[Connection]):
+    """A page of the person's live connections, newest first."""
+
+
+class ConnectionsRevoke(BaseModel):
+    """Whose connections to revoke: the person's of one client, or all."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    recipient_id: UUID = Field(description="The product's user id.")
+    client_id: str | None = Field(
+        default=None, min_length=1, max_length=2048,
+        description="The client's document address; absent -- every client.",
+    )
+
+
+class ConnectionsRevoked(BaseModel):
+    """What the call revoked."""
+
+    revoked: int = Field(
+        description="How many connections this call revoked; 0 when there "
+        "was none left to revoke.",
+    )
+
+
+@router.get("/connections", response_model=Connections, description=(
+    "The person's live connections of the AI clients, newest first: each a "
+    "grant of rights the client may still use -- not revoked, its refresh "
+    "token alive. A connection the client left unrefreshed for 30 days is "
+    "gone from the list. A person comms does not know, or one forgotten, "
+    "has none. Reads only. Only with the option `oauth` on."
+))
+async def list_connections(
+    recipient_id: UUID = Query(),
+    limit: int = Query(default=PAGE_LIMIT_DEFAULT),
+    cursor: str | None = Query(default=None),
+    session: AsyncSession = Depends(get_db_reader),
+) -> dict[str, Any]:
+    """One page of the person's live connections."""
+    items, next_cursor = await live_connections(
+        session, recipient_id=recipient_id, limit=page_limit(limit),
+        cursor=decode_cursor(cursor),
+    )
+    return page(items, next_cursor, dict)
+
+
+@router.post("/connections/revoke", response_model=ConnectionsRevoked, description=(
+    "Disconnect: every connection of the person to the client named, or "
+    "to every client without one, revoked -- its refresh token refused from "
+    "now on; an access token it was given lives out its 10 minutes. "
+    "Answered with how many this call revoked: a repeat revokes 0, so it "
+    "is safe to repeat. A person comms does not know has none: 0. A "
+    "snapshot of the person with `active: false` and their deletion revoke "
+    "them too. Only with the option `oauth` on."
+))
+async def revoke_connections(
+    session: DbSession,
+    asked: ConnectionsRevoke = Body(...),
+) -> dict[str, Any]:
+    """Revoke the person's connections; how many."""
+    revoked = await revoke_of_person(session, asked.recipient_id, asked.client_id)
+    return {"revoked": revoked}

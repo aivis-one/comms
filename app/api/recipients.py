@@ -26,7 +26,9 @@
 # become known. It carries no product vocabulary: the body is the same
 # six identity fields the wire contract already defines, and the
 # service function underneath is the same one the Redis consumer
-# calls (app/audience/sync.py apply_snapshot, called AS-IS).
+# calls (app/forgetting.py take_snapshot: the snapshot by
+# app/audience/sync.py apply_snapshot, called AS-IS, and the AI clients'
+# connections of a person no longer active revoked, O-9).
 #
 # SNAPSHOT DISCIPLINE (inherited from that contract, not invented
 # here): all six fields are REQUIRED in the body. A null is a value --
@@ -83,7 +85,7 @@ from app.core.contract import number, the
 from app.core.database import get_db_reader
 from app.core.exceptions import ValidationError as ServiceValidationError
 from app.core.sanitize import exception_text
-from app.forgetting import forget_recipient
+from app.forgetting import forget_recipient, take_snapshot
 
 # The floor of a snapshot's version, the contract's (snapshotVersion).
 _MIN_VERSION = number(the("snapshotVersion"), "minimum")
@@ -240,7 +242,9 @@ async def list_recipients(
 
 @router.put("/{recipient_id}", response_model=RecipientState, description=(
     "Create or update one recipient synchronously -- before the first "
-    "message to a new user, so that it has somewhere to land. " + _SNAPSHOT_RULES
+    "message to a new user, so that it has somewhere to land. A snapshot "
+    "with `active: false` revokes every connection of an AI client to the "
+    "person in the same transaction. " + _SNAPSHOT_RULES
 ))
 async def upsert_recipient(
     session: DbSession,
@@ -260,7 +264,7 @@ async def upsert_recipient(
     # or two product replicas) is survived inside the snapshot rule
     # itself -- app/core/database.py, once_more_on_insert_race -- for
     # every caller, not here (D1 / R2).
-    recipient = await sync.apply_snapshot(
+    recipient = await take_snapshot(
         session,
         recipient_id=recipient_id,
         version=snapshot.version,
@@ -278,7 +282,8 @@ async def upsert_recipient(
 @router.delete("/{recipient_id}", response_model=RecipientState, description=(
     "Forget one recipient: every way to reach them -- chat, address, "
     "language, zone, schedule, groups, mutes, sections, read pointers -- "
-    "and their waiting deliveries close as `recipient_inactive`. The row "
+    "and their waiting deliveries close as `recipient_inactive`; every "
+    "connection of an AI client to them is erased. The row "
     "stays a tombstone with the id alone (their threads and messages stay; "
     "deleting a thread is the product's call). Forgetting twice is "
     "forgetting once; an id comms never heard of becomes a tombstone too. "

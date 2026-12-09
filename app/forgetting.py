@@ -17,7 +17,23 @@
 #   - deliveries still waiting -> RECIPIENT_INACTIVE (SENT when the
 #     channel already accepted them), their jobs folded; error_message
 #     cleared on every delivery of theirs, and provider_text on every
-#     journal row of theirs (the journal's one edit).
+#     journal row of theirs (the journal's one edit);
+#   - the connections of the AI clients, revoked or not, and their refresh
+#     tokens -- ERASED (O-9, app/oauth/tokens.py erase_of_person), after
+#     the tombstone took the row, whatever the option `oauth`.
+#
+# A SNAPSHOT OF `active: false` (O-9): both write paths of a snapshot --
+# PUT /api/v1/recipients/{id} and user_upserted -- call take_snapshot
+# here: the snapshot by its rule (app/audience/sync.py apply_snapshot),
+# then, when the recipient as stored is not active, every connection of
+# theirs revoked (app/oauth/tokens.py revoke_of_person) in the same
+# transaction, the recipient's row held FOR NO KEY UPDATE by the snapshot
+# -- whatever the option `oauth`: off, there is none, and on again none of
+# a person who left meanwhile is alive. By the recipient AS STORED, so a
+# replay of an inactive snapshot revokes too (nothing, by then), and a
+# snapshot refused rolls the revocation back with it. Here and not in
+# app/audience: the address book does not import the door (app/__init__.py,
+# the package graph).
 #
 # WHAT STAYS, and why: the tombstone row itself (threads and messages
 # reference it with RESTRICT; deleting it would erase the other party's
@@ -74,11 +90,13 @@ from app.audience.models import (
     CategoryMute,
     ChannelOptOut,
     GroupMembership,
+    Recipient,
     RecipientRole,
 )
-from app.audience.sync import tombstone
+from app.audience.sync import apply_snapshot, tombstone
 from app.engine.service import withdraw_recipient
 from app.messaging.models import SectionMember, ThreadReadState
+from app.oauth.tokens import erase_of_person, revoke_of_person
 
 logger = structlog.get_logger()
 
@@ -111,6 +129,7 @@ async def forget_recipient(
     ):
         await session.execute(statement)
     closed = await withdraw_recipient(session, recipient_id)
+    await erase_of_person(session, recipient_id)
     await session.flush()
     logger.info(
         "recipient_forgotten",
@@ -119,3 +138,36 @@ async def forget_recipient(
         deliveries_closed=closed,
     )
     return True
+
+
+async def take_snapshot(
+    session: AsyncSession,
+    *,
+    recipient_id: UUID,
+    version: int,
+    telegram_id: int | None,
+    email: str | None,
+    locale: str | None,
+    timezone: str | None,
+    active: bool,
+    roles: tuple[str, ...],
+) -> Recipient:
+    """Apply one snapshot (app/audience/sync.py apply_snapshot) and, the
+    recipient as stored not active, revoke their connections (the
+    header). Raises as apply_snapshot does; the caller commits."""
+    recipient = await apply_snapshot(
+        session,
+        recipient_id=recipient_id,
+        version=version,
+        telegram_id=telegram_id,
+        email=email,
+        locale=locale,
+        timezone=timezone,
+        active=active,
+        roles=roles,
+    )
+    if not recipient.active:
+        revoked = await revoke_of_person(session, recipient_id)
+        if revoked:
+            logger.info("oauth_connections_revoked", reason="inactive", count=revoked)
+    return recipient

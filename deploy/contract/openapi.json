@@ -403,6 +403,142 @@
         "title": "Claimed",
         "type": "object"
       },
+      "Connection": {
+        "properties": {
+          "client_id": {
+            "description": "The address of the client's document.",
+            "title": "Client Id",
+            "type": "string"
+          },
+          "client_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The client's name from its document; null when comms keeps no copy of it.",
+            "title": "Client Name"
+          },
+          "created_at": {
+            "description": "When the person granted them.",
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "logo_uri": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The client's logo (https) from its document; null when it has none or comms keeps no copy.",
+            "title": "Logo Uri"
+          },
+          "refreshed_at": {
+            "description": "When the client last refreshed its tokens -- the time of the grant when it never did.",
+            "format": "date-time",
+            "title": "Refreshed At",
+            "type": "string"
+          },
+          "scopes": {
+            "description": "The rights the person granted.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Scopes",
+            "type": "array"
+          }
+        },
+        "required": [
+          "client_id",
+          "client_name",
+          "logo_uri",
+          "scopes",
+          "created_at",
+          "refreshed_at"
+        ],
+        "title": "Connection",
+        "type": "object"
+      },
+      "Connections": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Connection"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Opaque: echo it back as `cursor` for the next page; null after the last page.",
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "Connections",
+        "type": "object"
+      },
+      "ConnectionsRevoke": {
+        "additionalProperties": false,
+        "properties": {
+          "client_id": {
+            "anyOf": [
+              {
+                "maxLength": 2048,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The client's document address; absent -- every client.",
+            "title": "Client Id"
+          },
+          "recipient_id": {
+            "description": "The product's user id.",
+            "format": "uuid",
+            "title": "Recipient Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "recipient_id"
+        ],
+        "title": "ConnectionsRevoke",
+        "type": "object"
+      },
+      "ConnectionsRevoked": {
+        "properties": {
+          "revoked": {
+            "description": "How many connections this call revoked; 0 when there was none left to revoke.",
+            "title": "Revoked",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revoked"
+        ],
+        "title": "ConnectionsRevoked",
+        "type": "object"
+      },
       "DeliveryChannel": {
         "enum": [
           "telegram",
@@ -3942,6 +4078,106 @@
         ]
       }
     },
+    "/api/v1/oauth/connections": {
+      "get": {
+        "description": "The person's live connections of the AI clients, newest first: each a grant of rights the client may still use -- not revoked, its refresh token alive. A connection the client left unrefreshed for 30 days is gone from the list. A person comms does not know, or one forgotten, has none. Reads only. Only with the option `oauth` on.",
+        "operationId": "list_connections_api_v1_oauth_connections_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "recipient_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Recipient Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Connections"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "$ref": "#/components/responses/Refusal",
+            "description": "A refusal (components.responses.Refusal)."
+          }
+        },
+        "summary": "List Connections",
+        "tags": [
+          "oauth"
+        ]
+      }
+    },
+    "/api/v1/oauth/connections/revoke": {
+      "post": {
+        "description": "Disconnect: every connection of the person to the client named, or to every client without one, revoked -- its refresh token refused from now on; an access token it was given lives out its 10 minutes. Answered with how many this call revoked: a repeat revokes 0, so it is safe to repeat. A person comms does not know has none: 0. A snapshot of the person with `active: false` and their deletion revoke them too. Only with the option `oauth` on.",
+        "operationId": "revoke_connections_api_v1_oauth_connections_revoke_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectionsRevoke"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectionsRevoked"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "$ref": "#/components/responses/Refusal",
+            "description": "A refusal (components.responses.Refusal)."
+          }
+        },
+        "summary": "Revoke Connections",
+        "tags": [
+          "oauth"
+        ]
+      }
+    },
     "/api/v1/oauth/keys": {
       "get": {
         "description": "The public keys that sign the access tokens of the AI clients, as a JWK Set. Take them at the product's start and when a token names a kid you do not know -- never for every call. Reads only. Only with the option `oauth` on.",
@@ -4062,7 +4298,7 @@
     },
     "/api/v1/recipients/{recipient_id}": {
       "delete": {
-        "description": "Forget one recipient: every way to reach them -- chat, address, language, zone, schedule, groups, mutes, sections, read pointers -- and their waiting deliveries close as `recipient_inactive`. The row stays a tombstone with the id alone (their threads and messages stay; deleting a thread is the product's call). Forgetting twice is forgetting once; an id comms never heard of becomes a tombstone too. Both write paths of the address book -- this route and the event user_upserted / user_deleted -- follow one rule (the event contract, deploy/contract/events.schema.json): a snapshot or a deletion is applied only when its version is higher than the stored one -- older is 409 `stale_snapshot`, the stored version with other content 409 `conflict`, so a repeat is safe and needs no key; a person deleted is 409 `recipient_deleted` to every later snapshot -- a person who returns gets a new id. Answered after the commit.",
+        "description": "Forget one recipient: every way to reach them -- chat, address, language, zone, schedule, groups, mutes, sections, read pointers -- and their waiting deliveries close as `recipient_inactive`; every connection of an AI client to them is erased. The row stays a tombstone with the id alone (their threads and messages stay; deleting a thread is the product's call). Forgetting twice is forgetting once; an id comms never heard of becomes a tombstone too. Both write paths of the address book -- this route and the event user_upserted / user_deleted -- follow one rule (the event contract, deploy/contract/events.schema.json): a snapshot or a deletion is applied only when its version is higher than the stored one -- older is 409 `stale_snapshot`, the stored version with other content 409 `conflict`, so a repeat is safe and needs no key; a person deleted is 409 `recipient_deleted` to every later snapshot -- a person who returns gets a new id. Answered after the commit.",
         "operationId": "delete_recipient_api_v1_recipients__recipient_id__delete",
         "parameters": [
           {
@@ -4108,7 +4344,7 @@
         ]
       },
       "put": {
-        "description": "Create or update one recipient synchronously -- before the first message to a new user, so that it has somewhere to land. Both write paths of the address book -- this route and the event user_upserted / user_deleted -- follow one rule (the event contract, deploy/contract/events.schema.json): a snapshot or a deletion is applied only when its version is higher than the stored one -- older is 409 `stale_snapshot`, the stored version with other content 409 `conflict`, so a repeat is safe and needs no key; a person deleted is 409 `recipient_deleted` to every later snapshot -- a person who returns gets a new id. Answered after the commit.",
+        "description": "Create or update one recipient synchronously -- before the first message to a new user, so that it has somewhere to land. A snapshot with `active: false` revokes every connection of an AI client to the person in the same transaction. Both write paths of the address book -- this route and the event user_upserted / user_deleted -- follow one rule (the event contract, deploy/contract/events.schema.json): a snapshot or a deletion is applied only when its version is higher than the stored one -- older is 409 `stale_snapshot`, the stored version with other content 409 `conflict`, so a repeat is safe and needs no key; a person deleted is 409 `recipient_deleted` to every later snapshot -- a person who returns gets a new id. Answered after the commit.",
         "operationId": "upsert_recipient_api_v1_recipients__recipient_id__put",
         "parameters": [
           {
