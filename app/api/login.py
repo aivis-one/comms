@@ -37,8 +37,8 @@
 # the attempt taken and committed first, then Telegram, outside any
 # transaction -- so this route takes no session of its own. The answer
 # is the person (§3 of the form) or a refusal of the class the contract
-# names, with the status of its row (deploy/INTEGRATION.md, section 5)
-# and a fixed message. One log line per outcome, `login_completed` or
+# names, with its class's status (app/api/errors.py ERROR_STATUS) and a
+# fixed message. One log line per outcome, `login_completed` or
 # `login_refused`: the provider, the class, the word of the reason,
 # Telegram's status -- never the state, the code, the verifier, the
 # id_token, the secret, the keys, the Telegram id or the person's data.
@@ -60,8 +60,9 @@ from pydantic import (
     field_validator,
 )
 
+from app.api.contract import ContractRoute
 from app.api.deps import DbSession
-from app.api.errors import ErrorClass, error_response
+from app.api.errors import ErrorClass, refusal
 from app.core.addresses import AddressFlaw, https_address
 from app.core.channels import telegram_bot_id
 from app.core.config import settings
@@ -70,7 +71,7 @@ from app.login.complete import Refusal, SignInRefused, complete_sign_in
 
 logger = structlog.get_logger()
 
-router = APIRouter(prefix="/api/v1/login", tags=["login"])
+router = APIRouter(prefix="/api/v1/login", tags=["login"], route_class=ContractRoute)
 
 # The form of a state start gives: 32 random bytes, base64url, 43
 # characters (app/login/attempts.py STATE_BYTES).
@@ -97,7 +98,74 @@ class LoginStartIn(BaseModel):
         return value
 
 
-@router.post("/start")
+class LoginStarted(BaseModel):
+    """A started sign-in."""
+
+    state: str = Field(
+        description="The attempt's name, 43 characters of [A-Za-z0-9_-]: "
+        "keep it in the browser's cookie and give it back to complete.",
+    )
+    authorize_url: str = Field(
+        description="Where to send the browser (302), as it is: Telegram's "
+        "authorization with the bot's id, the return address, the scope, the "
+        "state and the PKCE challenge (S256).",
+    )
+    expires_at: str = Field(
+        description="When the attempt expires, 10 minutes after the start: "
+        "ISO 8601 in UTC with +00:00; read it with a parser.",
+    )
+
+
+class TelegramPerson(BaseModel):
+    """What Telegram's id_token says of the person; every key always
+    there, null for none (an empty string from Telegram too)."""
+
+    id: int = Field(description="The Telegram id, 1..2^63-1.")
+    first_name: str | None
+    last_name: str | None
+    username: str | None
+    photo_url: str | None = Field(
+        description="An https address of visible ASCII, else null.",
+    )
+    bot_access_granted: bool = Field(
+        description="This sign-in gave the bot the right to write to the "
+        "person: only when start asked bot_access and Telegram granted it.",
+    )
+
+
+class LoginCompleted(BaseModel):
+    """The person, proven."""
+
+    provider: Literal["telegram"]
+    subject: str = Field(
+        description="The person's id at the provider, decimal digits: compare "
+        "it as a string, never parse it. Whom to let in is the product's "
+        "decision.",
+    )
+    verified_at: str = Field(
+        description="When comms checked the id_token; the form of expires_at.",
+    )
+    telegram: TelegramPerson
+
+
+_SIGN_IN = (
+    "The sign-in through Telegram, OpenID Connect with PKCE (S256), only "
+    "with the option `login` on. 1 the product calls start; 2 keeps the "
+    "`state` in a cookie of its own (HttpOnly, Secure, SameSite=Lax) and "
+    "sends the browser to authorize_url; 3 Telegram sends the browser back "
+    "to redirect_uri with `code` and `state`; 4 the product compares that "
+    "state with its cookie -- no cookie or another value: it refuses and "
+    "calls nothing (binding the attempt to the browser is the product's: "
+    "comms never sees the browser); 5 the product calls complete and decides "
+    "by `subject` whom it lets in."
+)
+
+
+@router.post("/start", response_model=LoginStarted, description=(
+    _SIGN_IN + " START records the attempt for 10 minutes and answers where "
+    "to send the browser. A field of another JSON type or an unknown field "
+    "is 422 `validation`; nothing is kept of a refused start."
+))
 async def start(body: LoginStartIn, session: DbSession) -> dict[str, Any]:
     """Record a sign-in attempt; where to send the browser."""
     started = await start_attempt(
@@ -122,16 +190,8 @@ class LoginCompleteIn(BaseModel):
     code: StrictStr = Field(min_length=1, max_length=CODE_MAX)
 
 
-# The status of each class: its row of the contract's table
-# (deploy/INTEGRATION.md, section 5).
-_STATUS = {
-    Refusal.LOGIN_UNKNOWN: 404,
-    Refusal.LOGIN_EXPIRED: 410,
-    Refusal.LOGIN_REPLAYED: 409,
-    Refusal.PROVIDER_REFUSED: 422,
-    Refusal.PROVIDER_UNAVAILABLE: 503,
-    Refusal.ID_TOKEN_INVALID: 502,
-}
+# The fixed message of each class (its status is the class's,
+# app/api/errors.py ERROR_STATUS).
 _MESSAGES = {
     Refusal.LOGIN_UNKNOWN: "the sign-in is not known; begin it again",
     Refusal.LOGIN_EXPIRED: "the sign-in has expired; begin it again",
@@ -152,14 +212,28 @@ def _refused(outcome: SignInRefused) -> JSONResponse:
         reason=outcome.reason,
         telegram_status=outcome.telegram_status,
     )
-    return error_response(
-        _STATUS[outcome.refusal],
-        ErrorClass(outcome.refusal.value),
-        _MESSAGES[outcome.refusal],
+    return refusal(
+        ErrorClass(outcome.refusal.value), _MESSAGES[outcome.refusal],
     )
 
 
-@router.post("/complete", response_model=None)
+@router.post(
+    "/complete",
+    response_model=None,
+    responses={200: {"model": LoginCompleted, "description": "The person."}},
+    description=(
+        _SIGN_IN + " COMPLETE takes the attempt first -- once, ever, committed "
+        "before Telegram is asked: a second complete of the same state is 409 "
+        "`login_replayed`, even while the first runs. Then the code exchange "
+        "and Telegram's keys, at most 10 s each: give complete a timeout of 25 "
+        "s or more. Nothing is retried; after every refusal begin again with "
+        "start: 404 `login_unknown`, 410 `login_expired` (10 minutes), 409 "
+        "`login_replayed`, 422 `provider_refused` (check the client secret and "
+        "the bot's Redirect URIs), 503 `provider_unavailable`, 502 "
+        "`id_token_invalid`. A 503 `unavailable` leaves unknown whether the "
+        "attempt was taken: a repeat completes it or answers `login_replayed`."
+    ),
+)
 async def complete(body: LoginCompleteIn) -> JSONResponse:
     """Complete a sign-in: the person, or the refusal of the contract."""
     outcome = await complete_sign_in(
@@ -173,7 +247,8 @@ async def complete(body: LoginCompleteIn) -> JSONResponse:
     person = outcome.identity
     # Encoded HERE, before the line that says the product got it (R-6):
     # the log names only an outcome the product receives.
-    answer = JSONResponse({
+    # Through its model, the form the schema states (CT-2).
+    answer = JSONResponse(LoginCompleted.model_validate({
         "provider": person.provider,
         "subject": person.subject,
         "verified_at": person.verified_at.isoformat(),
@@ -185,7 +260,7 @@ async def complete(body: LoginCompleteIn) -> JSONResponse:
             "photo_url": person.photo_url,
             "bot_access_granted": person.bot_access_granted,
         },
-    })
+    }).model_dump(mode="json"))
     logger.info(
         "login_completed",
         provider=person.provider,

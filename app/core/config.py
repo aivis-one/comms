@@ -303,8 +303,8 @@ class Settings(BaseSettings):
     # own redis (the relay in the consumer process,
     # app/transport/push_relay.py); the product listens. The NAME is
     # derived from the inbound stream -- it cannot be the inbound stream,
-    # so comms never reads its own pushes -- and is FROZEN CONTRACT
-    # surface (deploy/INTEGRATION.md section 10). The cap is approximate
+    # so comms never reads its own pushes -- and is contract surface
+    # (deploy/contract/push.schema.json). The cap is approximate
     # MAXLEN trimming: a product away for longer than the stream holds
     # reconciles by the changes feed (section 9), which is why a push may
     # be lost and a result may not.

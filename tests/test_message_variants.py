@@ -2,7 +2,7 @@
 # P5-4 -- a message in another language: variants, requests, the feed
 # =============================================================================
 #
-# What is held (app/variants.py header; deploy/INTEGRATION.md section 12):
+# What is held (app/variants.py header; the routes' descriptions):
 #   B1 the two records -- written, replayed, refused by form, by
 #      reference, by conflict; the original's bytes never change; the
 #      provider and model copied from the job's answer;
@@ -11,7 +11,6 @@
 #      before; the same page with and without it;
 #   B3 a variant lives and goes with its message -- the database's
 #      cascades, the only deletion paths there are; forgetting keeps it;
-#   B4 the contract against the code, both ways;
 #   plus the insert races on real sessions and the cost of the page's
 #   three reads on pristine tables with fresh statistics.
 #
@@ -42,9 +41,7 @@
 
 import asyncio
 import json
-import re
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -53,11 +50,9 @@ from httpx import AsyncClient
 from sqlalchemy import delete, event, select, text
 
 from app.api.messaging import (
-    FEED_VARIANT_FIELDS,
-    VARIANT_FIELDS,
-    VARIANT_REQUEST_FIELDS,
-    VariantIn,
-    VariantRequestIn,
+    FeedVariant,
+    VariantOut,
+    VariantRequestOut,
 )
 from app.core.database import get_engine, get_session_factory
 from app.core.exceptions import VariantExistsError
@@ -79,7 +74,6 @@ from tests.helpers import (
     sql_shape,
 )
 
-_REPO = Path(__file__).resolve().parents[1]
 _BOUND = 10.0
 # Sentinels: not a substring of anything comms writes.
 _ORIGINAL = "Ich kann mich seit gestern nicht einloggen -- quokka-5513"
@@ -219,7 +213,7 @@ class TestTheRequest:
         headers = _key()
         first = await _request(client, thread, message, "en", job, headers)
         assert first.status_code == 200, first.text
-        assert set(first.json()) == set(VARIANT_REQUEST_FIELDS)
+        assert set(first.json()) == set(VariantRequestOut.model_fields)
         assert (first.json()["locale"], first.json()["job_key"]) == ("en", job)
         again = await _request(client, thread, message, "en", job, headers)
         assert again.json() == first.json()
@@ -317,7 +311,7 @@ class TestTheVariant:
         )
         assert response.status_code == 200, response.text
         out = response.json()
-        assert set(out) == set(VARIANT_FIELDS)
+        assert set(out) == set(VariantOut.model_fields)
         assert out["body"] == extra.get("body")
         assert out["declined"] is extra.get("declined", False)
         assert out["source_locale"] == extra.get("source_locale")
@@ -433,7 +427,7 @@ class TestTheOrder:
         await _variant(client, thread, message, _text("en", await _job()))
         response = (await _feed(client, thread, "en")).json()["items"][0]
         assert response["variant_state"] == VariantState.READY
-        assert set(response["variant"]) == set(FEED_VARIANT_FIELDS)
+        assert set(response["variant"]) == set(FeedVariant.model_fields)
         assert response["variant"]["source_locale"] == "de"
 
     async def test_the_order_row_2(self, client: AsyncClient, direction: str) -> None:
@@ -892,76 +886,3 @@ class TestTheCostOfThePage:
             dump = json.dumps(plan)
             assert '"Node Type": "Seq Scan"' not in dump, dump
             assert read <= _BUFFERS, dump
-
-
-# ---------------------------------------------------------------------------
-# B4 -- the contract against the code
-# ---------------------------------------------------------------------------
-
-_DOC = (_REPO / "deploy" / "INTEGRATION.md").read_text(encoding="utf-8")
-
-
-def _section_12() -> str:
-    start = _DOC.index("\n## 12. ")
-    return _DOC[start:_DOC.index("\n## ", start + 1)]
-
-
-def _table_fields(after: str) -> list[str]:
-    block = _section_12().split(after, 1)[1]
-    rows = []
-    for line in block.splitlines():
-        if line.startswith("| `"):
-            rows.append(re.findall(r"`([^`]+)`", line.split("|")[1])[0])
-        elif rows and not line.startswith("|"):
-            break
-    return rows
-
-
-def _answer_fields(after: str) -> list[str]:
-    block = _section_12().split(after, 1)[1]
-    sentence = " ".join(block.split("The answer carries", 1)[1].split(".")[0].split())
-    return re.findall(r"`([a-z_]+)`", sentence)
-
-
-class TestTheContract:
-    def test_the_request_body_and_answer(self) -> None:
-        heading = "`POST /api/v1/threads/{tid}/messages/{mid}/variant-requests`"
-        assert _table_fields(heading) == list(VariantRequestIn.model_fields)
-        assert _answer_fields(heading) == list(VARIANT_REQUEST_FIELDS)
-
-    def test_the_variant_body_and_answer(self) -> None:
-        heading = "`POST /api/v1/threads/{tid}/messages/{mid}/variants`"
-        assert _table_fields(heading) == list(VariantIn.model_fields)
-        assert _answer_fields(heading) == list(VARIANT_FIELDS)
-
-    def test_the_feed_keys_and_states(self) -> None:
-        section = _section_12()
-        variant_row = next(
-            line for line in section.splitlines() if line.startswith("| `variant` |")
-        )
-        fields = variant_row.split("|")[2].split("`ready`:", 1)[1].split(";")[0]
-        assert re.findall(r"`([a-z_]+)`", fields) == list(FEED_VARIANT_FIELDS)
-        order = [
-            line for line in section.split("decided in this order", 1)[1]
-            .splitlines() if re.match(r"\| \d \|", line)
-        ]
-        states = [re.findall(r"`([a-z_]+)`", row.split("|")[3])[0] for row in order]
-        assert states == [
-            "ready", "impossible", "not_needed", "not_needed", "preparing",
-            "impossible", "not_requested",
-        ]
-        assert set(states) == {state.value for state in VariantState}
-
-    def test_the_routes_are_the_apps(self) -> None:
-        from app.main import app
-
-        paths = set(app.openapi()["paths"])
-        for route in ("/api/v1/threads/{thread_id}/messages/{message_id}"
-                      "/variant-requests",
-                      "/api/v1/threads/{thread_id}/messages/{message_id}/variants"):
-            assert route in paths
-        assert "?locale=" in _section_12()
-        assert "locale" in [
-            p["name"] for p in app.openapi()["paths"][
-                "/api/v1/threads/{thread_id}/messages"]["get"]["parameters"]
-        ]

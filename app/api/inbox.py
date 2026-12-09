@@ -74,10 +74,18 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
+from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.contract import ContractRoute
 from app.api.deps import DbSession
-from app.api.paging import PAGE_LIMIT_DEFAULT, decode_cursor, page, page_limit
+from app.api.paging import (
+    PAGE_LIMIT_DEFAULT,
+    Page,
+    decode_cursor,
+    page,
+    page_limit,
+)
 from app.core.database import get_db_reader
 from app.engine.constants import DeliveryChannel
 from app.engine.service import (
@@ -88,6 +96,7 @@ from app.engine.service import (
 )
 
 router = APIRouter(
+    route_class=ContractRoute,
     prefix="/api/v1/recipients/{recipient_id}/inbox",
     tags=["inbox"],
 )
@@ -96,6 +105,33 @@ router = APIRouter(
 # ---------------------------------------------------------------------------
 # Cursor codec
 # ---------------------------------------------------------------------------
+class InboxItem(BaseModel):
+    """One letter of the bell (the in_app channel)."""
+
+    id: str = Field(description="The delivery: mark it read by this id.")
+    type: str
+    title: str
+    body: str
+    action_data: dict[str, Any] | None = Field(
+        description="The request's action_data, as it came.",
+    )
+    sent_at: str
+    read_at: str | None
+    created_at: str
+
+
+class InboxPage(Page[InboxItem]):
+    """A page of the bell, newest first, with its badge."""
+
+    unread: int = Field(description="The recipient's unread letters.")
+
+
+class Unread(BaseModel):
+    """The badge."""
+
+    unread: int = Field(description="The recipient's unread letters.")
+
+
 def _serialize_item(item: dict[str, Any]) -> dict[str, Any]:
     """Wire form of one inbox item (see header). `priority` left the
     item in F1.4: after F1.2 it was always 5 and meant nothing."""
@@ -120,7 +156,12 @@ def _serialize_item(item: dict[str, Any]) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-@router.get("")
+@router.get("", response_model=InboxPage, description=(
+    "The bell of a recipient: the letters of the in_app channel, newest "
+    "first, a page at a time, and the badge. A letter whose job's expiry "
+    "has passed is not listed. 422 `validation`: a limit out of its bounds "
+    "or a malformed cursor."
+))
 async def get_inbox(
     recipient_id: UUID,
     limit: int = Query(default=PAGE_LIMIT_DEFAULT),
@@ -141,7 +182,9 @@ async def get_inbox(
     return {**page(items, next_cursor, _serialize_item), "unread": unread}
 
 
-@router.get("/unread-count")
+@router.get("/unread-count", response_model=Unread, description=(
+    "The badge alone, for polling."
+))
 async def unread_count(
     recipient_id: UUID,
     session: AsyncSession = Depends(get_db_reader),
@@ -153,7 +196,10 @@ async def unread_count(
     return {"unread": unread}
 
 
-@router.post("/read-all")
+@router.post("/read-all", response_model=Unread, description=(
+    "Mark every unread letter of the bell read; the fresh badge. Safe to "
+    "repeat."
+))
 async def read_all(
     session: DbSession,
     recipient_id: UUID,
@@ -168,7 +214,11 @@ async def read_all(
     return {"unread": unread}
 
 
-@router.post("/{delivery_id}/read")
+@router.post("/{delivery_id}/read", response_model=Unread, description=(
+    "Mark one letter read -- idempotent; the fresh badge, counted with this "
+    "request's own effect. 404 `not_found`: no such delivery, another "
+    "recipient's, or its job's expiry has passed -- not told apart."
+))
 async def read_one(
     session: DbSession,
     recipient_id: UUID,

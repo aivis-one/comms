@@ -15,7 +15,7 @@ refusal at 200 by its body; the answer of a good token in the form of §3,
 verified at the one moment read; every IdTokenRejected a 502; a repeat
 after any outcome a 409, even while the first is running; no request to
 Telegram inside a transaction of the database; the keys fetched for every
-sign-in; each class with the status of its row of the contract's table;
+sign-in; each class with its status;
 one log line per outcome, and none of the secrets in it or in an answer.
 
 Mutations M1-M12 of the gate but M6 -- each red here.
@@ -25,13 +25,11 @@ import asyncio
 import base64
 import gzip
 import json
-import re
 import time
 import tracemalloc
 import zlib
 from collections.abc import Awaitable, Callable, Iterator
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs
 
@@ -69,9 +67,6 @@ _RETURN = "https://product.example.org/auth/telegram/return"
 _KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 _KID = "oidc-1"
 _TELEGRAM_ID = "987654321"
-_DOC = (Path(__file__).resolve().parents[1] / "deploy" / "INTEGRATION.md").read_text(
-    encoding="utf-8",
-)
 
 
 def _jwks() -> dict[str, Any]:
@@ -573,13 +568,16 @@ class TestTheRepeat:
 # Item 4 -- the classes and the log
 # -----------------------------------------------------------------------------
 
-_ROWS = dict(
-    (cls, int(status)) for status, cls in re.findall(
-        r"^\| (\d{3}) \| `(\w+)` \|",
-        _DOC.split("| status | class | when |", 1)[1].split("\n\n", 1)[0],
-        re.M,
-    )
-)
+# The status each class travels with -- what the product's code branches
+# on, written here as the product reads it.
+_ROWS = {
+    "login_unknown": 404,
+    "login_expired": 410,
+    "login_replayed": 409,
+    "provider_refused": 422,
+    "provider_unavailable": 503,
+    "id_token_invalid": 502,
+}
 
 
 class TestTheClasses:

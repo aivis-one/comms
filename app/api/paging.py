@@ -54,6 +54,8 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
+from pydantic import BaseModel, Field
+
 from app.core.constants import PAGE_LIMIT_DEFAULT, PAGE_LIMIT_MAX
 from app.core.exceptions import ValidationError
 from app.core.sanitize import exception_text
@@ -61,6 +63,7 @@ from app.core.sanitize import exception_text
 __all__ = [
     "PAGE_LIMIT_DEFAULT",
     "ChangesCursor",
+    "Page",
     "decode_changes_cursor",
     "decode_cursor",
     "decode_seq_cursor",
@@ -72,6 +75,16 @@ __all__ = [
     "page_limit",
     "utc_instant",
 ]
+
+class Page[T](BaseModel):
+    """One page of a listing: its items and where the next one starts."""
+
+    items: list[T]
+    next_cursor: str | None = Field(
+        description="Opaque: echo it back as `cursor` for the next page; "
+        "null after the last page.",
+    )
+
 
 _SEQ_PREFIX = "seq:"
 _CHANGES_PREFIX = "chg:"

@@ -1,0 +1,5350 @@
+{
+  "components": {
+    "responses": {
+      "Refusal": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Refusal"
+            }
+          }
+        },
+        "description": "The one form of every refusal of every route: `error.class` is what a program branches on; `error.message` is for a person; `error.fields` -- only on `validation` of the request's form -- names each input; `error.attempts_left` -- only on `code_wrong`. The classes and their statuses:\n- 401: `unauthorized`\n- 403: `forbidden`\n- 404: `not_found`, `login_unknown`\n- 405: `method_not_allowed`\n- 409: `conflict`, `stale_snapshot`, `recipient_deleted`, `login_replayed`\n- 410: `cursor_expired`, `login_expired`, `code_exhausted`\n- 422: `validation`, `provider_refused`, `code_wrong`\n- 429: `rate_limited`\n- 500: `internal`\n- 502: `id_token_invalid`\n- 503: `unavailable`, `provider_unavailable`\n- 400, 413: `bad_request` -- a request comms could not read (a body that is not JSON; a body past the limit): fix it, do not repeat it.\nA route says which of them it gives in its own description; any route may give 401, 413, 422 `validation`, 500 `internal` and 503 `unavailable`.",
+        "headers": {
+          "Retry-After": {
+            "description": "Seconds to wait: on 503 `unavailable` and 429 `rate_limited` only.",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          "X-Request-ID": {
+            "description": "The id of the request.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "Answer": {
+        "properties": {
+          "answered_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answered At"
+          },
+          "answered_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AnsweredBy"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "audio_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The hash of the audio body, once it was fetched and answered.",
+            "title": "Audio Hash"
+          },
+          "body": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The model's raw answer while it is kept.",
+            "title": "Body"
+          },
+          "keep_until": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Keep Until"
+          },
+          "letter_hash": {
+            "description": "The hash of the letter asked.",
+            "title": "Letter Hash",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/AnswerState",
+            "description": "`none` -- no answer: the job is active, or ended without one (its status says which); `kept` -- the body is here; `purged` -- past keep_until: the body is gone, who answered and the letter's hash stay."
+          }
+        },
+        "required": [
+          "state",
+          "letter_hash",
+          "audio_hash",
+          "answered_by",
+          "answered_at",
+          "keep_until",
+          "body"
+        ],
+        "title": "Answer",
+        "type": "object"
+      },
+      "AnswerState": {
+        "enum": [
+          "none",
+          "kept",
+          "purged"
+        ],
+        "title": "AnswerState",
+        "type": "string"
+      },
+      "AnsweredBy": {
+        "properties": {
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
+          },
+          "set": {
+            "title": "Set",
+            "type": "string"
+          }
+        },
+        "required": [
+          "set",
+          "provider",
+          "model"
+        ],
+        "title": "AnsweredBy",
+        "type": "object"
+      },
+      "AssignIn": {
+        "additionalProperties": false,
+        "properties": {
+          "assignee": {
+            "format": "uuid",
+            "title": "Assignee",
+            "type": "string"
+          },
+          "operator": {
+            "format": "uuid",
+            "title": "Operator",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operator",
+          "assignee"
+        ],
+        "title": "AssignIn",
+        "type": "object"
+      },
+      "BookItem": {
+        "properties": {
+          "active": {
+            "description": "As the snapshot set it; false once deleted.",
+            "title": "Active",
+            "type": "boolean"
+          },
+          "deleted": {
+            "description": "Forgotten: a tombstone, nothing reaches the person.",
+            "title": "Deleted",
+            "type": "boolean"
+          },
+          "recipient_id": {
+            "description": "The product's user id.",
+            "title": "Recipient Id",
+            "type": "string"
+          },
+          "version": {
+            "description": "The version of the snapshot comms holds; 0 -- written before snapshots had versions.",
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "recipient_id",
+          "version",
+          "active",
+          "deleted"
+        ],
+        "title": "BookItem",
+        "type": "object"
+      },
+      "BookPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/BookItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Opaque: echo it back as `cursor` for the next page; null after the last page.",
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "BookPage",
+        "type": "object"
+      },
+      "ChangeItem": {
+        "properties": {
+          "idempotency_key": {
+            "description": "The key the product sent: read the job by it.",
+            "title": "Idempotency Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "idempotency_key"
+        ],
+        "title": "ChangeItem",
+        "type": "object"
+      },
+      "ChangesPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ChangeItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "description": "Opaque, and NEVER null: an empty page still says where to continue. Keep it with your own state after acting on the page.",
+            "title": "Next Cursor",
+            "type": "string"
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "ChangesPage",
+        "type": "object"
+      },
+      "ChannelAnswer": {
+        "enum": [
+          "accepted",
+          "refused",
+          "rate_limited",
+          "transient",
+          "timeout",
+          "error"
+        ],
+        "title": "ChannelAnswer",
+        "type": "string"
+      },
+      "ChannelHealth": {
+        "properties": {
+          "answers": {
+            "description": "Every answer the channel gave -- one per call, so the retries of one letter count each.",
+            "title": "Answers",
+            "type": "integer"
+          },
+          "by_outcome": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "The answers by what the channel said; every key, zeros included.",
+            "propertyNames": {
+              "$ref": "#/components/schemas/ChannelAnswer"
+            },
+            "title": "By Outcome",
+            "type": "object"
+          },
+          "configuration_share": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Refusals of class `configuration` / answers -- the headline; null when there were no answers.",
+            "title": "Configuration Share"
+          },
+          "refused_by_class": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "The refusals by class: `configuration` -- the channel is dead on this deploy, fix the deploy; `message_rejected` -- this letter will not arrive, others go.",
+            "propertyNames": {
+              "$ref": "#/components/schemas/FailureClass"
+            },
+            "title": "Refused By Class",
+            "type": "object"
+          },
+          "state": {
+            "$ref": "#/components/schemas/ChannelState",
+            "description": "What the deploy has: `live` -- the channel is on; `not_configured` -- off on this instance; `not_implemented` -- comms has no such channel. Not the same as working."
+          }
+        },
+        "required": [
+          "state",
+          "answers",
+          "by_outcome",
+          "refused_by_class",
+          "configuration_share"
+        ],
+        "title": "ChannelHealth",
+        "type": "object"
+      },
+      "ChannelState": {
+        "enum": [
+          "live",
+          "not_configured",
+          "not_implemented"
+        ],
+        "title": "ChannelState",
+        "type": "string"
+      },
+      "ChannelsHealth": {
+        "properties": {
+          "channels": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ChannelHealth"
+            },
+            "propertyNames": {
+              "$ref": "#/components/schemas/DeliveryChannel"
+            },
+            "title": "Channels",
+            "type": "object"
+          },
+          "window": {
+            "$ref": "#/components/schemas/Window"
+          }
+        },
+        "required": [
+          "window",
+          "channels"
+        ],
+        "title": "ChannelsHealth",
+        "type": "object"
+      },
+      "ClaimIn": {
+        "additionalProperties": false,
+        "properties": {
+          "operator": {
+            "format": "uuid",
+            "title": "Operator",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operator"
+        ],
+        "title": "ClaimIn",
+        "type": "object"
+      },
+      "Claimed": {
+        "properties": {
+          "claimed": {
+            "title": "Claimed",
+            "type": "boolean"
+          },
+          "thread": {
+            "$ref": "#/components/schemas/ThreadOut"
+          }
+        },
+        "required": [
+          "claimed",
+          "thread"
+        ],
+        "title": "Claimed",
+        "type": "object"
+      },
+      "DeliveryChannel": {
+        "enum": [
+          "telegram",
+          "email",
+          "push",
+          "in_app",
+          "llm"
+        ],
+        "title": "DeliveryChannel",
+        "type": "string"
+      },
+      "DeliveryCount": {
+        "properties": {
+          "channel": {
+            "title": "Channel",
+            "type": "string"
+          },
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "status": {
+            "$ref": "#/components/schemas/DeliveryStatus"
+          }
+        },
+        "required": [
+          "channel",
+          "status",
+          "count"
+        ],
+        "title": "DeliveryCount",
+        "type": "object"
+      },
+      "DeliveryItem": {
+        "properties": {
+          "attempts": {
+            "title": "Attempts",
+            "type": "integer"
+          },
+          "channel": {
+            "title": "Channel",
+            "type": "string"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "failure_class": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FailureClass"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "next_retry_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Retry At"
+          },
+          "read_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Read At"
+          },
+          "recipient_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "null on the llm channel's delivery: it has no recipient.",
+            "title": "Recipient Id"
+          },
+          "sent_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sent At"
+          },
+          "status": {
+            "$ref": "#/components/schemas/DeliveryStatus"
+          },
+          "wait_reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WaitReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "recipient_id",
+          "channel",
+          "status",
+          "attempts",
+          "failure_class",
+          "wait_reason",
+          "next_retry_at",
+          "sent_at",
+          "read_at",
+          "created_at"
+        ],
+        "title": "DeliveryItem",
+        "type": "object"
+      },
+      "DeliveryPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/DeliveryItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Opaque: echo it back as `cursor` for the next page; null after the last page.",
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "DeliveryPage",
+        "type": "object"
+      },
+      "DeliveryStatus": {
+        "enum": [
+          "pending",
+          "sent",
+          "failed",
+          "suppressed",
+          "expired",
+          "cancelled",
+          "recipient_inactive"
+        ],
+        "title": "DeliveryStatus",
+        "type": "string"
+      },
+      "EmailAddress": {
+        "properties": {
+          "address": {
+            "title": "Address",
+            "type": "string"
+          }
+        },
+        "required": [
+          "address"
+        ],
+        "title": "EmailAddress",
+        "type": "object"
+      },
+      "EmailCompleteIn": {
+        "additionalProperties": false,
+        "properties": {
+          "attempt": {
+            "pattern": "^[A-Za-z0-9_-]{43}$",
+            "title": "Attempt",
+            "type": "string"
+          },
+          "code": {
+            "pattern": "^[0-9]{6}$",
+            "title": "Code",
+            "type": "string"
+          }
+        },
+        "required": [
+          "attempt",
+          "code"
+        ],
+        "title": "EmailCompleteIn",
+        "type": "object"
+      },
+      "EmailCompleted": {
+        "properties": {
+          "email": {
+            "$ref": "#/components/schemas/EmailAddress"
+          },
+          "link_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For the purpose `link` alone: absent else.",
+            "title": "Link Label"
+          },
+          "provider": {
+            "const": "email",
+            "title": "Provider",
+            "type": "string"
+          },
+          "purpose": {
+            "$ref": "#/components/schemas/Purpose",
+            "description": "Check it against the step you are in: an attempt started as `verify` must not open a `reset`."
+          },
+          "subject": {
+            "description": "The address in lower case: compare it as a string.",
+            "title": "Subject",
+            "type": "string"
+          },
+          "verified_at": {
+            "title": "Verified At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "subject",
+          "verified_at",
+          "email",
+          "purpose"
+        ],
+        "title": "EmailCompleted",
+        "type": "object"
+      },
+      "EmailStartIn": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "maxLength": 320,
+            "minLength": 1,
+            "title": "Address",
+            "type": "string"
+          },
+          "client_ip": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Ip"
+          },
+          "language": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Language"
+          },
+          "link_key": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Link Key"
+          },
+          "link_label": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Link Label"
+          },
+          "purpose": {
+            "enum": [
+              "sign_in",
+              "verify",
+              "reset",
+              "link"
+            ],
+            "title": "Purpose",
+            "type": "string"
+          }
+        },
+        "required": [
+          "purpose",
+          "address"
+        ],
+        "title": "EmailStartIn",
+        "type": "object"
+      },
+      "EmailStarted": {
+        "properties": {
+          "attempt": {
+            "description": "The attempt, 43 characters of [A-Za-z0-9_-]: bind it to the browser's session (a cookie of yours, HttpOnly, Secure) and give it back to complete with the session's code only.",
+            "title": "Attempt",
+            "type": "string"
+          },
+          "expires_at": {
+            "description": "When the attempt expires: ISO 8601 in UTC with +00:00.",
+            "title": "Expires At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "attempt",
+          "expires_at"
+        ],
+        "title": "EmailStarted",
+        "type": "object"
+      },
+      "ErrorClass": {
+        "enum": [
+          "validation",
+          "unauthorized",
+          "forbidden",
+          "not_found",
+          "method_not_allowed",
+          "conflict",
+          "stale_snapshot",
+          "recipient_deleted",
+          "cursor_expired",
+          "internal",
+          "unavailable",
+          "bad_request",
+          "login_unknown",
+          "login_expired",
+          "login_replayed",
+          "provider_refused",
+          "provider_unavailable",
+          "id_token_invalid",
+          "code_wrong",
+          "code_exhausted",
+          "rate_limited"
+        ],
+        "title": "ErrorClass",
+        "type": "string"
+      },
+      "FailureClass": {
+        "enum": [
+          "transient_exhausted",
+          "message_rejected",
+          "configuration",
+          "no_address",
+          "pipeline"
+        ],
+        "title": "FailureClass",
+        "type": "string"
+      },
+      "FeedItem": {
+        "properties": {
+          "body": {
+            "title": "Body",
+            "type": "string"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "sender": {
+            "title": "Sender",
+            "type": "string"
+          },
+          "thread_id": {
+            "title": "Thread Id",
+            "type": "string"
+          },
+          "variant": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FeedVariant"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "With `locale` only; null unless ready."
+          },
+          "variant_state": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VariantState"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "With `locale` only. `ready` -- show variant.body; `not_needed` -- the message is in the reader's language already; `preparing` -- a translation is on its way; `impossible` -- there will be none unless you ask again; `not_requested` -- nothing was asked: never show the original as if it were the reader's language, decide whether to ask a model."
+          }
+        },
+        "required": [
+          "id",
+          "thread_id",
+          "sender",
+          "body",
+          "created_at"
+        ],
+        "title": "FeedItem",
+        "type": "object"
+      },
+      "FeedPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/FeedItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Opaque: echo it back as `cursor` for the next page; null after the last page.",
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "FeedPage",
+        "type": "object"
+      },
+      "FeedVariant": {
+        "properties": {
+          "answered_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answered Model"
+          },
+          "answered_provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answered Provider"
+          },
+          "body": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Body"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "job_key": {
+            "title": "Job Key",
+            "type": "string"
+          },
+          "locale": {
+            "title": "Locale",
+            "type": "string"
+          },
+          "source_locale": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Locale"
+          }
+        },
+        "required": [
+          "locale",
+          "source_locale",
+          "body",
+          "job_key",
+          "answered_provider",
+          "answered_model",
+          "created_at"
+        ],
+        "title": "FeedVariant",
+        "type": "object"
+      },
+      "InboxItem": {
+        "properties": {
+          "action_data": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The request's action_data, as it came.",
+            "title": "Action Data"
+          },
+          "body": {
+            "title": "Body",
+            "type": "string"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "description": "The delivery: mark it read by this id.",
+            "title": "Id",
+            "type": "string"
+          },
+          "read_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Read At"
+          },
+          "sent_at": {
+            "title": "Sent At",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "type": {
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "title",
+          "body",
+          "action_data",
+          "sent_at",
+          "read_at",
+          "created_at"
+        ],
+        "title": "InboxItem",
+        "type": "object"
+      },
+      "InboxPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/InboxItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Opaque: echo it back as `cursor` for the next page; null after the last page.",
+            "title": "Next Cursor"
+          },
+          "unread": {
+            "description": "The recipient's unread letters.",
+            "title": "Unread",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor",
+          "unread"
+        ],
+        "title": "InboxPage",
+        "type": "object"
+      },
+      "IntakeItem": {
+        "properties": {
+          "notification_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The job the request made; null unless `accepted`.",
+            "title": "Notification Id"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/IntakeOutcomeClass"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why a request under the key was refused or conflicted, naming the field -- never its value; null on `accepted`.",
+            "title": "Reason"
+          },
+          "received_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Received At"
+          }
+        },
+        "required": [
+          "outcome",
+          "reason",
+          "received_at",
+          "notification_id"
+        ],
+        "title": "IntakeItem",
+        "type": "object"
+      },
+      "IntakeOutcomeClass": {
+        "enum": [
+          "rejected_at_intake",
+          "conflict"
+        ],
+        "title": "IntakeOutcomeClass",
+        "type": "string"
+      },
+      "Job": {
+        "properties": {
+          "answer": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Answer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The model's answer: null on a job for people."
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category"
+          },
+          "correlation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Correlation"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "deliveries": {
+            "items": {
+              "$ref": "#/components/schemas/DeliveryCount"
+            },
+            "title": "Deliveries",
+            "type": "array"
+          },
+          "expiry_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expiry At"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "pipeline": {
+            "$ref": "#/components/schemas/Pipeline"
+          },
+          "scheduled_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scheduled At"
+          },
+          "status": {
+            "$ref": "#/components/schemas/NotificationStatus"
+          },
+          "target_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "enum": [
+              "user",
+              "group",
+              "all",
+              "address"
+            ],
+            "title": "Target Type"
+          },
+          "target_value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Value"
+          },
+          "type": {
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "category",
+          "target_type",
+          "target_value",
+          "correlation",
+          "status",
+          "created_at",
+          "scheduled_at",
+          "expiry_at",
+          "pipeline",
+          "deliveries",
+          "answer"
+        ],
+        "title": "Job",
+        "type": "object"
+      },
+      "JobWaitReason": {
+        "enum": [
+          "pipeline_retry"
+        ],
+        "title": "JobWaitReason",
+        "type": "string"
+      },
+      "JournalStep": {
+        "enum": [
+          "intake",
+          "lock",
+          "resolve",
+          "deliver",
+          "rollup",
+          "commit",
+          "expire",
+          "cancel",
+          "withdraw",
+          "ceiling"
+        ],
+        "title": "JournalStep",
+        "type": "string"
+      },
+      "JournalSubject": {
+        "enum": [
+          "job",
+          "delivery",
+          "channel",
+          "gate"
+        ],
+        "title": "JournalSubject",
+        "type": "string"
+      },
+      "Lane": {
+        "enum": [
+          "interactive",
+          "critical",
+          "normal",
+          "bulk"
+        ],
+        "title": "Lane",
+        "type": "string"
+      },
+      "LaneDepth": {
+        "properties": {
+          "oldest_ready_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How long the oldest ready job has been due; null when none is ready.",
+            "title": "Oldest Ready Seconds"
+          },
+          "ready": {
+            "description": "Jobs the lane's next pass would take now.",
+            "title": "Ready",
+            "type": "integer"
+          },
+          "waiting": {
+            "description": "Jobs under way but not ready yet: scheduled later, waiting out a retry, behind a pipeline failure's backoff.",
+            "title": "Waiting",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ready",
+          "waiting",
+          "oldest_ready_seconds"
+        ],
+        "title": "LaneDepth",
+        "type": "object"
+      },
+      "LanesDepth": {
+        "properties": {
+          "lanes": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/LaneDepth"
+            },
+            "propertyNames": {
+              "$ref": "#/components/schemas/Lane"
+            },
+            "title": "Lanes",
+            "type": "object"
+          }
+        },
+        "required": [
+          "lanes"
+        ],
+        "title": "LanesDepth",
+        "type": "object"
+      },
+      "LastMessage": {
+        "properties": {
+          "body": {
+            "title": "Body",
+            "type": "string"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "sender": {
+            "title": "Sender",
+            "type": "string"
+          },
+          "variant": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FeedVariant"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "With `locale` only; null unless ready."
+          },
+          "variant_state": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VariantState"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "With `locale` only. `ready` -- show variant.body; `not_needed` -- the message is in the reader's language already; `preparing` -- a translation is on its way; `impossible` -- there will be none unless you ask again; `not_requested` -- nothing was asked: never show the original as if it were the reader's language, decide whether to ask a model."
+          }
+        },
+        "required": [
+          "id",
+          "sender",
+          "body",
+          "created_at"
+        ],
+        "title": "LastMessage",
+        "type": "object"
+      },
+      "LoginCompleteIn": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "maxLength": 2048,
+            "minLength": 1,
+            "title": "Code",
+            "type": "string"
+          },
+          "state": {
+            "pattern": "^[A-Za-z0-9_-]{43}$",
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "code"
+        ],
+        "title": "LoginCompleteIn",
+        "type": "object"
+      },
+      "LoginCompleted": {
+        "properties": {
+          "provider": {
+            "const": "telegram",
+            "title": "Provider",
+            "type": "string"
+          },
+          "subject": {
+            "description": "The person's id at the provider, decimal digits: compare it as a string, never parse it. Whom to let in is the product's decision.",
+            "title": "Subject",
+            "type": "string"
+          },
+          "telegram": {
+            "$ref": "#/components/schemas/TelegramPerson"
+          },
+          "verified_at": {
+            "description": "When comms checked the id_token; the form of expires_at.",
+            "title": "Verified At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "subject",
+          "verified_at",
+          "telegram"
+        ],
+        "title": "LoginCompleted",
+        "type": "object"
+      },
+      "LoginStartIn": {
+        "additionalProperties": false,
+        "properties": {
+          "bot_access": {
+            "default": false,
+            "title": "Bot Access",
+            "type": "boolean"
+          },
+          "provider": {
+            "const": "telegram",
+            "title": "Provider",
+            "type": "string"
+          },
+          "redirect_uri": {
+            "maxLength": 2048,
+            "minLength": 1,
+            "title": "Redirect Uri",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "redirect_uri"
+        ],
+        "title": "LoginStartIn",
+        "type": "object"
+      },
+      "LoginStarted": {
+        "properties": {
+          "authorize_url": {
+            "description": "Where to send the browser (302), as it is: Telegram's authorization with the bot's id, the return address, the scope, the state and the PKCE challenge (S256).",
+            "title": "Authorize Url",
+            "type": "string"
+          },
+          "expires_at": {
+            "description": "When the attempt expires, 10 minutes after the start: ISO 8601 in UTC with +00:00; read it with a parser.",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "state": {
+            "description": "The attempt's name, 43 characters of [A-Za-z0-9_-]: keep it in the browser's cookie and give it back to complete.",
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "authorize_url",
+          "expires_at"
+        ],
+        "title": "LoginStarted",
+        "type": "object"
+      },
+      "MessageIn": {
+        "additionalProperties": false,
+        "properties": {
+          "body": {
+            "maxLength": 5000,
+            "minLength": 1,
+            "title": "Body",
+            "type": "string"
+          },
+          "sender": {
+            "format": "uuid",
+            "title": "Sender",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sender",
+          "body"
+        ],
+        "title": "MessageIn",
+        "type": "object"
+      },
+      "MessageOut": {
+        "properties": {
+          "body": {
+            "title": "Body",
+            "type": "string"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "sender": {
+            "title": "Sender",
+            "type": "string"
+          },
+          "thread_id": {
+            "title": "Thread Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "thread_id",
+          "sender",
+          "body",
+          "created_at"
+        ],
+        "title": "MessageOut",
+        "type": "object"
+      },
+      "NotificationStatus": {
+        "enum": [
+          "pending",
+          "processing",
+          "sent",
+          "partial_sent",
+          "failed",
+          "expired",
+          "cancelled",
+          "suppressed",
+          "no_recipients"
+        ],
+        "title": "NotificationStatus",
+        "type": "string"
+      },
+      "OperatorKind": {
+        "enum": [
+          "user",
+          "section"
+        ],
+        "title": "OperatorKind",
+        "type": "string"
+      },
+      "PathItem": {
+        "properties": {
+          "at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At"
+          },
+          "attempt": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Attempt"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category"
+          },
+          "channel": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Channel"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "failure_class": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FailureClass"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The step's outcome -- a channel's answer among them.",
+            "title": "Outcome"
+          },
+          "provider_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The provider's words, sanitized; cleared by forgetting.",
+            "title": "Provider Text"
+          },
+          "recipient_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recipient Id"
+          },
+          "step": {
+            "$ref": "#/components/schemas/JournalStep"
+          },
+          "subject": {
+            "$ref": "#/components/schemas/JournalSubject"
+          },
+          "template_unresolved": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The template's paths that did not resolve in the letter the channel took.",
+            "title": "Template Unresolved"
+          },
+          "wait_reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WaitReason"
+              },
+              {
+                "$ref": "#/components/schemas/JobWaitReason"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A delivery's wait, or the job's own behind the pipeline's gate (`pipeline_retry`).",
+            "title": "Wait Reason"
+          },
+          "wait_until": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wait Until"
+          }
+        },
+        "required": [
+          "at",
+          "subject",
+          "step",
+          "outcome",
+          "recipient_id",
+          "channel",
+          "attempt",
+          "wait_reason",
+          "wait_until",
+          "failure_class",
+          "category",
+          "error",
+          "provider_text",
+          "template_unresolved"
+        ],
+        "title": "PathItem",
+        "type": "object"
+      },
+      "PathPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/PathItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Opaque: echo it back as `cursor` for the next page; null after the last page.",
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "PathPage",
+        "type": "object"
+      },
+      "Period": {
+        "additionalProperties": false,
+        "properties": {
+          "day": {
+            "enum": [
+              "mon",
+              "tue",
+              "wed",
+              "thu",
+              "fri",
+              "sat",
+              "sun"
+            ],
+            "title": "Day",
+            "type": "string"
+          },
+          "from": {
+            "description": "HH:MM exactly, 00:00..23:59: the start.",
+            "title": "From",
+            "type": "string"
+          },
+          "to": {
+            "description": "HH:MM exactly, after `from` on the same day; 24:00 is the end of the day.",
+            "title": "To",
+            "type": "string"
+          }
+        },
+        "required": [
+          "day",
+          "from",
+          "to"
+        ],
+        "title": "Period",
+        "type": "object"
+      },
+      "PeriodIn": {
+        "additionalProperties": false,
+        "properties": {
+          "day": {
+            "enum": [
+              "mon",
+              "tue",
+              "wed",
+              "thu",
+              "fri",
+              "sat",
+              "sun"
+            ],
+            "title": "Day",
+            "type": "string"
+          },
+          "from": {
+            "description": "HH:MM exactly, 00:00..23:59: the start.",
+            "title": "From",
+            "type": "string"
+          },
+          "to": {
+            "description": "HH:MM exactly, after `from` on the same day; 24:00 is the end of the day.",
+            "title": "To",
+            "type": "string"
+          }
+        },
+        "required": [
+          "day",
+          "from",
+          "to"
+        ],
+        "title": "PeriodIn",
+        "type": "object"
+      },
+      "Pipeline": {
+        "properties": {
+          "attempts": {
+            "title": "Attempts",
+            "type": "integer"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The class of the pipeline's last failure, never a text.",
+            "title": "Error"
+          },
+          "retry_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retry At"
+          },
+          "step": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PipelineStep"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "attempts",
+          "step",
+          "error",
+          "retry_at"
+        ],
+        "title": "Pipeline",
+        "type": "object"
+      },
+      "PipelineStep": {
+        "enum": [
+          "lock",
+          "resolve",
+          "deliver",
+          "rollup",
+          "commit"
+        ],
+        "title": "PipelineStep",
+        "type": "string"
+      },
+      "PreferencesForm": {
+        "properties": {
+          "categories": {
+            "additionalProperties": {
+              "type": "boolean"
+            },
+            "description": "One key per category the profile declares, alphabetical; true = enabled (not muted).",
+            "title": "Categories",
+            "type": "object"
+          },
+          "channels": {
+            "additionalProperties": {
+              "type": "boolean"
+            },
+            "description": "One key per outside channel of comms, alphabetical, whether this deploy has it on or not; true = on (the default), false = the person switched it off: nothing goes to them through it -- a waiting delivery is `suppressed`, never moved to another channel. The inbox, in_app, is no outside channel.",
+            "title": "Channels",
+            "type": "object"
+          },
+          "schedule": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/Period"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The periods when comms MAY deliver (not quiet hours), or null: any hour. A type with `recipient_schedule: bypass` goes at any hour.",
+            "title": "Schedule"
+          },
+          "timezone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Read-only, the recipient's snapshot: the periods are read in it (the deploy's default when null).",
+            "title": "Timezone"
+          }
+        },
+        "required": [
+          "categories",
+          "channels",
+          "schedule",
+          "timezone"
+        ],
+        "title": "PreferencesForm",
+        "type": "object"
+      },
+      "PreferencesPatch": {
+        "additionalProperties": false,
+        "properties": {
+          "categories": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "boolean"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Categories"
+          },
+          "channels": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "boolean"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Channels"
+          },
+          "schedule": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/PeriodIn"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Schedule"
+          }
+        },
+        "title": "PreferencesPatch",
+        "type": "object"
+      },
+      "Purpose": {
+        "enum": [
+          "sign_in",
+          "verify",
+          "reset",
+          "link"
+        ],
+        "title": "Purpose",
+        "type": "string"
+      },
+      "ReadIn": {
+        "additionalProperties": false,
+        "properties": {
+          "last_read_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Read At"
+          },
+          "participant": {
+            "format": "uuid",
+            "title": "Participant",
+            "type": "string"
+          }
+        },
+        "required": [
+          "participant"
+        ],
+        "title": "ReadIn",
+        "type": "object"
+      },
+      "RecipientDeletion": {
+        "additionalProperties": false,
+        "properties": {
+          "version": {
+            "maximum": 9.223372036854776e+18,
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version"
+        ],
+        "title": "RecipientDeletion",
+        "type": "object"
+      },
+      "RecipientSnapshot": {
+        "additionalProperties": false,
+        "properties": {
+          "active": {
+            "title": "Active",
+            "type": "boolean"
+          },
+          "email": {
+            "anyOf": [
+              {
+                "maxLength": 320,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email"
+          },
+          "locale": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Locale"
+          },
+          "roles": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Roles",
+            "type": "array"
+          },
+          "telegram_id": {
+            "anyOf": [
+              {
+                "maximum": 9.223372036854776e+18,
+                "minimum": -9.223372036854776e+18,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Telegram Id"
+          },
+          "timezone": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timezone"
+          },
+          "version": {
+            "maximum": 9.223372036854776e+18,
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "telegram_id",
+          "email",
+          "locale",
+          "timezone",
+          "active"
+        ],
+        "title": "RecipientSnapshot",
+        "type": "object"
+      },
+      "RecipientState": {
+        "properties": {
+          "active": {
+            "title": "Active",
+            "type": "boolean"
+          },
+          "deleted": {
+            "title": "Deleted",
+            "type": "boolean"
+          },
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email"
+          },
+          "locale": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Locale"
+          },
+          "recipient_id": {
+            "title": "Recipient Id",
+            "type": "string"
+          },
+          "telegram_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Telegram Id"
+          },
+          "timezone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timezone"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "recipient_id",
+          "version",
+          "telegram_id",
+          "email",
+          "locale",
+          "timezone",
+          "active",
+          "deleted"
+        ],
+        "title": "RecipientState",
+        "type": "object"
+      },
+      "Refusal": {
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/RefusalError"
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "title": "RefusalBody",
+        "type": "object"
+      },
+      "RefusalError": {
+        "properties": {
+          "attempts_left": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Only on `code_wrong`: the wrong codes the sign-in still takes.",
+            "title": "Attempts Left"
+          },
+          "class": {
+            "$ref": "#/components/schemas/ErrorClass",
+            "description": "What a program branches on."
+          },
+          "fields": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/RefusalField"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Only on `validation` of the request's form: each input refused.",
+            "title": "Fields"
+          },
+          "message": {
+            "description": "For a person; never parsed.",
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "class",
+          "message"
+        ],
+        "title": "RefusalError",
+        "type": "object"
+      },
+      "RefusalField": {
+        "properties": {
+          "loc": {
+            "description": "Where the input is: `body`, `query`, `path` or `header`, then its keys.",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Loc",
+            "type": "array"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "loc",
+          "message"
+        ],
+        "title": "RefusalField",
+        "type": "object"
+      },
+      "ReleaseIn": {
+        "additionalProperties": false,
+        "properties": {
+          "operator": {
+            "format": "uuid",
+            "title": "Operator",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operator"
+        ],
+        "title": "ReleaseIn",
+        "type": "object"
+      },
+      "RetagIn": {
+        "additionalProperties": false,
+        "properties": {
+          "operator": {
+            "format": "uuid",
+            "title": "Operator",
+            "type": "string"
+          },
+          "section": {
+            "format": "uuid",
+            "title": "Section",
+            "type": "string"
+          },
+          "subject_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subject Id"
+          },
+          "subject_type": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subject Type"
+          }
+        },
+        "required": [
+          "operator",
+          "section"
+        ],
+        "title": "RetagIn",
+        "type": "object"
+      },
+      "SectionIn": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "label"
+        ],
+        "title": "SectionIn",
+        "type": "object"
+      },
+      "SectionOut": {
+        "properties": {
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "key",
+          "label",
+          "created_at"
+        ],
+        "title": "SectionOut",
+        "type": "object"
+      },
+      "SigningKey": {
+        "properties": {
+          "alg": {
+            "title": "Alg",
+            "type": "string"
+          },
+          "crv": {
+            "title": "Crv",
+            "type": "string"
+          },
+          "kid": {
+            "title": "Kid",
+            "type": "string"
+          },
+          "kty": {
+            "title": "Kty",
+            "type": "string"
+          },
+          "use": {
+            "title": "Use",
+            "type": "string"
+          },
+          "x": {
+            "title": "X",
+            "type": "string"
+          },
+          "y": {
+            "title": "Y",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kty",
+          "crv",
+          "x",
+          "y",
+          "kid",
+          "use",
+          "alg"
+        ],
+        "title": "SigningKey",
+        "type": "object"
+      },
+      "SigningKeys": {
+        "properties": {
+          "keys": {
+            "description": "The current key, the next one and each previous one while it may still verify a token.",
+            "items": {
+              "$ref": "#/components/schemas/SigningKey"
+            },
+            "title": "Keys",
+            "type": "array"
+          }
+        },
+        "required": [
+          "keys"
+        ],
+        "title": "SigningKeys",
+        "type": "object"
+      },
+      "StatusIn": {
+        "additionalProperties": false,
+        "properties": {
+          "operator": {
+            "format": "uuid",
+            "title": "Operator",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ThreadStatus"
+          }
+        },
+        "required": [
+          "operator",
+          "status"
+        ],
+        "title": "StatusIn",
+        "type": "object"
+      },
+      "Summary": {
+        "properties": {
+          "idempotency_key": {
+            "title": "Idempotency Key",
+            "type": "string"
+          },
+          "intake": {
+            "items": {
+              "$ref": "#/components/schemas/IntakeItem"
+            },
+            "title": "Intake",
+            "type": "array"
+          },
+          "job": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Job"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The job under the key; null when no request under it was accepted (or retention removed it)."
+          }
+        },
+        "required": [
+          "idempotency_key",
+          "intake",
+          "job"
+        ],
+        "title": "Summary",
+        "type": "object"
+      },
+      "TelegramPerson": {
+        "properties": {
+          "bot_access_granted": {
+            "description": "This sign-in gave the bot the right to write to the person: only when start asked bot_access and Telegram granted it.",
+            "title": "Bot Access Granted",
+            "type": "boolean"
+          },
+          "first_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Name"
+          },
+          "id": {
+            "description": "The Telegram id, 1..2^63-1.",
+            "title": "Id",
+            "type": "integer"
+          },
+          "last_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Name"
+          },
+          "photo_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An https address of visible ASCII, else null.",
+            "title": "Photo Url"
+          },
+          "username": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Username"
+          }
+        },
+        "required": [
+          "id",
+          "first_name",
+          "last_name",
+          "username",
+          "photo_url",
+          "bot_access_granted"
+        ],
+        "title": "TelegramPerson",
+        "type": "object"
+      },
+      "ThreadCreateIn": {
+        "additionalProperties": false,
+        "properties": {
+          "client": {
+            "format": "uuid",
+            "title": "Client",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ThreadKind"
+          },
+          "operator_kind": {
+            "$ref": "#/components/schemas/OperatorKind"
+          },
+          "operator_value": {
+            "format": "uuid",
+            "title": "Operator Value",
+            "type": "string"
+          },
+          "priority": {
+            "anyOf": [
+              {
+                "maximum": 2147483647.0,
+                "minimum": -2147483648.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Priority"
+          },
+          "subject_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subject Id"
+          },
+          "subject_type": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subject Type"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          }
+        },
+        "required": [
+          "client",
+          "operator_kind",
+          "operator_value",
+          "kind"
+        ],
+        "title": "ThreadCreateIn",
+        "type": "object"
+      },
+      "ThreadCreated": {
+        "properties": {
+          "assignee": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assignee"
+          },
+          "client": {
+            "title": "Client",
+            "type": "string"
+          },
+          "created": {
+            "description": "True exactly once per thread: for the call that inserted it (and its repeats under the same key).",
+            "title": "Created",
+            "type": "boolean"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ThreadKind"
+          },
+          "last_message_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Message At"
+          },
+          "operator_kind": {
+            "$ref": "#/components/schemas/OperatorKind"
+          },
+          "operator_value": {
+            "description": "The master of a user thread, or the section of a section thread.",
+            "title": "Operator Value",
+            "type": "string"
+          },
+          "priority": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Priority"
+          },
+          "revision": {
+            "description": "The thread's state as of this answer, after the call's own write: starts at 1 and every write of the thread raises it, whoever writes. Keep your copy only if this is greater than the one you keep; compare numbers of one thread only.",
+            "title": "Revision",
+            "type": "integer"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ThreadStatus"
+          },
+          "subject_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subject Id"
+          },
+          "subject_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subject Type"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          }
+        },
+        "required": [
+          "id",
+          "client",
+          "operator_kind",
+          "operator_value",
+          "assignee",
+          "kind",
+          "status",
+          "subject_type",
+          "subject_id",
+          "title",
+          "priority",
+          "last_message_at",
+          "created_at",
+          "revision",
+          "created"
+        ],
+        "title": "ThreadCreated",
+        "type": "object"
+      },
+      "ThreadKind": {
+        "enum": [
+          "dm",
+          "ticket"
+        ],
+        "title": "ThreadKind",
+        "type": "string"
+      },
+      "ThreadOut": {
+        "properties": {
+          "assignee": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assignee"
+          },
+          "client": {
+            "title": "Client",
+            "type": "string"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ThreadKind"
+          },
+          "last_message_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Message At"
+          },
+          "operator_kind": {
+            "$ref": "#/components/schemas/OperatorKind"
+          },
+          "operator_value": {
+            "description": "The master of a user thread, or the section of a section thread.",
+            "title": "Operator Value",
+            "type": "string"
+          },
+          "priority": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Priority"
+          },
+          "revision": {
+            "description": "The thread's state as of this answer, after the call's own write: starts at 1 and every write of the thread raises it, whoever writes. Keep your copy only if this is greater than the one you keep; compare numbers of one thread only.",
+            "title": "Revision",
+            "type": "integer"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ThreadStatus"
+          },
+          "subject_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subject Id"
+          },
+          "subject_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subject Type"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          }
+        },
+        "required": [
+          "id",
+          "client",
+          "operator_kind",
+          "operator_value",
+          "assignee",
+          "kind",
+          "status",
+          "subject_type",
+          "subject_id",
+          "title",
+          "priority",
+          "last_message_at",
+          "created_at",
+          "revision"
+        ],
+        "title": "ThreadOut",
+        "type": "object"
+      },
+      "ThreadPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ThreadRow"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Opaque: echo it back as `cursor` for the next page; null after the last page.",
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "ThreadPage",
+        "type": "object"
+      },
+      "ThreadRow": {
+        "properties": {
+          "assignee": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assignee"
+          },
+          "client": {
+            "title": "Client",
+            "type": "string"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ThreadKind"
+          },
+          "last_message": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LastMessage"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "With with_last_message, on every row; null for a thread with no message."
+          },
+          "last_message_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Message At"
+          },
+          "operator_kind": {
+            "$ref": "#/components/schemas/OperatorKind"
+          },
+          "operator_value": {
+            "description": "The master of a user thread, or the section of a section thread.",
+            "title": "Operator Value",
+            "type": "string"
+          },
+          "priority": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Priority"
+          },
+          "revision": {
+            "description": "The thread's state as of this answer, after the call's own write: starts at 1 and every write of the thread raises it, whoever writes. Keep your copy only if this is greater than the one you keep; compare numbers of one thread only.",
+            "title": "Revision",
+            "type": "integer"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ThreadStatus"
+          },
+          "subject_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subject Id"
+          },
+          "subject_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subject Type"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "unread": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "With with_unread, on a row the reader takes part in only: their unread messages. Absent says \"not yours\" -- never a 0.",
+            "title": "Unread"
+          }
+        },
+        "required": [
+          "id",
+          "client",
+          "operator_kind",
+          "operator_value",
+          "assignee",
+          "kind",
+          "status",
+          "subject_type",
+          "subject_id",
+          "title",
+          "priority",
+          "last_message_at",
+          "created_at",
+          "revision"
+        ],
+        "title": "ThreadRow",
+        "type": "object"
+      },
+      "ThreadStatus": {
+        "enum": [
+          "open",
+          "resolved",
+          "closed"
+        ],
+        "title": "ThreadStatus",
+        "type": "string"
+      },
+      "ThreadUnread": {
+        "properties": {
+          "unread": {
+            "title": "Unread",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "unread"
+        ],
+        "title": "ThreadUnread",
+        "type": "object"
+      },
+      "ThreadUnreadCounts": {
+        "properties": {
+          "counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "A thread the participant does not take part in -- or no thread at all -- is absent, never a 0.",
+            "title": "Counts",
+            "type": "object"
+          }
+        },
+        "required": [
+          "counts"
+        ],
+        "title": "ThreadUnreadCounts",
+        "type": "object"
+      },
+      "Unread": {
+        "properties": {
+          "unread": {
+            "description": "The recipient's unread letters.",
+            "title": "Unread",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "unread"
+        ],
+        "title": "Unread",
+        "type": "object"
+      },
+      "UnreadCountsIn": {
+        "additionalProperties": false,
+        "properties": {
+          "participant": {
+            "format": "uuid",
+            "title": "Participant",
+            "type": "string"
+          },
+          "thread_ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Thread Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "participant",
+          "thread_ids"
+        ],
+        "title": "UnreadCountsIn",
+        "type": "object"
+      },
+      "UnreadSummary": {
+        "properties": {
+          "has_unread": {
+            "title": "Has Unread",
+            "type": "boolean"
+          },
+          "threads_with_unread": {
+            "title": "Threads With Unread",
+            "type": "integer"
+          },
+          "unread_messages": {
+            "title": "Unread Messages",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "has_unread",
+          "threads_with_unread",
+          "unread_messages"
+        ],
+        "title": "UnreadSummary",
+        "type": "object"
+      },
+      "VariantIn": {
+        "additionalProperties": false,
+        "properties": {
+          "body": {
+            "anyOf": [
+              {
+                "maxLength": 5000,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Body"
+          },
+          "declined": {
+            "default": false,
+            "title": "Declined",
+            "type": "boolean"
+          },
+          "job_key": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Job Key",
+            "type": "string"
+          },
+          "locale": {
+            "pattern": "^[A-Za-z0-9_-]{1,8}$",
+            "title": "Locale",
+            "type": "string"
+          },
+          "source_locale": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9_-]{1,8}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Locale"
+          }
+        },
+        "required": [
+          "locale",
+          "job_key"
+        ],
+        "title": "VariantIn",
+        "type": "object"
+      },
+      "VariantOut": {
+        "properties": {
+          "answered_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answered Model"
+          },
+          "answered_provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Copied from the job's answer: not yours to send.",
+            "title": "Answered Provider"
+          },
+          "body": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Body"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "declined": {
+            "title": "Declined",
+            "type": "boolean"
+          },
+          "job_key": {
+            "title": "Job Key",
+            "type": "string"
+          },
+          "locale": {
+            "title": "Locale",
+            "type": "string"
+          },
+          "message_id": {
+            "title": "Message Id",
+            "type": "string"
+          },
+          "source_locale": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Locale"
+          }
+        },
+        "required": [
+          "message_id",
+          "locale",
+          "source_locale",
+          "body",
+          "declined",
+          "job_key",
+          "answered_provider",
+          "answered_model",
+          "created_at"
+        ],
+        "title": "VariantOut",
+        "type": "object"
+      },
+      "VariantRequestIn": {
+        "additionalProperties": false,
+        "properties": {
+          "job_key": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Job Key",
+            "type": "string"
+          },
+          "locale": {
+            "pattern": "^[A-Za-z0-9_-]{1,8}$",
+            "title": "Locale",
+            "type": "string"
+          }
+        },
+        "required": [
+          "locale",
+          "job_key"
+        ],
+        "title": "VariantRequestIn",
+        "type": "object"
+      },
+      "VariantRequestOut": {
+        "properties": {
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "job_key": {
+            "title": "Job Key",
+            "type": "string"
+          },
+          "locale": {
+            "title": "Locale",
+            "type": "string"
+          },
+          "message_id": {
+            "title": "Message Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message_id",
+          "locale",
+          "job_key",
+          "created_at"
+        ],
+        "title": "VariantRequestOut",
+        "type": "object"
+      },
+      "VariantState": {
+        "enum": [
+          "ready",
+          "not_needed",
+          "preparing",
+          "impossible",
+          "not_requested"
+        ],
+        "title": "VariantState",
+        "type": "string"
+      },
+      "WaitReason": {
+        "enum": [
+          "recipient_schedule",
+          "provider_rate_limit",
+          "transient_backoff"
+        ],
+        "title": "WaitReason",
+        "type": "string"
+      },
+      "Window": {
+        "properties": {
+          "from": {
+            "title": "From",
+            "type": "string"
+          },
+          "minutes": {
+            "title": "Minutes",
+            "type": "integer"
+          },
+          "to": {
+            "title": "To",
+            "type": "string"
+          }
+        },
+        "required": [
+          "minutes",
+          "from",
+          "to"
+        ],
+        "title": "Window",
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "service_token": {
+        "description": "COMMS_SERVICE_TOKEN (or COMMS_SERVICE_TOKEN_NEXT).",
+        "scheme": "bearer",
+        "type": "http"
+      }
+    }
+  },
+  "info": {
+    "description": "The internal API of comms, for the product's backend alone.\n\nEVERY ROUTE TAKES THE SERVICE TOKEN, `Authorization: Bearer <COMMS_SERVICE_TOKEN>` (the next token, COMMS_SERVICE_TOKEN_NEXT, is taken beside it while they are rotated). Without it: 401 `unauthorized`, before anything else of the request is read -- an unknown path or method included.\n\nWHAT COMMS TAKES ON TRUST. comms checks the token and nothing else: every actor a request names -- `participant`, `operator`, `client`, `sender`, `is_supervisor` -- is taken on faith. Deriving them from the signed-in user is the product's proxy's job: a proxy that forwards an actor from its client lets a user read or write someone else's conversation. comms enforces what a role in a thread allows, never who the caller is.\n\nTHE REQUEST ID. `X-Request-ID` names the request in every line comms logs for it and comes back on every answer, a refusal included. One that is absent or not of the form `[A-Za-z0-9._-]{1,128}` is replaced by one comms mints (of several, the last is judged alone); it is never a reason to refuse.\n\nA WRITE IS ANSWERED AFTER ITS COMMIT: a 2xx means the row is there. A 503 `unavailable` is a transient failure of comms' database, and on a write its outcome is unknown: repeat the same request after Retry-After. Every write is safe to repeat -- by its Idempotency-Key where the route takes one, by construction everywhere else (each route's description says how).\n\nONE WAY TO PAGE. A listing takes `limit` and `cursor` (the previous page's next_cursor, opaque) and answers `items` and `next_cursor`. A limit out of its bounds or a cursor comms did not hand out -- of another listing included -- is 422 `validation`, never clamped.\n\nA BODY is at most 1048576 bytes: past it, 413 `bad_request`, before a byte past it is read. A query key given twice is refused, never read as its last value. A string comms cannot store (a NUL character, a lone surrogate) in a query or a body is 422 `validation`, naming the field and never its value. A boolean or an integer takes that JSON type only (`\"1\"` is no integer, `0` no boolean).\n\nEVERY REFUSAL IS ONE FORM -- components.responses.Refusal: a program branches on `error.class`, never on the message.",
+    "title": "COMMS Service",
+    "version": "0.1.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/api/v1/channels/health": {
+      "get": {
+        "description": "What each channel answered over a recent window -- a channel `live` whose provider refuses its keys shows a configuration_share near 1. `window_minutes` out of its bounds is 422 `validation`, not clamped. Counted from comms' own record: a recipient without an address, a suppressed one, a scheduled wait are no channel answers. Reads only; comms acts on none of it.",
+        "operationId": "get_channel_health_api_v1_channels_health_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "window_minutes",
+            "required": false,
+            "schema": {
+              "default": 60,
+              "title": "Window Minutes",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChannelsHealth"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "$ref": "#/components/responses/Refusal",
+            "description": "A refusal (components.responses.Refusal)."
+          }
+        },
+        "summary": "Get Channel Health",
+        "tags": [
+          "channels"
+        ]
+      }
+    },
+    "/api/v1/lanes/depth": {
+      "get": {
+        "description": "Every lane's backlog right now -- a lane no worker takes grows here and nowhere else. A job past its expiry not closed yet is in neither count. Reads only, one snapshot.",
+        "operationId": "get_lane_depth_api_v1_lanes_depth_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LanesDepth"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "$ref": "#/components/responses/Refusal",
+            "description": "A refusal (components.responses.Refusal)."
+          }
+        },
+        "summary": "Get Lane Depth",
+        "tags": [
+          "lanes"
+        ]
+      }
+    },
+    "/api/v1/login/complete": {
+      "post": {
+        "description": "The sign-in through Telegram, OpenID Connect with PKCE (S256), only with the option `login` on. 1 the product calls start; 2 keeps the `state` in a cookie of its own (HttpOnly, Secure, SameSite=Lax) and sends the browser to authorize_url; 3 Telegram sends the browser back to redirect_uri with `code` and `state`; 4 the product compares that state with its cookie -- no cookie or another value: it refuses and calls nothing (binding the attempt to the browser is the product's: comms never sees the browser); 5 the product calls complete and decides by `subject` whom it lets in. COMPLETE takes the attempt first -- once, ever, committed before Telegram is asked: a second complete of the same state is 409 `login_replayed`, even while the first runs. Then the code exchange and Telegram's keys, at most 10 s each: give complete a timeout of 25 s or more. Nothing is retried; after every refusal begin again with start: 404 `login_unknown`, 410 `login_expired` (10 minutes), 409 `login_replayed`, 422 `provider_refused` (check the client secret and the bot's Redirect URIs), 503 `provider_unavailable`, 502 `id_token_invalid`. A 503 `unavailable` leaves unknown whether the attempt was taken: a repeat completes it or answers `login_replayed`.",
+        "operationId": "complete_api_v1_login_complete_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginCompleteIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoginCompleted"
+                }
+              }
+            },
+            "description": "The person."
+          },
+          "default": {
+            "$ref": "#/components/responses/Refusal",
+            "description": "A refusal (components.responses.Refusal)."
+          }
+        },
+        "summary": "Complete",
+        "tags": [
+          "login"
+        ]
+      }
+    },
+    "/api/v1/login/email/complete": {
+      "post": {
+        "description": "The sign-in by a code sent by e-mail, only with the option `login_email` on: comms proves that a person holds a mailbox -- whom to let in is the product's decision. The code goes by a job of comms' own of the type `login.email_code` that the product's profile declares, under the key `login.email_code:` + the SHA-256 of the attempt in lower-case hex: readable by key and in the changes feed, pushed by its push_on -- keep what it shows (a locked address has no job) from the person. COMPLETE checks the code of the session's attempt. A code of another form is 422 `validation` and is not counted. 422 `code_wrong` with `attempts_left`: let the person try again; 410 `code_exhausted`: closed; 404 `login_unknown`, 410 `login_expired`, 409 `login_replayed`: begin again with start.",
+        "operationId": "complete_api_v1_login_email_complete_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmailCompleteIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmailCompleted"
+                }
+              }
+            },
+            "description": "The mailbox."
+          },
+          "default": {
+            "$ref": "#/components/responses/Refusal",
+            "description": "A refusal (components.responses.Refusal)."
+          }
+        },
+        "summary": "Complete",
+        "tags": [
+          "login"
+        ]
+      }
+    },
+    "/api/v1/login/email/start": {
+      "post": {
+        "description": "The sign-in by a code sent by e-mail, only with the option `login_email` on: comms proves that a person holds a mailbox -- whom to let in is the product's decision. The code goes by a job of comms' own of the type `login.email_code` that the product's profile declares, under the key `login.email_code:` + the SHA-256 of the attempt in lower-case hex: readable by key and in the changes feed, pushed by its push_on -- keep what it shows (a locked address has no job) from the person. START sends the code to the address. The answer is THE SAME for every address, a locked one too. Send the browser's IP as client_ip on every start: without it there is no limit by IP. A field refused is 422 `validation`, naming it and never its value; nothing is kept of a refused start. 429 `rate_limited` with Retry-After, whole seconds: nothing was started. A code is 6 digits; an attempt lives 10 minutes and is kept 24 hours; the attempt closes at the 5th wrong code. A start is limited -- 5 of one address in 1 h (every purpose together), 20 of one client_ip in 1 h (an IPv6 address by its /64), 5 distinct addresses of one link_key in 24 h. 3 attempts of an address closed by wrong codes within 1 h lock it for 1 h -- SILENTLY: its start is answered as any other, no letter goes, every code is a wrong one. The limits are not silent: 429 with Retry-After.",
+        "operationId": "start_api_v1_login_email_start_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmailStartIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmailStarted"
+                }
+              }
+            },
+            "description": "The attempt and its term."
+          },
+          "default": {
+            "$ref": "#/components/responses/Refusal",
+            "description": "A refusal (components.responses.Refusal)."
+          }
+        },
+        "summary": "Start",
+        "tags": [
+          "login"
+        ]
+      }
+    },
+    "/api/v1/login/start": {
+      "post": {
+        "description": "The sign-in through Telegram, OpenID Connect with PKCE (S256), only with the option `login` on. 1 the product calls start; 2 keeps the `state` in a cookie of its own (HttpOnly, Secure, SameSite=Lax) and sends the browser to authorize_url; 3 Telegram sends the browser back to redirect_uri with `code` and `state`; 4 the product compares that state with its cookie -- no cookie or another value: it refuses and calls nothing (binding the attempt to the browser is the product's: comms never sees the browser); 5 the product calls complete and decides by `subject` whom it lets in. START records the attempt for 10 minutes and answers where to send the browser. A field of another JSON type or an unknown field is 422 `validation`; nothing is kept of a refused start.",
+        "operationId": "start_api_v1_login_start_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginStartIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoginStarted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "$ref": "#/components/responses/Refusal",
+            "description": "A refusal (components.responses.Refusal)."
+          }
+        },
+        "summary": "Start",
+        "tags": [
+          "login"
+        ]
+      }
+    },
+    "/api/v1/notifications/by-key": {
+      "get": {
+        "description": "What comms knows of a key: every outcome of its intake, its job (or null), the job's deliveries counted by channel and status. The read is the truth; a push only says \"go read\". 404 `not_found` when the key answers nothing at all. The key is a query parameter, percent-encoded (an unencoded `+` reads as a space). Read only: one snapshot of comms. Never the letter.",
+        "operationId": "read_by_key_api_v1_notifications_by_key_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Summary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "$ref": "#/components/responses/Refusal",
+            "description": "A refusal (components.responses.Refusal)."
+          }
+        },
+        "summary": "Read By Key",
+        "tags": [
+          "jobs"
+        ]
+      }
+    },
+    "/api/v1/notifications/by-key/deliveries": {
+      "get": {
+        "description": "A page of the job's deliveries, oldest first. 404 `not_found` when the key has no job. The key is a query parameter, percent-encoded (an unencoded `+` reads as a space). Read only: one snapshot of comms. Never the letter.",
+        "operationId": "read_deliveries_api_v1_notifications_by_key_deliveries_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Key",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeliveryPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "$ref": "#/components/responses/Refusal",
+            "description": "A refusal (components.responses.Refusal)."
+          }
+        },
+        "summary": "Read Deliveries",
+        "tags": [
+          "jobs"
+        ]
+      }
+    },
+    "/api/v1/notifications/by-key/path": {
+      "get": {
+        "description": "A page of the job's path through the journal, in order. 404 `not_found` when the key has no job. The key is a query parameter, percent-encoded (an unencoded `+` reads as a space). Read only: one snapshot of comms. Never the letter.",
+        "operationId": "read_path_api_v1_notifications_by_key_path_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Key",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PathPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "$ref": "#/components/responses/Refusal",
+            "description": "A refusal (components.responses.Refusal)."
+          }
+        },
+        "summary": "Read Path",
+        "tags": [
+          "jobs"
+        ]
+      }
+    },
+    "/api/v1/notifications/changes": {
+      "get": {
+        "description": "The keys of the jobs that changed after the cursor, oldest change first: no status, no channel, never the letter -- read each job by its key. Without a cursor the feed starts at the beginning of what comms keeps; starting over repeats keys, and reading a key twice is harmless. A key appears once on a page, and again only when its job changed again (or wrote more than a page of steps at once). The same cursor answers the same items. The feed is late, never lossy: a change shows up once nothing written before it can still appear -- it may lag by the longest open transaction of comms (a delivery attempt, up to its channel's timeout). 410 `cursor_expired`: the cursor is older than the retention period -- read every key you hold as unfinished by key, then start again without a cursor (every read, an empty one too, refreshes the cursor). 422 `validation`: a limit out of its bounds, or a cursor malformed, of another listing or from the future. A request refused at intake is no job and is not in the feed. Reads only.",
+        "operationId": "read_changes_api_v1_notifications_changes_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangesPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "$ref": "#/components/responses/Refusal",
+            "description": "A refusal (components.responses.Refusal)."
+          }
+        },
+        "summary": "Read Changes",
+        "tags": [
+          "jobs"
+        ]
+      }
+    },
+    "/api/v1/oauth/keys": {
+      "get": {
+        "description": "The public keys that sign the access tokens of the AI clients, as a JWK Set. Take them at the product's start and when a token names a kid you do not know -- never for every call. Reads only. Only with the option `oauth` on.",
+        "operationId": "get_signing_keys_api_v1_oauth_keys_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SigningKeys"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "$ref": "#/components/responses/Refusal",
+            "description": "A refusal (components.responses.Refusal)."
+          }
+        },
+        "summary": "Get Signing Keys",
+        "tags": [
+          "oauth"
+        ]
+      }
+    },
+    "/api/v1/participants/{participant_id}/unread-summary": {
+      "get": {
+        "description": "One participant's unread state across all the threads they take part in -- as client, assignee or a DM's operator. An unknown participant is zeros, not a 404. The actor it names is taken on faith -- the product's proxy derives it from its own session and never forwards one the user sent.",
+        "operationId": "participant_unread_summary_endpoint_api_v1_participants__participant_id__unread_summary_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "participant_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Participant Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnreadSummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "$ref": "#/components/responses/Refusal",
+            "description": "A refusal (components.responses.Refusal)."
+          }
+        },
+        "summary": "Participant Unread Summary Endpoint",
+        "tags": [
+          "messaging"
+        ]
+      }
+    },
+    "/api/v1/recipients": {
+      "get": {
+        "description": "The address book as comms holds it, to compare with the product's own: every recipient comms ever heard of, tombstones included, oldest first, no address for anyone -- an equal version IS an equal snapshot, compare versions. Reads only: comms acts on no difference, the product does (a version behind -- PUT again; a person missing -- PUT; a deletion not seen -- DELETE). A row that changes after its page was read shows its old state: reconcile periodically. Groups and section rosters are not listed.",
+        "operationId": "list_recipients_api_v1_recipients_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BookPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "$ref": "#/components/responses/Refusal",
+            "description": "A refusal (components.responses.Refusal)."
+          }
+        },
+        "summary": "List Recipients",
+        "tags": [
+          "recipients"
+        ]
+      }
+    },
+    "/api/v1/recipients/{recipient_id}": {
+      "delete": {
+        "description": "Forget one recipient: every way to reach them -- chat, address, language, zone, schedule, groups, mutes, sections, read pointers -- and their waiting deliveries close as `recipient_inactive`. The row stays a tombstone with the id alone (their threads and messages stay; deleting a thread is the product's call). Forgetting twice is forgetting once; an id comms never heard of becomes a tombstone too. Both write paths of the address book -- this route and the event user_upserted / user_deleted -- follow one rule (the event contract, deploy/contract/events.schema.json): a snapshot or a deletion is applied only when its version is higher than the stored one -- older is 409 `stale_snapshot`, the stored version with other content 409 `conflict`, so a repeat is safe and needs no key; a person deleted is 409 `recipient_deleted` to every later snapshot -- a person who returns gets a new id. Answered after the commit.",
+        "operationId": "delete_recipient_api_v1_recipients__recipient_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "recipient_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Recipient Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecipientDeletion"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecipientState"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "$ref": "#/components/responses/Refusal",
+            "description": "A refusal (components.responses.Refusal)."
+          }
+        },
+        "summary": "Delete Recipient",
+        "tags": [
+          "recipients"
+        ]
+      },
+      "put": {
+        "description": "Create or update one recipient synchronously -- before the first message to a new user, so that it has somewhere to land. Both write paths of the address book -- this route and the event user_upserted / user_deleted -- follow one rule (the event contract, deploy/contract/events.schema.json): a snapshot or a deletion is applied only when its version is higher than the stored one -- older is 409 `stale_snapshot`, the stored version with other content 409 `conflict`, so a repeat is safe and needs no key; a person deleted is 409 `recipient_deleted` to every later snapshot -- a person who returns gets a new id. Answered after the commit.",
+        "operationId": "upsert_recipient_api_v1_recipients__recipient_id__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "recipient_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Recipient Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecipientSnapshot"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecipientState"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "$ref": "#/components/responses/Refusal",
+            "description": "A refusal (components.responses.Refusal)."
+          }
+        },
+        "summary": "Upsert Recipient",
+        "tags": [
+          "recipients"
+        ]
+      }
+    },
+    "/api/v1/recipients/{recipient_id}/inbox": {
+      "get": {
+        "description": "The bell of a recipient: the letters of the in_app channel, newest first, a page at a time, and the badge. A letter whose job's expiry has passed is not listed. 422 `validation`: a limit out of its bounds or a malformed cursor.",
+        "operationId": "get_inbox_api_v1_recipients__recipient_id__inbox_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "recipient_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Recipient Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InboxPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "$ref": "#/components/responses/Refusal",
+            "description": "A refusal (components.responses.Refusal)."
+          }
+        },
+        "summary": "Get Inbox",
+        "tags": [
+          "inbox"
+        ]
+      }
+    },
+    "/api/v1/recipients/{recipient_id}/inbox/read-all": {
+      "post": {
+        "description": "Mark every unread letter of the bell read; the fresh badge. Safe to repeat.",
+        "operationId": "read_all_api_v1_recipients__recipient_id__inbox_read_all_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "recipient_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Recipient Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Unread"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "$ref": "#/components/responses/Refusal",
+            "description": "A refusal (components.responses.Refusal)."
+          }
+        },
+        "summary": "Read All",
+        "tags": [
+          "inbox"
+        ]
+      }
+    },
+    "/api/v1/recipients/{recipient_id}/inbox/unread-count": {
+      "get": {
+        "description": "The badge alone, for polling.",
+        "operationId": "unread_count_api_v1_recipients__recipient_id__inbox_unread_count_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "recipient_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Recipient Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Unread"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "$ref": "#/components/responses/Refusal",
+            "description": "A refusal (components.responses.Refusal)."
+          }
+        },
+        "summary": "Unread Count",
+        "tags": [
+          "inbox"
+        ]
+      }
+    },
+    "/api/v1/recipients/{recipient_id}/inbox/{delivery_id}/read": {
+      "post": {
+        "description": "Mark one letter read -- idempotent; the fresh badge, counted with this request's own effect. 404 `not_found`: no such delivery, another recipient's, or its job's expiry has passed -- not told apart.",
+        "operationId": "read_one_api_v1_recipients__recipient_id__inbox__delivery_id__read_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "recipient_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Recipient Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "delivery_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Delivery Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Unread"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "$ref": "#/components/responses/Refusal",
+            "description": "A refusal (components.responses.Refusal)."
+          }
+        },
+        "summary": "Read One",
+        "tags": [
+          "inbox"
+        ]
+      }
+    },
+    "/api/v1/recipients/{recipient_id}/preferences": {
+      "get": {
+        "description": "The recipient's preferences. 404 `not_found` for a recipient comms was never sent.",
+        "operationId": "get_preferences_form_api_v1_recipients__recipient_id__preferences_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "recipient_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Recipient Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreferencesForm"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "$ref": "#/components/responses/Refusal",
+            "description": "A refusal (components.responses.Refusal)."
+          }
+        },
+        "summary": "Get Preferences Form",
+        "tags": [
+          "preferences"
+        ]
+      },
+      "patch": {
+        "description": "A partial write, one transaction, answered with the full form -- writing then reading is a fixed point. `categories` and `channels` are partial: only the listed toggles change; an unknown category, or a channel that is no outside channel (in_app included), is 422 `validation` and nothing is written. `schedule` replaces the whole schedule when present, null clears it, omitted leaves it. A period covers one day and never crosses midnight; a list is refused when empty (send null) or when two periods of a day overlap or touch. An unknown key -- `timezone` included -- is 422. A write for a recipient deleted is 409 `recipient_deleted`, nothing written.",
+        "operationId": "patch_preferences_form_api_v1_recipients__recipient_id__preferences_patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "recipient_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Recipient Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreferencesPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreferencesForm"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "$ref": "#/components/responses/Refusal",
+            "description": "A refusal (components.responses.Refusal)."
+          }
+        },
+        "summary": "Patch Preferences Form",
+        "tags": [
+          "preferences"
+        ]
+      }
+    },
+    "/api/v1/sections": {
+      "post": {
+        "description": "Create the section of a key, or find it: an existing section comes back exactly as it is -- a new label is NOT taken (no rename, no conflict). Safe to repeat.",
+        "operationId": "create_section_api_v1_sections_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SectionIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SectionOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "$ref": "#/components/responses/Refusal",
+            "description": "A refusal (components.responses.Refusal)."
+          }
+        },
+        "summary": "Create Section",
+        "tags": [
+          "messaging"
+        ]
+      }
+    },
+    "/api/v1/threads": {
+      "get": {
+        "description": "One reader's threads, most recently active first (a message moves its thread up): an `operator`'s visible threads -- assigned to them, or in the pool of a section they serve -- or a `client`'s threads as the client. Exactly one of the two, or 422. `is_supervisor` widens an operator's read to every thread (422 with `client`). The actor it names is taken on faith -- the product's proxy derives it from its own session and never forwards one the user sent. Opt-in keys are added to a row, never anything else: `unread` (with_unread), `last_message` (with_last_message; with `locale` its variant and variant_state -- `locale` alone is 422). Without them a row is the thread as every answer gives it. A section serves its roster once one was declared (section_membership_changed), every operator before that, nobody once all were removed.",
+        "operationId": "list_threads_api_v1_threads_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "operator",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Operator"
+            }
+          },
+          {
+            "in": "query",
+            "name": "client",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Client"
+            }
+          },
+          {
+            "in": "query",
+            "name": "is_supervisor",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Is Supervisor",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "with_unread",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "With Unread",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "with_last_message",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "With Last Message",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "locale",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Locale"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThreadPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "$ref": "#/components/responses/Refusal",
+            "description": "A refusal (components.responses.Refusal)."
+          }
+        },
+        "summary": "List Threads",
+        "tags": [
+          "messaging"
+        ]
+      },
+      "post": {
+        "description": "Create a thread -- a DM (a user thread: its operator is a master, fixed) or a section thread (its operator a section, claimed from its pool) -- or find the one of the same client, operator and subject: threads are never merged. Takes a required Idempotency-Key header (1..200): the same key with the same request -- method, path with its query, body bytes -- answers the same record in its current state and pings nobody again; the same key with another request is 409 `conflict`, two racing requests included. Its key goes with the thread: after the thread is deleted, the same create makes a new one.",
+        "operationId": "create_thread_api_v1_threads_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ThreadCreateIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThreadCreated"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "$ref": "#/components/responses/Refusal",
+            "description": "A refusal (components.responses.Refusal)."
+          }
+        },
+        "summary": "Create Thread",
+        "tags": [
+          "messaging"
+        ]
+      }
+    },
+    "/api/v1/threads/unread-counts": {
+      "post": {
+        "description": "Unread counts of a list of threads for one participant -- a read that takes a body: changes nothing, a repeated id counts once. The actor it names is taken on faith -- the product's proxy derives it from its own session and never forwards one the user sent.",
+        "operationId": "unread_counts_api_v1_threads_unread_counts_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UnreadCountsIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThreadUnreadCounts"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "$ref": "#/components/responses/Refusal",
+            "description": "A refusal (components.responses.Refusal)."
+          }
+        },
+        "summary": "Unread Counts",
+        "tags": [
+          "messaging"
+        ]
+      }
+    },
+    "/api/v1/threads/{thread_id}": {
+      "delete": {
+        "description": "Delete a thread -- no body, no actor: the thread, every message in it whoever wrote it, their variants and variant requests, the read pointers, in one transaction. 204 for a thread that is not there too: a repeat ends where the first call did. After it the thread is one that never existed: every route naming it is 404, the lists do not hold it. Its people, its notifications already born and a model's job for one of its messages stay. A ping or a close notice already issued is delivered, its link leading to a 404.",
+        "operationId": "delete_thread_route_api_v1_threads__thread_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Thread Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "default": {
+            "$ref": "#/components/responses/Refusal",
+            "description": "A refusal (components.responses.Refusal)."
+          }
+        },
+        "summary": "Delete Thread Route",
+        "tags": [
+          "messaging"
+        ]
+      }
+    },
+    "/api/v1/threads/{thread_id}/assign": {
+      "post": {
+        "description": "Hand a section thread to `assignee`, who must serve its section (a DM is 422): the previous holder no longer writes into it. Calls nobody. A thread already with that assignee comes back as it is. 403: the operator is neither its assignee nor serves its section; 409 `recipient_deleted`: the assignee was deleted; 409 `conflict`: the thread changed between your read and the write (another claim, assign, release or retag) -- read it and decide again. The actor it names is taken on faith -- the product's proxy derives it from its own session and never forwards one the user sent. A thread that does not exist -- never created, or deleted -- is 404 `not_found`.",
+        "operationId": "assign_api_v1_threads__thread_id__assign_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Thread Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssignIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThreadOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "$ref": "#/components/responses/Refusal",
+            "description": "A refusal (components.responses.Refusal)."
+          }
+        },
+        "summary": "Assign",
+        "tags": [
+          "messaging"
+        ]
+      }
+    },
+    "/api/v1/threads/{thread_id}/claim": {
+      "post": {
+        "description": "Claim a section thread from its pool. Answers \"is it yours now\": `claimed: true` for the operator it belongs to -- a repeat too, even after the roster dropped them --, 409 `conflict` for anyone else; a user thread is never claimed (403). 403: the operator does not serve the section. The actor it names is taken on faith -- the product's proxy derives it from its own session and never forwards one the user sent. A thread that does not exist -- never created, or deleted -- is 404 `not_found`.",
+        "operationId": "claim_api_v1_threads__thread_id__claim_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Thread Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClaimIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Claimed"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "$ref": "#/components/responses/Refusal",
+            "description": "A refusal (components.responses.Refusal)."
+          }
+        },
+        "summary": "Claim",
+        "tags": [
+          "messaging"
+        ]
+      }
+    },
+    "/api/v1/threads/{thread_id}/messages": {
+      "get": {
+        "description": "A thread's messages, newest first. With `locale` -- the reader's language, 1..8 of [A-Za-z0-9_-], compared byte for byte -- every item also carries `variant` and `variant_state`; without it the feed is exactly what it was. comms translates nothing and never queues a model by itself. A thread that does not exist -- never created, or deleted -- is 404 `not_found`. A malformed cursor, limit or locale is 422 first.",
+        "operationId": "get_thread_feed_api_v1_threads__thread_id__messages_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Thread Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "locale",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Locale"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "$ref": "#/components/responses/Refusal",
+            "description": "A refusal (components.responses.Refusal)."
+          }
+        },
+        "summary": "Get Thread Feed",
+        "tags": [
+          "messaging"
+        ]
+      },
+      "post": {
+        "description": "Append a message AND ping the other side, in one transaction. Takes a required Idempotency-Key header (1..200): the same key with the same request -- method, path with its query, body bytes -- answers the same record in its current state and pings nobody again; the same key with another request is 409 `conflict`, two racing requests included. 403 `forbidden`: the sender is neither a participant nor the serving operator. A client's message returns a resolved or closed thread to open. The actor it names is taken on faith -- the product's proxy derives it from its own session and never forwards one the user sent. A thread that does not exist -- never created, or deleted -- is 404 `not_found`.",
+        "operationId": "post_thread_message_api_v1_threads__thread_id__messages_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Thread Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MessageIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "$ref": "#/components/responses/Refusal",
+            "description": "A refusal (components.responses.Refusal)."
+          }
+        },
+        "summary": "Post Thread Message",
+        "tags": [
+          "messaging"
+        ]
+      }
+    },
+    "/api/v1/threads/{thread_id}/messages/{message_id}/variant-requests": {
+      "post": {
+        "description": "Record that a variant of the message in `locale` was asked for by your llm job `job_key` -- how the feed says `preparing`; a key that names no llm job is 422. Several requests for one language are fine (the feed reads the latest); the same job for the same language twice under another key is 409 `conflict`. A request is tied to the job its key named when written: a later job under a key freed by retention does not change it. Takes a required Idempotency-Key header (1..200): the same key with the same request -- method, path with its query, body bytes -- answers the same record in its current state and pings nobody again; the same key with another request is 409 `conflict`, two racing requests included. Pings nobody. A message that does not exist, or is not in that thread, is 404.",
+        "operationId": "post_variant_request_api_v1_threads__thread_id__messages__message_id__variant_requests_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Thread Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "message_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Message Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VariantRequestIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VariantRequestOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "$ref": "#/components/responses/Refusal",
+            "description": "A refusal (components.responses.Refusal)."
+          }
+        },
+        "summary": "Post Variant Request",
+        "tags": [
+          "messaging"
+        ]
+      }
+    },
+    "/api/v1/threads/{thread_id}/messages/{message_id}/variants": {
+      "post": {
+        "description": "Write the variant of the message in `locale` once you have read your llm job's answer -- one per language, never replaced (a second is 409 `conflict`); the original is never changed. Exactly one of three forms, else 422: the text (`body`, and `source_locale` other than `locale`); none needed (`source_locale` equal to `locale`, no body); declined (`declined: true`, no body). `job_key`: the job that answered -- one without an answer is 422. Takes a required Idempotency-Key header (1..200): the same key with the same request -- method, path with its query, body bytes -- answers the same record in its current state and pings nobody again; the same key with another request is 409 `conflict`, two racing requests included. Pings nobody.",
+        "operationId": "post_variant_api_v1_threads__thread_id__messages__message_id__variants_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Thread Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "message_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Message Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VariantIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VariantOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "$ref": "#/components/responses/Refusal",
+            "description": "A refusal (components.responses.Refusal)."
+          }
+        },
+        "summary": "Post Variant",
+        "tags": [
+          "messaging"
+        ]
+      }
+    },
+    "/api/v1/threads/{thread_id}/read": {
+      "post": {
+        "description": "Move the participant's read pointer -- only forward, a future time is now -- and answer their fresh unread count. Safe to repeat. The actor it names is taken on faith -- the product's proxy derives it from its own session and never forwards one the user sent. A thread that does not exist -- never created, or deleted -- is 404 `not_found`.",
+        "operationId": "mark_thread_read_api_v1_threads__thread_id__read_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Thread Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReadIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThreadUnread"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "$ref": "#/components/responses/Refusal",
+            "description": "A refusal (components.responses.Refusal)."
+          }
+        },
+        "summary": "Mark Thread Read",
+        "tags": [
+          "messaging"
+        ]
+      }
+    },
+    "/api/v1/threads/{thread_id}/release": {
+      "post": {
+        "description": "Return a section thread to its section's pool (a DM is 422): calls nobody -- the next message pings the roster. A thread in the pool comes back as it is. 409 `conflict`: the thread changed between your read and the write (another claim, assign, release or retag) -- read it and decide again. The actor it names is taken on faith -- the product's proxy derives it from its own session and never forwards one the user sent. A thread that does not exist -- never created, or deleted -- is 404 `not_found`.",
+        "operationId": "release_api_v1_threads__thread_id__release_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Thread Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReleaseIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThreadOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "$ref": "#/components/responses/Refusal",
+            "description": "A refusal (components.responses.Refusal)."
+          }
+        },
+        "summary": "Release",
+        "tags": [
+          "messaging"
+        ]
+      }
+    },
+    "/api/v1/threads/{thread_id}/retag": {
+      "post": {
+        "description": "Move a section thread to `section` and back into its pool. The subject pair by presence: both absent -- kept; both null -- cleared; both set -- set; one alone -- 422. A retag that would give the thread what another thread of the same client in that section has is refused: threads are never merged. 409 `conflict`: the thread changed between your read and the write (another claim, assign, release or retag) -- read it and decide again. The actor it names is taken on faith -- the product's proxy derives it from its own session and never forwards one the user sent. A thread that does not exist -- never created, or deleted -- is 404 `not_found`.",
+        "operationId": "retag_api_v1_threads__thread_id__retag_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Thread Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RetagIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThreadOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "$ref": "#/components/responses/Refusal",
+            "description": "A refusal (components.responses.Refusal)."
+          }
+        },
+        "summary": "Retag",
+        "tags": [
+          "messaging"
+        ]
+      }
+    },
+    "/api/v1/threads/{thread_id}/status": {
+      "post": {
+        "description": "Move the thread to `open`, `resolved` or `closed`: any move but closed -> resolved (422); the same status is a no-op. Closing a section thread tells its client shortly after; reopening before the notice cancels it. Reopening does not restart the idle clock of auto-close. The actor it names is taken on faith -- the product's proxy derives it from its own session and never forwards one the user sent. A thread that does not exist -- never created, or deleted -- is 404 `not_found`.",
+        "operationId": "change_status_api_v1_threads__thread_id__status_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Thread Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StatusIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThreadOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "$ref": "#/components/responses/Refusal",
+            "description": "A refusal (components.responses.Refusal)."
+          }
+        },
+        "summary": "Change Status",
+        "tags": [
+          "messaging"
+        ]
+      }
+    },
+    "/api/v1/threads/{thread_id}/unread-count": {
+      "get": {
+        "description": "The participant's unread count in one thread. A thread that does not exist -- never created, or deleted -- is 404 `not_found`. -- not a 0.",
+        "operationId": "thread_unread_count_api_v1_threads__thread_id__unread_count_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Thread Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "participant",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Participant",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThreadUnread"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "$ref": "#/components/responses/Refusal",
+            "description": "A refusal (components.responses.Refusal)."
+          }
+        },
+        "summary": "Thread Unread Count",
+        "tags": [
+          "messaging"
+        ]
+      }
+    }
+  },
+  "security": [
+    {
+      "service_token": []
+    }
+  ]
+}

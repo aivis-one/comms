@@ -80,12 +80,12 @@
 #     OTHER endpoint gained the key;
 #   - THE LIST (MSG-1): an operator's or a client's (exactly one), and
 #     with_last_message / locale add each row's last message and its
-#     variant -- deploy/INTEGRATION.md section 13;
+#     variant -- the route's description (deploy/contract/openapi.json);
 #   - A MESSAGE IN ANOTHER LANGUAGE (P5-4, app/variants.py): the two
 #     variant routes are insert-only records the product writes; with
 #     `locale` the feed adds `variant` and `variant_state` to every item,
-#     WITHOUT it the feed is exactly what it was -- deploy/INTEGRATION.md
-#     section 12;
+#     WITHOUT it the feed is exactly what it was -- the routes'
+#     descriptions;
 #   - limit / cursor: the one paging scheme (app/api/paging.py) -- out
 #     of 1..100 or a malformed cursor -> 422 `validation`;
 #   - a bad status transition / half subject_ref -> 422; an absent
@@ -94,8 +94,8 @@
 #     and every operator verb) -> 404; the input's own 422 comes first.
 #     DELETE alone answers an absent thread as a present one: 204;
 #   - THE OPERATOR VERBS -- who may call, refusals, the status matrix
-#     and what a release does to the pool -- are the contract's section
-#     14 (deploy/INTEGRATION.md), held to this code by
+#     and what a release does to the pool -- are the verbs' descriptions
+#     (deploy/contract/openapi.json), held to this code by
 #     tests/test_thread_handoff.py.
 #
 # TRUST MODEL (frozen -- identical stance to the inbox contract): the
@@ -121,6 +121,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.contract import ContractRoute
 from app.api.deps import DbSession
 from app.api.idempotency import (
     IDEMPOTENCY_HEADER,
@@ -129,6 +130,7 @@ from app.api.idempotency import (
 )
 from app.api.paging import (
     PAGE_LIMIT_DEFAULT,
+    Page,
     decode_cursor,
     encode_cursor,
     page,
@@ -203,6 +205,7 @@ from app.notifier import notify_new_message
 from app.variants import reader_states, write_request, write_variant
 
 router = APIRouter(
+    route_class=ContractRoute,
     prefix="/api/v1/threads",
     tags=["messaging"],
 )
@@ -215,6 +218,7 @@ router = APIRouter(
 # token authenticates the PRODUCT (arch decision 14); nothing new is
 # invented here.
 sections_router = APIRouter(
+    route_class=ContractRoute,
     prefix="/api/v1/sections",
     tags=["messaging"],
 )
@@ -225,6 +229,7 @@ sections_router = APIRouter(
 # module (this codebase does not add a file for one endpoint), same
 # service-token dependency as every neighbour.
 participants_router = APIRouter(
+    route_class=ContractRoute,
     prefix="/api/v1/participants",
     tags=["messaging"],
 )
@@ -248,6 +253,197 @@ UNREAD_COUNTS_MAX_THREAD_IDS = PAGE_LIMIT_MAX
 # ---------------------------------------------------------------------------
 # Serializers
 # ---------------------------------------------------------------------------
+# -----------------------------------------------------------------------------
+# The forms of the answers -- the routes' response_model (CT-2)
+# -----------------------------------------------------------------------------
+#
+# A thread's form is ONE for every answer that carries a thread; keys a
+# call opts into (`created`, `unread`, `last_message`, a feed item's
+# `variant` and `variant_state`) are added to it and absent otherwise --
+# the routes that add them answer without the keys they did not add
+# (response_model_exclude_unset).
+
+
+class ThreadOut(BaseModel):
+    """A thread."""
+
+    id: str
+    client: str
+    operator_kind: OperatorKind
+    operator_value: str = Field(
+        description="The master of a user thread, or the section of a "
+        "section thread.",
+    )
+    assignee: str | None
+    kind: ThreadKind
+    status: ThreadStatus
+    subject_type: str | None
+    subject_id: str | None
+    title: str | None
+    priority: int | None
+    last_message_at: str | None
+    created_at: str | None
+    revision: int = Field(
+        description="The thread's state as of this answer, after the call's "
+        "own write: starts at 1 and every write of the thread raises it, "
+        "whoever writes. Keep your copy only if this is greater than the one "
+        "you keep; compare numbers of one thread only.",
+    )
+
+
+class ThreadCreated(ThreadOut):
+    """A thread, and whether this call made it."""
+
+    created: bool = Field(
+        description="True exactly once per thread: for the call that "
+        "inserted it (and its repeats under the same key).",
+    )
+
+
+class FeedVariant(BaseModel):
+    """A message's variant in the reader's language."""
+
+    locale: str
+    source_locale: str | None
+    body: str | None
+    job_key: str
+    answered_provider: str | None
+    answered_model: str | None
+    created_at: str | None
+
+
+_VARIANT_STATE = (
+    "`ready` -- show variant.body; `not_needed` -- the message is in the "
+    "reader's language already; `preparing` -- a translation is on its way; "
+    "`impossible` -- there will be none unless you ask again; "
+    "`not_requested` -- nothing was asked: never show the original as if it "
+    "were the reader's language, decide whether to ask a model."
+)
+
+
+class LastMessage(BaseModel):
+    """The message a thread's feed gives first."""
+
+    id: str
+    sender: str
+    body: str
+    created_at: str | None
+    variant: FeedVariant | None = Field(
+        default=None, description="With `locale` only; null unless ready.",
+    )
+    variant_state: VariantState | None = Field(
+        default=None, description="With `locale` only. " + _VARIANT_STATE,
+    )
+
+
+class ThreadRow(ThreadOut):
+    """A row of a thread list."""
+
+    unread: int | None = Field(
+        default=None,
+        description="With with_unread, on a row the reader takes part in "
+        "only: their unread messages. Absent says \"not yours\" -- never a 0.",
+    )
+    last_message: LastMessage | None = Field(
+        default=None,
+        description="With with_last_message, on every row; null for a "
+        "thread with no message.",
+    )
+
+
+class ThreadPage(Page[ThreadRow]):
+    """A page of a reader's threads, most recently active first."""
+
+
+class ThreadUnreadCounts(BaseModel):
+    """Unread counts by thread id."""
+
+    counts: dict[str, int] = Field(
+        description="A thread the participant does not take part in -- or "
+        "no thread at all -- is absent, never a 0.",
+    )
+
+
+class SectionOut(BaseModel):
+    """A section."""
+
+    id: str
+    key: str
+    label: str
+    created_at: str | None
+
+
+class MessageOut(BaseModel):
+    """A message."""
+
+    id: str
+    thread_id: str
+    sender: str
+    body: str
+    created_at: str | None
+
+
+class FeedItem(MessageOut):
+    """A message of the feed."""
+
+    variant: FeedVariant | None = Field(
+        default=None, description="With `locale` only; null unless ready.",
+    )
+    variant_state: VariantState | None = Field(
+        default=None, description="With `locale` only. " + _VARIANT_STATE,
+    )
+
+
+class FeedPage(Page[FeedItem]):
+    """A page of a thread's messages, newest first."""
+
+
+class VariantRequestOut(BaseModel):
+    """A recorded request for a variant."""
+
+    message_id: str
+    locale: str
+    job_key: str
+    created_at: str | None
+
+
+class VariantOut(BaseModel):
+    """A recorded variant."""
+
+    message_id: str
+    locale: str
+    source_locale: str | None
+    body: str | None
+    declined: bool
+    job_key: str
+    answered_provider: str | None = Field(
+        description="Copied from the job's answer: not yours to send.",
+    )
+    answered_model: str | None
+    created_at: str | None
+
+
+class ThreadUnread(BaseModel):
+    """A participant's unread count in one thread."""
+
+    unread: int
+
+
+class Claimed(BaseModel):
+    """The thread is the caller's now."""
+
+    claimed: bool
+    thread: ThreadOut
+
+
+class UnreadSummary(BaseModel):
+    """One participant's unread state across all their threads."""
+
+    has_unread: bool
+    threads_with_unread: int
+    unread_messages: int
+
+
 def _iso(value: datetime | None) -> str | None:
     return value.isoformat() if value is not None else None
 
@@ -293,19 +489,6 @@ def _message_out(message: Message) -> dict[str, Any]:
     }
 
 
-# The closed field sets of the variant records (P5-4) -- the contract's
-# tables in deploy/INTEGRATION.md section 12 are held to these.
-VARIANT_REQUEST_FIELDS = ("message_id", "locale", "job_key", "created_at")
-VARIANT_FIELDS = (
-    "message_id", "locale", "source_locale", "body", "declined", "job_key",
-    "answered_provider", "answered_model", "created_at",
-)
-# What a feed item in a reader's language carries besides the message's
-# own fields: the variant (READY only, else null) and the state.
-FEED_VARIANT_FIELDS = (
-    "locale", "source_locale", "body", "job_key", "answered_provider",
-    "answered_model", "created_at",
-)
 
 
 def _variant_request_out(row: MessageVariantRequest) -> dict[str, Any]:
@@ -333,7 +516,7 @@ def _variant_out(row: MessageVariant) -> dict[str, Any]:
 
 def _feed_variant_out(row: MessageVariant) -> dict[str, Any]:
     full = _variant_out(row)
-    return {name: full[name] for name in FEED_VARIANT_FIELDS}
+    return {name: full[name] for name in FeedVariant.model_fields}
 
 
 def _in_reader_language(
@@ -361,7 +544,7 @@ def _checked_locale(locale: str | None) -> str | None:
 
 # The fields of a list row's last_message (MSG-1): the message as the
 # feed gives it, but its thread -- the row IS the thread.
-LAST_MESSAGE_FIELDS = ("id", "sender", "body", "created_at")
+_LAST_MESSAGE_FIELDS = ("id", "sender", "body", "created_at")
 
 
 # ---------------------------------------------------------------------------
@@ -658,7 +841,33 @@ async def _require_thread(session: AsyncSession, thread_id: UUID) -> Thread:
 
 
 
-@router.post("")
+_KEYED = (
+    "Takes a required Idempotency-Key header (1..200): the same key with the "
+    "same request -- method, path with its query, body bytes -- answers the "
+    "same record in its current state and pings nobody again; the same key "
+    "with another request is 409 `conflict`, two racing requests included. "
+)
+_TRUSTED = (
+    "The actor it names is taken on faith -- the product's proxy derives it "
+    "from its own session and never forwards one the user sent. "
+)
+_GONE = (
+    "A thread that does not exist -- never created, or deleted -- is 404 "
+    "`not_found`. "
+)
+_CROSSED = (
+    "409 `conflict`: the thread changed between your read and the write "
+    "(another claim, assign, release or retag) -- read it and decide again. "
+)
+
+
+@router.post("", response_model=ThreadCreated, description=(
+    "Create a thread -- a DM (a user thread: its operator is a master, fixed) "
+    "or a section thread (its operator a section, claimed from its pool) -- "
+    "or find the one of the same client, operator and subject: threads are "
+    "never merged. " + _KEYED + "Its key goes with the thread: after the "
+    "thread is deleted, the same create makes a new one."
+))
 async def create_thread(
     session: DbSession,
     request: Request,
@@ -730,7 +939,11 @@ async def create_thread(
     return {**_thread_out(thread), "created": created}
 
 
-@sections_router.post("")
+@sections_router.post("", response_model=SectionOut, description=(
+    "Create the section of a key, or find it: an existing section comes back "
+    "exactly as it is -- a new label is NOT taken (no rename, no conflict). "
+    "Safe to repeat."
+))
 async def create_section(
     session: DbSession,
     payload: SectionIn = Body(...),
@@ -772,7 +985,24 @@ async def create_section(
     return _section_out(section)
 
 
-@router.get("")
+@router.get(
+    "",
+    response_model=ThreadPage,
+    response_model_exclude_unset=True,
+    description=(
+        "One reader's threads, most recently active first (a message moves "
+        "its thread up): an `operator`'s visible threads -- assigned to them, "
+        "or in the pool of a section they serve -- or a `client`'s threads as "
+        "the client. Exactly one of the two, or 422. `is_supervisor` widens an "
+        "operator's read to every thread (422 with `client`). " + _TRUSTED +
+        "Opt-in keys are added to a row, never anything else: `unread` "
+        "(with_unread), `last_message` (with_last_message; with `locale` its "
+        "variant and variant_state -- `locale` alone is 422). Without them a "
+        "row is the thread as every answer gives it. A section serves its "
+        "roster once one was declared (section_membership_changed), every "
+        "operator before that, nobody once all were removed."
+    ),
+)
 async def list_threads(
     operator: UUID | None = Query(default=None),
     client: UUID | None = Query(default=None),
@@ -894,7 +1124,7 @@ async def list_threads(
             if message is None:
                 return None
             full = _message_out(message)
-            out = {name: full[name] for name in LAST_MESSAGE_FIELDS}
+            out = {name: full[name] for name in _LAST_MESSAGE_FIELDS}
             if locale is not None:
                 out.update(_in_reader_language(states, message.id))
             return out
@@ -914,7 +1144,10 @@ async def list_threads(
 # not be reachable as a thread_id. There is no bare POST /{thread_id}
 # today, so nothing shadows it either way -- the ordering is what keeps
 # that true when one is added.
-@router.post("/unread-counts")
+@router.post("/unread-counts", response_model=ThreadUnreadCounts, description=(
+    "Unread counts of a list of threads for one participant -- a read that "
+    "takes a body: changes nothing, a repeated id counts once. " + _TRUSTED
+))
 async def unread_counts(
     payload: UnreadCountsIn = Body(...),
     session: AsyncSession = Depends(get_db_reader),
@@ -975,7 +1208,16 @@ async def unread_counts(
 # ---------------------------------------------------------------------------
 # Endpoints -- messages
 # ---------------------------------------------------------------------------
-@router.delete("/{thread_id}", status_code=204)
+@router.delete("/{thread_id}", status_code=204, description=(
+    "Delete a thread -- no body, no actor: the thread, every message in it "
+    "whoever wrote it, their variants and variant requests, the read "
+    "pointers, in one transaction. 204 for a thread that is not there too: "
+    "a repeat ends where the first call did. After it the thread is one that "
+    "never existed: every route naming it is 404, the lists do not hold it. "
+    "Its people, its notifications already born and a model's job for one "
+    "of its messages stay. A ping or a close notice already issued is "
+    "delivered, its link leading to a 404."
+))
 async def delete_thread_route(
     session: DbSession,
     thread_id: UUID,
@@ -984,13 +1226,17 @@ async def delete_thread_route(
     and its read pointers (TK-2) -- the product's call, no actor.
 
     204 whether the thread was there or not: a repeat after a lost
-    response, or a thread already gone, ends where the first call did.
-    deploy/INTEGRATION.md section 14, "Deleting a thread"."""
+    response, or a thread already gone, ends where the first call did."""
     await delete_thread(session, thread_id=thread_id)
     return Response(status_code=204)
 
 
-@router.post("/{thread_id}/messages")
+@router.post("/{thread_id}/messages", response_model=MessageOut, description=(
+    "Append a message AND ping the other side, in one transaction. " + _KEYED
+    + "403 `forbidden`: the sender is neither a participant nor the serving "
+    "operator. A client's message returns a resolved or closed thread to "
+    "open. " + _TRUSTED + _GONE
+))
 async def post_thread_message(
     session: DbSession,
     request: Request,
@@ -1041,7 +1287,19 @@ async def post_thread_message(
     return _message_out(message)
 
 
-@router.get("/{thread_id}/messages")
+@router.get(
+    "/{thread_id}/messages",
+    response_model=FeedPage,
+    response_model_exclude_unset=True,
+    description=(
+        "A thread's messages, newest first. With `locale` -- the reader's "
+        "language, 1..8 of [A-Za-z0-9_-], compared byte for byte -- every item "
+        "also carries `variant` and `variant_state`; without it the feed is "
+        "exactly what it was. comms translates nothing and never queues a "
+        "model by itself. " + _GONE + "A malformed cursor, limit or locale is "
+        "422 first."
+    ),
+)
 async def get_thread_feed(
     thread_id: UUID,
     limit: int = Query(default=PAGE_LIMIT_DEFAULT),
@@ -1078,7 +1336,20 @@ async def get_thread_feed(
     return page(messages, next_cursor, _in_locale)
 
 
-@router.post("/{thread_id}/messages/{message_id}/variant-requests")
+@router.post(
+    "/{thread_id}/messages/{message_id}/variant-requests",
+    response_model=VariantRequestOut,
+    description=(
+        "Record that a variant of the message in `locale` was asked for by "
+        "your llm job `job_key` -- how the feed says `preparing`; a key that "
+        "names no llm job is 422. Several requests for one language are fine "
+        "(the feed reads the latest); the same job for the same language twice "
+        "under another key is 409 `conflict`. A request is tied to the job its "
+        "key named when written: a later job under a key freed by retention "
+        "does not change it. " + _KEYED + "Pings nobody. A message that does "
+        "not exist, or is not in that thread, is 404."
+    ),
+)
 async def post_variant_request(
     session: DbSession,
     request: Request,
@@ -1102,7 +1373,19 @@ async def post_variant_request(
     return _variant_request_out(row)
 
 
-@router.post("/{thread_id}/messages/{message_id}/variants")
+@router.post(
+    "/{thread_id}/messages/{message_id}/variants",
+    response_model=VariantOut,
+    description=(
+        "Write the variant of the message in `locale` once you have read your "
+        "llm job's answer -- one per language, never replaced (a second is 409 "
+        "`conflict`); the original is never changed. Exactly one of three "
+        "forms, else 422: the text (`body`, and `source_locale` other than "
+        "`locale`); none needed (`source_locale` equal to `locale`, no body); "
+        "declined (`declined: true`, no body). `job_key`: the job that "
+        "answered -- one without an answer is 422. " + _KEYED + "Pings nobody."
+    ),
+)
 async def post_variant(
     session: DbSession,
     request: Request,
@@ -1132,7 +1415,11 @@ async def post_variant(
 # ---------------------------------------------------------------------------
 # Endpoints -- thread read-state (position IN the thread)
 # ---------------------------------------------------------------------------
-@router.post("/{thread_id}/read")
+@router.post("/{thread_id}/read", response_model=ThreadUnread, description=(
+    "Move the participant's read pointer -- only forward, a future time is "
+    "now -- and answer their fresh unread count. Safe to repeat. " + _TRUSTED
+    + _GONE
+))
 async def mark_thread_read(
     session: DbSession,
     thread_id: UUID,
@@ -1170,7 +1457,9 @@ async def mark_thread_read(
     return {"unread": unread}
 
 
-@router.get("/{thread_id}/unread-count")
+@router.get("/{thread_id}/unread-count", response_model=ThreadUnread, description=(
+    "The participant's unread count in one thread. " + _GONE + "-- not a 0."
+))
 async def thread_unread_count(
     thread_id: UUID,
     participant: UUID = Query(...),
@@ -1188,7 +1477,13 @@ async def thread_unread_count(
 # ---------------------------------------------------------------------------
 # Endpoints -- operator verbs
 # ---------------------------------------------------------------------------
-@router.post("/{thread_id}/claim")
+@router.post("/{thread_id}/claim", response_model=Claimed, description=(
+    "Claim a section thread from its pool. Answers \"is it yours now\": "
+    "`claimed: true` for the operator it belongs to -- a repeat too, even "
+    "after the roster dropped them --, 409 `conflict` for anyone else; a "
+    "user thread is never claimed (403). 403: the operator does not serve "
+    "the section. " + _TRUSTED + _GONE
+))
 async def claim(
     session: DbSession,
     thread_id: UUID,
@@ -1233,7 +1528,14 @@ async def claim(
     return {"claimed": True, "thread": _thread_out(thread)}
 
 
-@router.post("/{thread_id}/assign")
+@router.post("/{thread_id}/assign", response_model=ThreadOut, description=(
+    "Hand a section thread to `assignee`, who must serve its section (a DM is "
+    "422): the previous holder no longer writes into it. Calls nobody. A "
+    "thread already with that assignee comes back as it is. 403: the "
+    "operator is neither its assignee nor serves its section; 409 "
+    "`recipient_deleted`: the assignee was deleted; " + _CROSSED + _TRUSTED
+    + _GONE
+))
 async def assign(
     session: DbSession,
     thread_id: UUID,
@@ -1254,7 +1556,11 @@ async def assign(
     return _thread_out(thread)
 
 
-@router.post("/{thread_id}/release")
+@router.post("/{thread_id}/release", response_model=ThreadOut, description=(
+    "Return a section thread to its section's pool (a DM is 422): calls "
+    "nobody -- the next message pings the roster. A thread in the pool comes "
+    "back as it is. " + _CROSSED + _TRUSTED + _GONE
+))
 async def release(
     session: DbSession,
     thread_id: UUID,
@@ -1272,7 +1578,13 @@ async def release(
     return _thread_out(thread)
 
 
-@router.post("/{thread_id}/status")
+@router.post("/{thread_id}/status", response_model=ThreadOut, description=(
+    "Move the thread to `open`, `resolved` or `closed`: any move but closed "
+    "-> resolved (422); the same status is a no-op. Closing a section thread "
+    "tells its client shortly after; reopening before the notice cancels "
+    "it. Reopening does not restart the idle clock of auto-close. " + _TRUSTED
+    + _GONE
+))
 async def change_status(
     session: DbSession,
     thread_id: UUID,
@@ -1294,7 +1606,13 @@ async def change_status(
     return _thread_out(thread)
 
 
-@router.post("/{thread_id}/retag")
+@router.post("/{thread_id}/retag", response_model=ThreadOut, description=(
+    "Move a section thread to `section` and back into its pool. The subject "
+    "pair by presence: both absent -- kept; both null -- cleared; both set -- "
+    "set; one alone -- 422. A retag that would give the thread what another "
+    "thread of the same client in that section has is refused: threads are "
+    "never merged. " + _CROSSED + _TRUSTED + _GONE
+))
 async def retag(
     session: DbSession,
     thread_id: UUID,
@@ -1322,7 +1640,15 @@ async def retag(
 # ---------------------------------------------------------------------------
 # Endpoints -- participant aggregates (across threads)
 # ---------------------------------------------------------------------------
-@participants_router.get("/{participant_id}/unread-summary")
+@participants_router.get(
+    "/{participant_id}/unread-summary",
+    response_model=UnreadSummary,
+    description=(
+        "One participant's unread state across all the threads they take part "
+        "in -- as client, assignee or a DM's operator. An unknown participant "
+        "is zeros, not a 404. " + _TRUSTED
+    ),
+)
 async def participant_unread_summary_endpoint(
     participant_id: UUID,
     session: AsyncSession = Depends(get_db_reader),

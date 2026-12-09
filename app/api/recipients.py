@@ -60,8 +60,15 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.contract import ContractRoute
 from app.api.deps import DbSession
-from app.api.paging import PAGE_LIMIT_DEFAULT, decode_cursor, page, page_limit
+from app.api.paging import (
+    PAGE_LIMIT_DEFAULT,
+    Page,
+    decode_cursor,
+    page,
+    page_limit,
+)
 from app.audience import sync
 from app.audience.book import list_book
 from app.audience.models import Recipient
@@ -82,6 +89,7 @@ from app.forgetting import forget_recipient
 _MIN_VERSION = number(the("snapshotVersion"), "minimum")
 
 router = APIRouter(
+    route_class=ContractRoute,
     prefix="/api/v1/recipients",
     tags=["recipients"],
 )
@@ -162,7 +170,59 @@ def _wire(recipient: Recipient) -> dict[str, Any]:
     }
 
 
-@router.get("")
+class BookItem(BaseModel):
+    """A recipient as comms holds it -- never an address."""
+
+    recipient_id: str = Field(description="The product's user id.")
+    version: int = Field(
+        description="The version of the snapshot comms holds; 0 -- written "
+        "before snapshots had versions.",
+    )
+    active: bool = Field(description="As the snapshot set it; false once deleted.")
+    deleted: bool = Field(
+        description="Forgotten: a tombstone, nothing reaches the person.",
+    )
+
+
+class BookPage(Page[BookItem]):
+    """A page of the address book, oldest first."""
+
+
+class RecipientState(BaseModel):
+    """The recipient as stored after the call."""
+
+    recipient_id: str
+    version: int
+    telegram_id: int | None
+    email: str | None
+    locale: str | None
+    timezone: str | None
+    active: bool
+    deleted: bool
+
+
+_SNAPSHOT_RULES = (
+    "Both write paths of the address book -- this route and the event "
+    "user_upserted / user_deleted -- follow one rule (the event contract, "
+    "deploy/contract/events.schema.json): a snapshot or a deletion is "
+    "applied only when its version is higher than the stored one -- older "
+    "is 409 `stale_snapshot`, the stored version with other content 409 "
+    "`conflict`, so a repeat is safe and needs no key; a person deleted is "
+    "409 `recipient_deleted` to every later snapshot -- a person who "
+    "returns gets a new id. Answered after the commit."
+)
+
+
+@router.get("", response_model=BookPage, description=(
+    "The address book as comms holds it, to compare with the product's "
+    "own: every recipient comms ever heard of, tombstones included, oldest "
+    "first, no address for anyone -- an equal version IS an equal snapshot, "
+    "compare versions. Reads only: comms acts on no difference, the product "
+    "does (a version behind -- PUT again; a person missing -- PUT; a "
+    "deletion not seen -- DELETE). A row that changes after its page was "
+    "read shows its old state: reconcile periodically. Groups and section "
+    "rosters are not listed."
+))
 async def list_recipients(
     limit: int = Query(default=PAGE_LIMIT_DEFAULT),
     cursor: str | None = Query(default=None),
@@ -178,7 +238,10 @@ async def list_recipients(
     return page(items, next_cursor, dict)
 
 
-@router.put("/{recipient_id}")
+@router.put("/{recipient_id}", response_model=RecipientState, description=(
+    "Create or update one recipient synchronously -- before the first "
+    "message to a new user, so that it has somewhere to land. " + _SNAPSHOT_RULES
+))
 async def upsert_recipient(
     session: DbSession,
     recipient_id: UUID,
@@ -212,7 +275,15 @@ async def upsert_recipient(
     return _wire(recipient)
 
 
-@router.delete("/{recipient_id}")
+@router.delete("/{recipient_id}", response_model=RecipientState, description=(
+    "Forget one recipient: every way to reach them -- chat, address, "
+    "language, zone, schedule, groups, mutes, sections, read pointers -- "
+    "and their waiting deliveries close as `recipient_inactive`. The row "
+    "stays a tombstone with the id alone (their threads and messages stay; "
+    "deleting a thread is the product's call). Forgetting twice is "
+    "forgetting once; an id comms never heard of becomes a tombstone too. "
+    + _SNAPSHOT_RULES
+))
 async def delete_recipient(
     session: DbSession,
     recipient_id: UUID,

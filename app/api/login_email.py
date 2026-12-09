@@ -36,9 +36,9 @@
 # the code six digits -- a code of another form is a 422 `validation`
 # and is not counted as a wrong one. The answer is the proven address
 # (the subject in lower case, the address as it was entered, the purpose,
-# a link's label) or a refusal of the class the contract names, with the
-# status of its row (deploy/INTEGRATION.md, section 5); code_wrong
-# carries `attempts_left`.
+# a link's label) or a refusal of the class the contract names, with its
+# class's status (app/api/errors.py ERROR_STATUS); code_wrong carries
+# `attempts_left`.
 #
 # THE LOG. One line per outcome the product receives, written after its
 # answer is built (R-6): `login_completed` or `login_refused`, the
@@ -64,7 +64,8 @@ from pydantic import (
     field_validator,
 )
 
-from app.api.errors import ErrorClass, error_response
+from app.api.contract import ContractRoute
+from app.api.errors import ErrorClass, refusal
 from app.api.login import STATE_PATTERN
 from app.core.config import settings
 from app.core.constants import MAX_EMAIL_LEN
@@ -72,8 +73,21 @@ from app.core.email_address import EmailFlaw, email_address
 from app.core.languages import is_instance_language
 from app.engine.login_letter import start_code_with_letter
 from app.login.codes import (
+    ADDRESS_STARTS,
+    ADDRESS_WINDOW,
+    CODE_DIGITS,
+    CODE_KEEP,
+    CODE_LIFETIME,
+    IP_STARTS,
+    IP_WINDOW,
+    LINK_ADDRESSES,
     LINK_KEY_MAX,
     LINK_LABEL_MAX,
+    LINK_WINDOW,
+    LOCK_DEATHS,
+    LOCK_SPAN,
+    LOCK_TIME,
+    MAX_WRONG_CODES,
     CodeAccepted,
     CodeRefused,
     CodeWrong,
@@ -84,7 +98,9 @@ from app.login.codes import (
 
 logger = structlog.get_logger()
 
-router = APIRouter(prefix="/api/v1/login/email", tags=["login"])
+router = APIRouter(
+    prefix="/api/v1/login/email", tags=["login"], route_class=ContractRoute,
+)
 
 PROVIDER_EMAIL = "email"
 # The form of a code: the six digits a letter carries (app/login/codes.py
@@ -155,7 +171,92 @@ class EmailStartIn(BaseModel):
         return value
 
 
-@router.post("/start", status_code=202, response_model=None)
+class EmailStarted(BaseModel):
+    """A started sign-in -- the same answer for every address."""
+
+    attempt: str = Field(
+        description="The attempt, 43 characters of [A-Za-z0-9_-]: bind it to "
+        "the browser's session (a cookie of yours, HttpOnly, Secure) and give "
+        "it back to complete with the session's code only.",
+    )
+    expires_at: str = Field(
+        description="When the attempt expires: ISO 8601 in UTC with +00:00.",
+    )
+
+
+class EmailAddress(BaseModel):
+    """The address, as the product sent it."""
+
+    address: str
+
+
+class EmailCompleted(BaseModel):
+    """The proven mailbox."""
+
+    provider: Literal["email"]
+    subject: str = Field(
+        description="The address in lower case: compare it as a string.",
+    )
+    verified_at: str
+    email: EmailAddress
+    purpose: Purpose = Field(
+        description="Check it against the step you are in: an attempt "
+        "started as `verify` must not open a `reset`.",
+    )
+    link_label: str | None = Field(
+        default=None, description="For the purpose `link` alone: absent else.",
+    )
+
+
+def _numbers() -> str:
+    hours = int(ADDRESS_WINDOW.total_seconds() // 3600)
+    ip_hours = int(IP_WINDOW.total_seconds() // 3600)
+    link_hours = int(LINK_WINDOW.total_seconds() // 3600)
+    return (
+        f"A code is {CODE_DIGITS} digits; an attempt lives "
+        f"{int(CODE_LIFETIME.total_seconds() // 60)} minutes and is kept "
+        f"{int(CODE_KEEP.total_seconds() // 3600)} hours; the attempt closes "
+        f"at the {MAX_WRONG_CODES}th wrong code. A start is limited -- "
+        f"{ADDRESS_STARTS} of one address in {hours} h (every purpose "
+        f"together), {IP_STARTS} of one client_ip in {ip_hours} h (an IPv6 "
+        f"address by its /64), {LINK_ADDRESSES} distinct addresses of one "
+        f"link_key in {link_hours} h. {LOCK_DEATHS} attempts of an address "
+        f"closed by wrong codes within "
+        f"{int(LOCK_SPAN.total_seconds() // 3600)} h lock it for "
+        f"{int(LOCK_TIME.total_seconds() // 3600)} h -- SILENTLY: its start is "
+        f"answered as any other, no letter goes, every code is a wrong one. "
+        f"The limits are not silent: 429 with Retry-After."
+    )
+
+
+_PROVES = (
+    "The sign-in by a code sent by e-mail, only with the option "
+    "`login_email` on: comms proves that a person holds a mailbox -- whom "
+    "to let in is the product's decision. The code goes by a job of comms' "
+    "own of the type `login.email_code` that the product's profile "
+    "declares, under the key `login.email_code:` + the SHA-256 of the "
+    "attempt in lower-case hex: readable by key and in the changes feed, "
+    "pushed by its push_on -- keep what it shows (a locked address has no "
+    "job) from the person. "
+)
+
+
+@router.post(
+    "/start",
+    status_code=202,
+    response_model=None,
+    responses={
+        202: {"model": EmailStarted, "description": "The attempt and its term."},
+    },
+    description=(
+        _PROVES + "START sends the code to the address. The answer is THE "
+        "SAME for every address, a locked one too. Send the browser's IP as "
+        "client_ip on every start: without it there is no limit by IP. A "
+        "field refused is 422 `validation`, naming it and never its value; "
+        "nothing is kept of a refused start. 429 `rate_limited` with "
+        "Retry-After, whole seconds: nothing was started. " + _numbers()
+    ),
+)
 async def start(body: EmailStartIn) -> dict[str, Any] | JSONResponse:
     """Start a sign-in by a code for an address; the attempt and its term
     -- the same answer for every address."""
@@ -168,8 +269,8 @@ async def start(body: EmailStartIn) -> dict[str, Any] | JSONResponse:
         language=body.language,
     )
     if isinstance(started, RateLimited):
-        answer = error_response(
-            429, ErrorClass.RATE_LIMITED,
+        answer = refusal(
+            ErrorClass.RATE_LIMITED,
             "too many sign-ins started; begin again after Retry-After",
             headers={"Retry-After": str(started.retry_after)},
         )
@@ -180,10 +281,9 @@ async def start(body: EmailStartIn) -> dict[str, Any] | JSONResponse:
             retry_after=started.retry_after,
         )
         return answer
-    return {
-        "attempt": started.attempt,
-        "expires_at": started.expires_at.isoformat(),
-    }
+    return EmailStarted(
+        attempt=started.attempt, expires_at=started.expires_at.isoformat(),
+    ).model_dump(mode="json")
 
 
 class EmailCompleteIn(BaseModel):
@@ -195,36 +295,46 @@ class EmailCompleteIn(BaseModel):
     code: StrictStr = Field(pattern=CODE_PATTERN)
 
 
-# The status of each refusal: its row of the contract's table
-# (deploy/INTEGRATION.md, section 5), and its fixed message.
-_REFUSALS: dict[CodeRefused, tuple[int, ErrorClass, str]] = {
+# The class of each refusal (its status is the class's, app/api/errors.py
+# ERROR_STATUS) and its fixed message.
+_REFUSALS: dict[CodeRefused, tuple[ErrorClass, str]] = {
     CodeRefused.UNKNOWN: (
-        404, ErrorClass.LOGIN_UNKNOWN, "the sign-in is not known; begin it again",
+        ErrorClass.LOGIN_UNKNOWN, "the sign-in is not known; begin it again",
     ),
     CodeRefused.EXPIRED: (
-        410, ErrorClass.LOGIN_EXPIRED, "the sign-in has expired; begin it again",
+        ErrorClass.LOGIN_EXPIRED, "the sign-in has expired; begin it again",
     ),
     CodeRefused.REPLAYED: (
-        409, ErrorClass.LOGIN_REPLAYED,
+        ErrorClass.LOGIN_REPLAYED,
         "the sign-in was completed already; begin it again",
     ),
     CodeRefused.EXHAUSTED: (
-        410, ErrorClass.CODE_EXHAUSTED,
+        ErrorClass.CODE_EXHAUSTED,
         "too many wrong codes: the sign-in is closed; begin it again",
     ),
 }
 _CODE_WRONG = "the code is wrong; try again"
 
 
-@router.post("/complete", response_model=None)
+@router.post(
+    "/complete",
+    response_model=None,
+    responses={200: {"model": EmailCompleted, "description": "The mailbox."}},
+    description=(
+        _PROVES + "COMPLETE checks the code of the session's attempt. A code "
+        "of another form is 422 `validation` and is not counted. 422 "
+        "`code_wrong` with `attempts_left`: let the person try again; 410 "
+        "`code_exhausted`: closed; 404 `login_unknown`, 410 `login_expired`, "
+        "409 `login_replayed`: begin again with start."
+    ),
+)
 async def complete(body: EmailCompleteIn) -> JSONResponse:
     """Complete a sign-in: the proven address, or the refusal of the
     contract."""
     outcome = await check_code(body.attempt, body.code)
     if isinstance(outcome, CodeWrong):
-        answer = error_response(
-            422, ErrorClass.CODE_WRONG, _CODE_WRONG,
-            attempts_left=outcome.remaining,
+        answer = refusal(
+            ErrorClass.CODE_WRONG, _CODE_WRONG, attempts_left=outcome.remaining,
         )
         logger.info(
             "login_refused",
@@ -234,8 +344,8 @@ async def complete(body: EmailCompleteIn) -> JSONResponse:
         )
         return answer
     if isinstance(outcome, CodeRefused):
-        status, error_class, message = _REFUSALS[outcome]
-        answer = error_response(status, error_class, message)
+        error_class, message = _REFUSALS[outcome]
+        answer = refusal(error_class, message)
         logger.info(
             "login_refused",
             provider=PROVIDER_EMAIL,
@@ -257,7 +367,13 @@ def _accepted(outcome: CodeAccepted) -> JSONResponse:
     }
     if outcome.purpose is Purpose.LINK:
         person["link_label"] = outcome.link_label
-    answer = JSONResponse(person)
+    # Through its model, the form the schema states (CT-2); link_label
+    # stays absent but for a link.
+    answer = JSONResponse(
+        EmailCompleted.model_validate(person).model_dump(
+            mode="json", exclude_unset=True,
+        ),
+    )
     logger.info(
         "login_completed",
         provider=PROVIDER_EMAIL,

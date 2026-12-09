@@ -8,7 +8,7 @@
 #   R3 a write inside a read              -> TestReadOnly
 #   R4 the router without the service token -> TestAuth
 #   R5 one query per delivery             -> TestQueryCount
-#   R6 a field in a form, not in the document (and back) -> TestContract
+#   R6 a field in a form, not in its model (and back) -> TestContract
 #   R7 the summary without intake outcomes -> TestGrid (rejected by key)
 #   R8 the key as a path segment          -> TestKey
 # =============================================================================
@@ -19,7 +19,6 @@ import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 from uuid import UUID, uuid4
@@ -36,12 +35,10 @@ from app.core.config import settings
 from app.core.database import get_engine, get_session_factory
 from app.engine import processor
 from app.engine.constants import (
-    ADDRESS_TARGET,
     ChannelAnswer,
     DeliveryStatus,
     FailureClass,
     IntakeOutcomeClass,
-    JournalStep,
     JournalSubject,
     NotificationStatus,
     PipelineStep,
@@ -57,7 +54,6 @@ from app.transport.handlers import handle_event
 from tests.helpers import add_to_group, create_recipient
 from tests.test_transition_journal import _channel, _poisoned_rollup, _Spy
 
-_DOC = Path(__file__).resolve().parents[1] / "deploy" / "INTEGRATION.md"
 _BASE = "/api/v1/notifications/by-key"
 
 # Values no field, status or routine text ever contains by itself.
@@ -731,85 +727,23 @@ class TestQueryCount:
 
 
 # -----------------------------------------------------------------------------
-# The contract: INTEGRATION.md §8 against the code, both ways
+# The forms: a live answer carries exactly its model's fields, in order
 # -----------------------------------------------------------------------------
-
-_CELL = re.compile(r"`([^`]+)`")
-
-
-def _section_8() -> str:
-    text_ = _DOC.read_text()
-    start = text_.index("\n## 8. ")
-    end = text_.find("\n## ", start + 1)
-    return text_[start:end]
-
-
-def _tables() -> dict[str, dict[str, str]]:
-    """{form: {field: value-cell}} from the `### `<form>`` headings."""
-    found: dict[str, dict[str, str]] = {}
-    for block in re.split(r"\n### ", _section_8())[1:]:
-        heading, _, body = block.partition("\n")
-        named = _CELL.findall(heading.split(" -- ", 1)[0])
-        assert len(named) == 1, heading
-        rows = [line for line in body.splitlines() if line.startswith("|")]
-        header, _sep, *data = rows
-        assert header.split("|")[1].strip() == "field"
-        fields: dict[str, str] = {}
-        for row in data:
-            cells = row.split("|")
-            (name,) = _CELL.findall(cells[1])
-            assert name not in fields, f"{named[0]}.{name} twice"
-            fields[name] = cells[2]
-        found[named[0]] = fields
-    return found
 
 
 class TestContract:
-    def test_every_form_equals_its_document_table(self) -> None:
-        tables = _tables()
-        assert set(tables) == set(jobs.FORMS)
-        for form, fields in jobs.FORMS.items():
-            assert list(tables[form]) == list(fields), form
-
-    @pytest.mark.parametrize(
-        ("form", "field", "values"),
-        [
-            ("job", "status", {s.value for s in NotificationStatus}),
-            # G2: a product's job may go to an address (ADDRESS_TARGET),
-            # beside the address book's targets.
-            (
-                "job", "target_type",
-                {s.value for s in TargetType} | {ADDRESS_TARGET},
-            ),
-            ("pipeline", "step", {s.value for s in PipelineStep}),
-            ("intake_item", "outcome", {s.value for s in IntakeOutcomeClass}),
-            ("delivery_item", "status", {s.value for s in DeliveryStatus}),
-            ("delivery_item", "failure_class", {s.value for s in FailureClass}),
-            ("delivery_item", "wait_reason", {s.value for s in WaitReason}),
-            ("path_item", "subject", {s.value for s in JournalSubject}),
-            ("path_item", "step", {s.value for s in JournalStep}),
-        ],
-    )
-    def test_every_enumeration_in_the_document_is_the_codes(
-        self, form: str, field: str, values: set[str]
-    ) -> None:
-        named = set(_CELL.findall(_tables()[form][field])) - {"null"}
-        assert named == values
-
-    def test_the_channel_answers_are_named(self) -> None:
-        named = set(_CELL.findall(_tables()["path_item"]["outcome"]))
-        assert {a.value for a in ChannelAnswer} <= named
-
     async def test_a_live_answer_carries_exactly_the_documented_fields(
         self, bare_client: AsyncClient, db_session: AsyncSession
     ) -> None:
         key = await _group_job(db_session, 2)
         body = (await _read(bare_client, key)).json()
-        assert list(body) == list(jobs.SUMMARY_FIELDS)
-        assert list(body["job"]) == list(jobs.JOB_FIELDS)
-        assert list(body["job"]["pipeline"]) == list(jobs.PIPELINE_FIELDS)
-        assert list(body["job"]["deliveries"][0]) == list(jobs.DELIVERY_COUNT_FIELDS)
+        assert list(body) == list(jobs.Summary.model_fields)
+        assert list(body["job"]) == list(jobs.Job.model_fields)
+        assert list(body["job"]["pipeline"]) == list(jobs.Pipeline.model_fields)
+        assert list(body["job"]["deliveries"][0]) == list(
+            jobs.DeliveryCount.model_fields
+        )
         item = (await _read(bare_client, key, "/deliveries")).json()["items"][0]
-        assert list(item) == list(jobs.DELIVERY_ITEM_FIELDS)
+        assert list(item) == list(jobs.DeliveryItem.model_fields)
         step = (await _read(bare_client, key, "/path")).json()["items"][0]
-        assert list(step) == list(jobs.PATH_ITEM_FIELDS)
+        assert list(step) == list(jobs.PathItem.model_fields)

@@ -947,11 +947,11 @@ class TestTheAnswer:
         await _pass()
         read = await _read(bare_client, key)
         job = read["job"]
-        assert list(job) == list(jobs.JOB_FIELDS)
+        assert list(job) == list(jobs.Job.model_fields)
         assert job["status"] == "sent"
         assert job["target_type"] is None and job["target_value"] is None
         answer = job["answer"]
-        assert list(answer) == list(jobs.ANSWER_FIELDS)
+        assert list(answer) == list(jobs.Answer.model_fields)
         assert answer["state"] == "kept"
         # The bytes as they came -- not a re-serialization.
         assert answer["body"] == raw.decode()
@@ -1544,18 +1544,6 @@ class TestTheContract:
         sentence = _section_11()[start:start + 400]
         named = set(re.findall(r"`([a-z_]+)`", sentence.split("--")[0])) - {"params"}
         assert named == LLM_RESERVED_PARAMS
-
-    def test_the_answer_states_are_the_codes(self) -> None:
-        start = _DOC.index("\n### `answer`")
-        block = _DOC[start:_DOC.index("\n### ", start + 1)]
-        state_row = next(line for line in block.splitlines()
-                         if line.startswith("| `state`"))
-        named = set(re.findall(r"`([a-z_]+)`", state_row.split("|")[2])) - {
-            "body", "keep_until", "status",
-        }
-        assert named == {
-            jobs.AnswerState.NONE, jobs.AnswerState.KEPT, jobs.AnswerState.PURGED,
-        }
 
     def test_the_gateway_conditions_are_the_codes(self) -> None:
         """Section 11 says what a gateway set asks of the gateway, and the

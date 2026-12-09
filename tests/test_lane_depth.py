@@ -11,16 +11,13 @@
 #   M9   ready counted as status = pending (not the lane's condition)
 #                                         -> TestTheStates
 #   M10  a lane with no row left out of the answer -> TestEmptyAndUntaken
-#   M11  a key added to or dropped from INTEGRATION.md -> TestTheContract
 #   M12  the status condition dropped from the statement -> TestThePlan
 # =============================================================================
 
-import json
 import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from typing import Any
 from uuid import UUID
 
@@ -42,9 +39,6 @@ from app.engine.models import Notification, NotificationDelivery
 from tests.helpers import create_recipient, notification_row_fields, sql_shape
 
 _URL = "/api/v1/lanes/depth"
-_DOC = (Path(__file__).resolve().parents[1] / "deploy" / "INTEGRATION.md").read_text(
-    encoding="utf-8",
-)
 _TOKEN = "zq7" + "-depth-token-" + "xk4"
 
 
@@ -172,16 +166,21 @@ class TestReadOnlyAndAuth:
     async def test_the_session_is_read_only(
         self, client: AsyncClient, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
+        # What the route's session says of itself, kept here: the answer is
+        # the route's form (CT-2), and carries no key of a probe's.
+        seen: list[tuple[str, str]] = []
+
         async def probe(session: Any) -> dict[str, Any]:
             show = "SHOW transaction_read_only"
             mode = (await session.execute(text(show))).scalar_one()
             show = "SHOW transaction_isolation"
             level = (await session.execute(text(show))).scalar_one()
-            return {"lanes": {}, "mode": mode, "level": level}
+            seen.append((mode, level))
+            return {"lanes": {}}
 
         monkeypatch.setattr("app.api.lanes.lane_depth", probe)
-        body = await _depth(client)
-        assert (body["mode"], body["level"]) == ("on", "repeatable read")
+        await _depth(client)
+        assert seen == [("on", "repeatable read")]
 
     async def test_no_token_401_the_token_200(
         self, client: AsyncClient, anonymous_client: AsyncClient,
@@ -298,32 +297,3 @@ def _shape(plan: Any, depth: int = 0) -> str:
         node.get("Relation Name"), node.get("Index Name"),
     )))
     return "\n".join([line, *(_shape(c, depth + 1) for c in node.get("Plans", []))])
-
-
-class TestTheContract:
-    """done-when R-E (5): deploy/INTEGRATION.md "Lane depth" against the
-    code, both ways. M11."""
-
-    @staticmethod
-    def _section() -> str:
-        start = _DOC.index("### Lane depth\n")
-        end = re.compile(r"^#{2,3} ", re.M).search(_DOC, start + 4)
-        assert end is not None
-        return _DOC[start:end.start()]
-
-    async def test_the_example_is_a_real_answer(self, client: AsyncClient) -> None:
-        (block,) = re.findall(r"```json\n(.*?)```", self._section(), re.S)
-        example = json.loads(block)
-        real = await _depth(client)
-        assert set(example) == set(real) == {"lanes"}
-        assert set(example["lanes"]) == set(real["lanes"]) == {
-            lane.value for lane in Lane
-        }
-        for lane, entry in real["lanes"].items():
-            assert set(example["lanes"][lane]) == set(entry), lane
-
-    async def test_the_table_names_every_field(self, client: AsyncClient) -> None:
-        fields = set(re.findall(r"^\| `(\w+)` \|", self._section(), re.M))
-        entry = next(iter((await _depth(client))["lanes"].values()))
-        assert fields == set(entry)
-        assert fields  # the pair: the table is found

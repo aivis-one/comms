@@ -8,7 +8,7 @@ START: 202 with the attempt and its term, the same for a locked address;
 429 rate_limited with an honest Retry-After; every rule of the body a
 422 validation naming its field, each width on its edge, nothing written
 of a refused start. COMPLETE: each outcome of the check its status and
-class -- the status of its row of section 5 --, code_wrong with
+class, code_wrong with
 attempts_left and no fields, the proven address as entered and its
 subject in lower case, a link's label for a link only; a code of
 another form refused before the check and not counted. THE LOG: one line
@@ -20,8 +20,8 @@ Mutations: the router without its flag or not with it (M1, the guard),
 apart (M3), each rule of the body (M4), each outcome on another status
 (M5), attempts_left missing or in fields (M6), the address normalized or
 the subject not (M7), a label for another purpose (M8), a secret in the
-log (M9), a class off its row (M10), a malformed code checked (M11) --
-each red here.
+log (M9), a class on another status (M10), a malformed code checked
+(M11) -- each red here.
 """
 
 import json
@@ -37,7 +37,6 @@ from sqlalchemy import func, select, text
 from structlog.testing import capture_logs
 
 from app.api import login_email as login_email_api
-from app.api.errors import ErrorClass
 from app.core.config import settings
 from app.core.database import get_session_factory
 from app.login.codes import CodeStarted, Purpose, check_code, start_code
@@ -53,16 +52,6 @@ _PEPPER = "unit" + "-a4-" + "pepper-mark"
 _ADDRESS = "Anna.K@Example.COM"
 _IP = "203.0.113.7"
 _LABEL = "Telegram @unit" + "-a4"
-_DOC = (
-    Path(__file__).resolve().parents[1] / "deploy" / "INTEGRATION.md"
-).read_text(encoding="utf-8")
-_ROWS = {
-    cls: int(status) for status, cls in re.findall(
-        r"^\| (\d{3}) \| `(\w+)` \|",
-        _DOC.split("| status | class | when |", 1)[1].split("\n\n", 1)[0],
-        re.M,
-    )
-}
 
 
 @pytest.fixture(scope="module")
@@ -186,7 +175,7 @@ class TestTheStart:
             await session.commit()
         with capture_logs() as logs:
             refused = await _start(client)
-        assert refused.status_code == 429 == _ROWS["rate_limited"]
+        assert refused.status_code == 429
         assert _error(refused) == {
             "class": "rate_limited",
             "message": "too many sign-ins started; begin again after Retry-After",
@@ -294,7 +283,7 @@ class TestTheComplete:
         wrong = _wrong(started.code)
         for left in (4, 3, 2, 1):
             resp = await _complete(client, started.attempt, wrong)
-            assert resp.status_code == 422 == _ROWS["code_wrong"]
+            assert resp.status_code == 422
             assert _error(resp) == {
                 "class": "code_wrong", "message": "the code is wrong; try again",
                 "attempts_left": left,
@@ -331,20 +320,6 @@ class TestTheComplete:
         assert (expired.status_code, _error(expired)["class"]) == (
             410, "login_expired",
         )
-
-    @pytest.mark.parametrize("cls", [
-        "login_unknown", "login_expired", "login_replayed", "code_wrong",
-        "code_exhausted", "rate_limited",
-    ])
-    def test_each_class_has_its_row(self, cls: str) -> None:
-        """The statuses this file asserts are their rows' -- and each class
-        is the code's."""
-        assert cls in {c.value for c in ErrorClass}
-        expected = {
-            "login_unknown": 404, "login_expired": 410, "login_replayed": 409,
-            "code_wrong": 422, "code_exhausted": 410, "rate_limited": 429,
-        }
-        assert _ROWS[cls] == expected[cls]
 
     @pytest.mark.parametrize(("body", "field"), [
         ({"code": "12345"}, "code"),

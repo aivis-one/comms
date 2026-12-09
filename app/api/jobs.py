@@ -16,16 +16,16 @@
 # normalized, "%2F" is decoded differently by each hop. A query
 # parameter carries any key under standard percent-encoding; the one
 # trap -- an unencoded "+" reads as a space -- is the encoder's to
-# avoid, and deploy/INTEGRATION.md section 8 says so.
+# avoid, and the routes' descriptions say so.
 #
 # READ ONLY. Every route runs in a read-only REPEATABLE READ
 # transaction: nothing here can write, and the summary's queries see
 # one snapshot. A fixed number of queries per read, not one per
 # delivery.
 #
-# THE WIRE FORM IS A CLOSED FIELD SET per form (FORMS below), and
-# deploy/INTEGRATION.md section 8 carries one table per form; a test
-# holds the two to each other both ways. NEVER the letter: no title,
+# THE WIRE FORM IS A CLOSED FIELD SET per form -- the models below, each
+# a route's response_model, so the contract's schema
+# (deploy/contract/openapi.json) is the answer's form. NEVER the letter: no title,
 # body, action_data, error_message. A provider's words
 # come from the journal only -- sanitized, and cleared by forgetting.
 #
@@ -36,14 +36,18 @@
 
 from collections.abc import AsyncGenerator
 from datetime import datetime
+from enum import StrEnum
 from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
+from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.contract import ContractRoute
 from app.api.paging import (
     PAGE_LIMIT_DEFAULT,
+    Page,
     decode_cursor,
     decode_seq_cursor,
     page,
@@ -52,6 +56,19 @@ from app.api.paging import (
 )
 from app.core.constants import MAX_IDEMPOTENCY_KEY_LEN
 from app.core.database import get_session_factory
+from app.engine.constants import (
+    ADDRESS_TARGET,
+    DeliveryStatus,
+    FailureClass,
+    IntakeOutcomeClass,
+    JobWaitReason,
+    JournalStep,
+    JournalSubject,
+    NotificationStatus,
+    PipelineStep,
+    TargetType,
+    WaitReason,
+)
 from app.engine.models import (
     IntakeOutcome,
     LLMAnswer,
@@ -68,65 +85,177 @@ from app.engine.service import (
 )
 
 router = APIRouter(
+    route_class=ContractRoute,
     prefix="/api/v1/notifications/by-key",
     tags=["jobs"],
 )
 
 # -----------------------------------------------------------------------------
-# The closed field sets -- one per form, each a table in INTEGRATION.md §8
+# The forms of the answers -- each a closed field set, in its order
 # -----------------------------------------------------------------------------
-
-SUMMARY_FIELDS = ("idempotency_key", "intake", "job")
-INTAKE_ITEM_FIELDS = ("outcome", "reason", "received_at", "notification_id")
-JOB_FIELDS = (
-    "id", "type", "category", "target_type", "target_value", "correlation",
-    "status", "created_at", "scheduled_at", "expiry_at", "pipeline",
-    "deliveries", "answer",
-)
-# The model's answer on a job of the llm kind (P5-1). `state`: none (no
-# answer -- the job is active, or ended without one: its status says
-# which), kept (the body is here), purged (past keep_until: the body is
-# gone, the snapshot and the letter's hash stay).
-ANSWER_FIELDS = (
-    "state", "letter_hash", "audio_hash", "answered_by", "answered_at",
-    "keep_until", "body",
-)
-ANSWERED_BY_FIELDS = ("set", "provider", "model")
-PIPELINE_FIELDS = ("attempts", "step", "error", "retry_at")
-DELIVERY_COUNT_FIELDS = ("channel", "status", "count")
-DELIVERY_ITEM_FIELDS = (
-    "recipient_id", "channel", "status", "attempts", "failure_class",
-    "wait_reason", "next_retry_at", "sent_at", "read_at", "created_at",
-)
-PATH_ITEM_FIELDS = (
-    "at", "subject", "step", "outcome", "recipient_id", "channel",
-    "attempt", "wait_reason", "wait_until", "failure_class", "category",
-    "error", "provider_text", "template_unresolved",
-)
-
-FORMS: dict[str, tuple[str, ...]] = {
-    "summary": SUMMARY_FIELDS,
-    "intake_item": INTAKE_ITEM_FIELDS,
-    "job": JOB_FIELDS,
-    "pipeline": PIPELINE_FIELDS,
-    "answer": ANSWER_FIELDS,
-    "answered_by": ANSWERED_BY_FIELDS,
-    "delivery_count": DELIVERY_COUNT_FIELDS,
-    "delivery_item": DELIVERY_ITEM_FIELDS,
-    "path_item": PATH_ITEM_FIELDS,
-}
+#
+# The models are the routes' response_model: every answer is validated
+# against its form, so the contract's schema (deploy/contract/openapi.json)
+# names exactly the keys a route returns. Times are ISO 8601 with a zone.
 
 
-def _closed(fields: tuple[str, ...], values: dict[str, Any]) -> dict[str, Any]:
-    """The wire dict of one form: exactly its fields, in its order. A
-    value for a field outside the set, or a field without a value, is a
-    defect here -- not a quiet extra or a quiet gap on the wire."""
-    if set(values) != set(fields):
-        raise RuntimeError(
-            f"wire form drifted: extra {sorted(set(values) - set(fields))}, "
-            f"missing {sorted(set(fields) - set(values))}"
-        )
-    return {name: values[name] for name in fields}
+class IntakeItem(BaseModel):
+    """One outcome of the key's intake."""
+
+    outcome: IntakeOutcomeClass
+    reason: str | None = Field(
+        description="Why a request under the key was refused or conflicted, "
+        "naming the field -- never its value; null on `accepted`.",
+    )
+    received_at: str | None
+    notification_id: str | None = Field(
+        description="The job the request made; null unless `accepted`.",
+    )
+
+
+class Pipeline(BaseModel):
+    """Where the job is in comms' own pipeline."""
+
+    attempts: int
+    step: PipelineStep | None
+    error: str | None = Field(
+        description="The class of the pipeline's last failure, never a text.",
+    )
+    retry_at: str | None
+
+
+class DeliveryCount(BaseModel):
+    """The job's deliveries of one channel in one status."""
+
+    channel: str
+    status: DeliveryStatus
+    count: int
+
+
+class AnswerState(StrEnum):
+    """The state of the model's answer."""
+
+    NONE = "none"
+    KEPT = "kept"
+    PURGED = "purged"
+
+
+class AnsweredBy(BaseModel):
+    """Who answered: the key set, the provider, the model."""
+
+    set: str
+    provider: str | None
+    model: str | None
+
+
+class Answer(BaseModel):
+    """The model's answer on a job of the llm kind (P5-1)."""
+
+    state: AnswerState = Field(
+        description="`none` -- no answer: the job is active, or ended "
+        "without one (its status says which); `kept` -- the body is here; "
+        "`purged` -- past keep_until: the body is gone, who answered and "
+        "the letter's hash stay.",
+    )
+    letter_hash: str = Field(description="The hash of the letter asked.")
+    audio_hash: str | None = Field(
+        description="The hash of the audio body, once it was fetched and "
+        "answered.",
+    )
+    answered_by: AnsweredBy | None
+    answered_at: str | None
+    keep_until: str | None
+    body: str | None = Field(
+        description="The model's raw answer while it is kept.",
+    )
+
+
+class Job(BaseModel):
+    """The job: its envelope, its pipeline, its deliveries counted -- never
+    its letter."""
+
+    id: str
+    type: str
+    category: str | None
+    target_type: str | None = Field(
+        json_schema_extra={"enum": [*(t.value for t in TargetType), ADDRESS_TARGET]},
+    )
+    target_value: str | None
+    correlation: str | None
+    status: NotificationStatus
+    created_at: str | None
+    scheduled_at: str | None
+    expiry_at: str | None
+    pipeline: Pipeline
+    deliveries: list[DeliveryCount]
+    answer: Answer | None = Field(
+        description="The model's answer: null on a job for people.",
+    )
+
+
+class Summary(BaseModel):
+    """What comms knows of a key."""
+
+    idempotency_key: str
+    intake: list[IntakeItem]
+    job: Job | None = Field(
+        description="The job under the key; null when no request under it "
+        "was accepted (or retention removed it).",
+    )
+
+
+class DeliveryItem(BaseModel):
+    """One delivery of the job."""
+
+    recipient_id: str | None = Field(
+        description="null on the llm channel's delivery: it has no recipient.",
+    )
+    channel: str
+    status: DeliveryStatus
+    attempts: int
+    failure_class: FailureClass | None
+    wait_reason: WaitReason | None
+    next_retry_at: str | None
+    sent_at: str | None
+    read_at: str | None
+    created_at: str | None
+
+
+class PathItem(BaseModel):
+    """One step of the job's path through the journal."""
+
+    at: str | None
+    subject: JournalSubject
+    step: JournalStep
+    outcome: str | None = Field(
+        description="The step's outcome -- a channel's answer among them.",
+    )
+    recipient_id: str | None
+    channel: str | None
+    attempt: int | None
+    wait_reason: WaitReason | JobWaitReason | None = Field(
+        description="A delivery's wait, or the job's own behind the "
+        "pipeline's gate (`pipeline_retry`).",
+    )
+    wait_until: str | None
+    failure_class: FailureClass | None
+    category: str | None
+    error: str | None
+    provider_text: str | None = Field(
+        description="The provider's words, sanitized; cleared by forgetting.",
+    )
+    template_unresolved: list[str] | None = Field(
+        description="The template's paths that did not resolve in the "
+        "letter the channel took.",
+    )
+
+
+class DeliveryPage(Page[DeliveryItem]):
+    """A page of the job's deliveries, oldest first."""
+
+
+class PathPage(Page[PathItem]):
+    """A page of the job's path, in order."""
 
 
 def _iso(value: datetime | None) -> str | None:
@@ -138,20 +267,12 @@ def _str(value: UUID | None) -> str | None:
 
 
 def _intake_item(row: IntakeOutcome) -> dict[str, Any]:
-    return _closed(INTAKE_ITEM_FIELDS, {
+    return {
         "outcome": row.outcome,
         "reason": row.reason,
         "received_at": _iso(row.received_at),
         "notification_id": _str(row.notification_id),
-    })
-
-
-class AnswerState:
-    """The values of `answer.state`."""
-
-    NONE = "none"
-    KEPT = "kept"
-    PURGED = "purged"
+    }
 
 
 def _answer(call: LLMCall, answer: LLMAnswer | None) -> dict[str, Any]:
@@ -163,23 +284,23 @@ def _answer(call: LLMCall, answer: LLMAnswer | None) -> dict[str, Any]:
         state = AnswerState.PURGED
     else:
         state = AnswerState.KEPT
-    return _closed(ANSWER_FIELDS, {
+    return {
         "state": state,
         "letter_hash": call.letter_hash,
         # The audio body's hash (P5-2): the body is part of the question
         # (spec §14.11). Known once the body was fetched and answered.
         "audio_hash": None if answer is None else answer.audio_hash,
         "answered_by": (
-            None if answer is None else _closed(ANSWERED_BY_FIELDS, {
+            None if answer is None else {
                 "set": answer.answered_set,
                 "provider": answer.answered_provider,
                 "model": answer.answered_model,
-            })
+            }
         ),
         "answered_at": None if answer is None else _iso(answer.answered_at),
         "keep_until": None if answer is None else _iso(answer.keep_until),
         "body": None if answer is None else answer.body,
-    })
+    }
 
 
 def _job(
@@ -188,7 +309,7 @@ def _job(
     call: LLMCall | None = None,
     answer: LLMAnswer | None = None,
 ) -> dict[str, Any]:
-    return _closed(JOB_FIELDS, {
+    return {
         "id": str(job.id),
         "type": job.type,
         "category": job.category,
@@ -199,24 +320,22 @@ def _job(
         "created_at": _iso(job.created_at),
         "scheduled_at": _iso(job.scheduled_at),
         "expiry_at": _iso(job.expiry_at),
-        "pipeline": _closed(PIPELINE_FIELDS, {
+        "pipeline": {
             "attempts": job.pipeline_attempts,
             "step": job.pipeline_step,
             "error": job.pipeline_error,
             "retry_at": _iso(job.pipeline_retry_at),
-        }),
+        },
         "deliveries": [
-            _closed(DELIVERY_COUNT_FIELDS, {
-                "channel": channel, "status": status, "count": count,
-            })
+            {"channel": channel, "status": status, "count": count}
             for channel, status, count in counts
         ],
         "answer": None if call is None else _answer(call, answer),
-    })
+    }
 
 
 def _delivery_item(row: NotificationDelivery) -> dict[str, Any]:
-    return _closed(DELIVERY_ITEM_FIELDS, {
+    return {
         # null on the llm channel's delivery (P5-1): it has no recipient.
         "recipient_id": _str(row.recipient_id),
         "channel": row.channel,
@@ -228,11 +347,11 @@ def _delivery_item(row: NotificationDelivery) -> dict[str, Any]:
         "sent_at": _iso(row.sent_at),
         "read_at": _iso(row.read_at),
         "created_at": _iso(row.created_at),
-    })
+    }
 
 
 def _path_item(row: NotificationTransition) -> dict[str, Any]:
-    return _closed(PATH_ITEM_FIELDS, {
+    return {
         "at": _iso(row.at),
         "subject": row.subject,
         "step": row.step,
@@ -252,7 +371,7 @@ def _path_item(row: NotificationTransition) -> dict[str, Any]:
             None if row.template_unresolved is None
             else list(row.template_unresolved)
         ),
-    })
+    }
 
 
 # -----------------------------------------------------------------------------
@@ -285,7 +404,18 @@ def _key_param() -> Any:
 # -----------------------------------------------------------------------------
 
 
-@router.get("")
+_KEY_RULES = (
+    "The key is a query parameter, percent-encoded (an unencoded `+` reads "
+    "as a space). Read only: one snapshot of comms. Never the letter."
+)
+
+
+@router.get("", response_model=Summary, description=(
+    "What comms knows of a key: every outcome of its intake, its job (or "
+    "null), the job's deliveries counted by channel and status. The read "
+    "is the truth; a push only says \"go read\". 404 `not_found` when the "
+    "key answers nothing at all. " + _KEY_RULES
+))
 async def read_by_key(
     key: str = _key_param(),
     session: AsyncSession = Depends(read_only_snapshot),
@@ -294,17 +424,20 @@ async def read_by_key(
     job's deliveries counted by channel and status. 404 when the key
     answers nothing at all."""
     read = await read_job_by_key(session, key)
-    return _closed(SUMMARY_FIELDS, {
+    return {
         "idempotency_key": key,
         "intake": [_intake_item(row) for row in read.intake],
         "job": (
             _job(read.job, read.delivery_counts, read.llm_call, read.llm_answer)
             if read.job is not None else None
         ),
-    })
+    }
 
 
-@router.get("/deliveries")
+@router.get("/deliveries", response_model=DeliveryPage, description=(
+    "A page of the job's deliveries, oldest first. 404 `not_found` when the "
+    "key has no job. " + _KEY_RULES
+))
 async def read_deliveries(
     key: str = _key_param(),
     limit: int = Query(default=PAGE_LIMIT_DEFAULT),
@@ -321,7 +454,10 @@ async def read_deliveries(
     return page(rows, next_cursor, _delivery_item)
 
 
-@router.get("/path")
+@router.get("/path", response_model=PathPage, description=(
+    "A page of the job's path through the journal, in order. 404 "
+    "`not_found` when the key has no job. " + _KEY_RULES
+))
 async def read_path(
     key: str = _key_param(),
     limit: int = Query(default=PAGE_LIMIT_DEFAULT),

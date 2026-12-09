@@ -18,15 +18,43 @@
 from typing import Any
 
 from fastapi import APIRouter, Depends
+from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.contract import ContractRoute
 from app.api.jobs import read_only_snapshot
 from app.oauth.keys import public_jwks
 
-router = APIRouter(prefix="/api/v1/oauth", tags=["oauth"])
+router = APIRouter(prefix="/api/v1/oauth", tags=["oauth"], route_class=ContractRoute)
 
 
-@router.get("/keys")
+class SigningKey(BaseModel):
+    """One public key, a JWK: public members only."""
+
+    kty: str
+    crv: str
+    x: str
+    y: str
+    kid: str
+    use: str
+    alg: str
+
+
+class SigningKeys(BaseModel):
+    """A JWK Set."""
+
+    keys: list[SigningKey] = Field(
+        description="The current key, the next one and each previous one "
+        "while it may still verify a token.",
+    )
+
+
+@router.get("/keys", response_model=SigningKeys, description=(
+    "The public keys that sign the access tokens of the AI clients, as a "
+    "JWK Set. Take them at the product's start and when a token names a "
+    "kid you do not know -- never for every call. Reads only. Only with "
+    "the option `oauth` on."
+))
 async def get_signing_keys(
     session: AsyncSession = Depends(read_only_snapshot),
 ) -> dict[str, Any]:

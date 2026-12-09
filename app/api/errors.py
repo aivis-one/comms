@@ -63,6 +63,7 @@ import structlog
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
 from sqlalchemy.exc import DBAPIError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -133,7 +134,7 @@ class ErrorClass(StrEnum):
 # text, like the internal one. On a write the outcome is UNKNOWN: a
 # connection lost on the COMMIT itself may have taken the commit with it
 # or not -- so the answer says to repeat with the same key, which every
-# write is safe to repeat by (deploy/INTEGRATION.md section 5).
+# write is safe to repeat by (app/api/contract.py API_DESCRIPTION).
 _UNAVAILABLE_DETAIL = (
     "The service could not complete the request now; its outcome is "
     "unknown. Repeat the same request -- with the same key, where the "
@@ -144,18 +145,102 @@ _RETRY_AFTER = {"Retry-After": "1"}
 
 def unavailable_response() -> JSONResponse:
     """THE answer to a transient failure: 503, `unavailable`."""
-    return error_response(
-        503, ErrorClass.UNAVAILABLE, _UNAVAILABLE_DETAIL, headers=_RETRY_AFTER,
+    return refusal(
+        ErrorClass.UNAVAILABLE, _UNAVAILABLE_DETAIL, headers=_RETRY_AFTER,
     )
 
 
-_HTTP_CLASSES = {
-    401: ErrorClass.UNAUTHORIZED,
-    403: ErrorClass.FORBIDDEN,
-    404: ErrorClass.NOT_FOUND,
-    405: ErrorClass.METHOD_NOT_ALLOWED,
-    422: ErrorClass.VALIDATION,
+# THE STATUS OF EVERY CLASS -- the one table: every refusal of comms is
+# answered with its class's status from here (refusal below), and the
+# contract's schema says it from here (app/api/contract.py). Not here:
+# bad_request, whose status is the framework's refusal's own.
+ERROR_STATUS: dict[ErrorClass, int] = {
+    ErrorClass.VALIDATION: 422,
+    ErrorClass.UNAUTHORIZED: 401,
+    ErrorClass.FORBIDDEN: 403,
+    ErrorClass.NOT_FOUND: 404,
+    ErrorClass.METHOD_NOT_ALLOWED: 405,
+    ErrorClass.CONFLICT: 409,
+    ErrorClass.STALE_SNAPSHOT: 409,
+    ErrorClass.RECIPIENT_DELETED: 409,
+    ErrorClass.CURSOR_EXPIRED: 410,
+    ErrorClass.INTERNAL: 500,
+    ErrorClass.UNAVAILABLE: 503,
+    ErrorClass.LOGIN_UNKNOWN: 404,
+    ErrorClass.LOGIN_EXPIRED: 410,
+    ErrorClass.LOGIN_REPLAYED: 409,
+    ErrorClass.PROVIDER_REFUSED: 422,
+    ErrorClass.PROVIDER_UNAVAILABLE: 503,
+    ErrorClass.ID_TOKEN_INVALID: 502,
+    ErrorClass.CODE_WRONG: 422,
+    ErrorClass.CODE_EXHAUSTED: 410,
+    ErrorClass.RATE_LIMITED: 429,
 }
+# The statuses of bad_request: a body that cannot be read as JSON, a
+# body past the limit (app/api/body_limit.py).
+BAD_REQUEST_STATUSES = (400, 413)
+
+# The framework's own refusals (the router's 401 / 403 / 404 / 405, a
+# request's form): their class by their status.
+_HTTP_CLASSES = {
+    ERROR_STATUS[error_class]: error_class
+    for error_class in (
+        ErrorClass.UNAUTHORIZED,
+        ErrorClass.FORBIDDEN,
+        ErrorClass.NOT_FOUND,
+        ErrorClass.METHOD_NOT_ALLOWED,
+        ErrorClass.VALIDATION,
+    )
+}
+
+
+class RefusalField(BaseModel):
+    """An input a request's form refused."""
+
+    loc: list[str | int] = Field(
+        description="Where the input is: `body`, `query`, `path` or "
+        "`header`, then its keys.",
+    )
+    message: str
+
+
+class RefusalError(BaseModel):
+    """The refusal."""
+
+    error_class: ErrorClass = Field(
+        alias="class", description="What a program branches on.",
+    )
+    message: str = Field(description="For a person; never parsed.")
+    fields: list[RefusalField] | None = Field(
+        default=None,
+        description="Only on `validation` of the request's form: each "
+        "input refused.",
+    )
+    attempts_left: int | None = Field(
+        default=None,
+        description="Only on `code_wrong`: the wrong codes the sign-in "
+        "still takes.",
+    )
+
+
+class RefusalBody(BaseModel):
+    """THE error body (the schema's Refusal)."""
+
+    error: RefusalError
+
+
+def refusal(
+    error_class: ErrorClass,
+    message: str,
+    *,
+    headers: dict[str, str] | None = None,
+    attempts_left: int | None = None,
+) -> JSONResponse:
+    """The refusal of `error_class`, at its status (ERROR_STATUS)."""
+    return error_response(
+        ERROR_STATUS[error_class], error_class, message,
+        headers=headers, attempts_left=attempts_left,
+    )
 
 
 def error_response(
@@ -186,31 +271,29 @@ def register_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(NotFoundError)
     async def _not_found(request: Request, exc: NotFoundError) -> JSONResponse:
-        return error_response(404, ErrorClass.NOT_FOUND, str(exc))
+        return refusal(ErrorClass.NOT_FOUND, str(exc))
 
     @app.exception_handler(AuthorizationError)
     async def _forbidden(
         request: Request, exc: AuthorizationError
     ) -> JSONResponse:
-        return error_response(403, ErrorClass.FORBIDDEN, str(exc))
+        return refusal(ErrorClass.FORBIDDEN, str(exc))
 
     @app.exception_handler(ValidationError)
     async def _validation(
         request: Request, exc: ValidationError
     ) -> JSONResponse:
-        # Literal 422: starlette renamed the constant mid-flight within
-        # our fastapi pin range; the number does not move.
-        return error_response(422, ErrorClass.VALIDATION, str(exc))
+        return refusal(ErrorClass.VALIDATION, str(exc))
 
     @app.exception_handler(ConflictError)
     async def _conflict(request: Request, exc: ConflictError) -> JSONResponse:
-        return error_response(409, conflict_class(exc), str(exc))
+        return refusal(ErrorClass(conflict_class(exc)), str(exc))
 
     @app.exception_handler(CursorExpiredError)
     async def _cursor_expired(
         request: Request, exc: CursorExpiredError
     ) -> JSONResponse:
-        return error_response(410, ErrorClass.CURSOR_EXPIRED, str(exc))
+        return refusal(ErrorClass.CURSOR_EXPIRED, str(exc))
 
     @app.exception_handler(RequestValidationError)
     async def _request_validation(
@@ -222,7 +305,8 @@ def register_error_handlers(app: FastAPI) -> None:
             for err in exc.errors()
         ]
         return error_response(
-            422, ErrorClass.VALIDATION, "the request is invalid", fields=fields,
+            ERROR_STATUS[ErrorClass.VALIDATION], ErrorClass.VALIDATION,
+            "the request is invalid", fields=fields,
         )
 
     @app.exception_handler(StarletteHTTPException)
@@ -289,7 +373,7 @@ def register_error_handlers(app: FastAPI) -> None:
             error_type=type(exc).__name__,
             exception=sanitized_traceback(exc),
         )
-        return error_response(500, ErrorClass.INTERNAL, _DB_FAILURE_DETAIL)
+        return refusal(ErrorClass.INTERNAL, _DB_FAILURE_DETAIL)
 
 
     app.add_middleware(UnhandledErrorMiddleware)
@@ -340,6 +424,6 @@ class UnhandledErrorMiddleware:
             )
             response = (
                 unavailable_response() if transient
-                else error_response(500, ErrorClass.INTERNAL, _DB_FAILURE_DETAIL)
+                else refusal(ErrorClass.INTERNAL, _DB_FAILURE_DETAIL)
             )
             await response(scope, receive, send)

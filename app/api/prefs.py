@@ -10,13 +10,10 @@
 # through without re-assembly or re-conversion.
 #
 # THE CONTRACT -- the GET and PATCH forms, the fields of a schedule
-# period and every rule of a write -- is written out in full in ONE
-# place: deploy/INTEGRATION.md, "6. Preferences". It is not repeated
-# here; tests/test_delivery_contract.py holds that section to the
-# models below and to what GET really returns. The error body and
-# paging are the protocol's (INTEGRATION.md, "5. The resource
-# protocol"); who may read whose preferences is the product proxy's
-# check (INTEGRATION.md, "What comms takes on trust").
+# period and every rule of a write -- is the models below and the
+# routes' descriptions, the schema of deploy/contract/openapi.json. The
+# error body is the protocol's (app/api/errors.py); who may read whose
+# preferences is the product proxy's check.
 #
 # DAY-CODE CONVERSION (arch decision (a)): comms stores ISO weekdays
 # 1..7 but the wire speaks the codes mon..sun -- converted HERE, inside
@@ -32,6 +29,7 @@ from fastapi import APIRouter, Body, Depends
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.contract import ContractRoute
 from app.api.deps import DbSession
 from app.audience.prefs import (
     RecipientPreferences,
@@ -46,6 +44,7 @@ from app.core.exceptions import ValidationError
 from app.profile.registry import registry
 
 router = APIRouter(
+    route_class=ContractRoute,
     prefix="/api/v1/recipients/{recipient_id}/preferences",
     tags=["preferences"],
 )
@@ -136,10 +135,16 @@ class PeriodIn(BaseModel):
 
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
-    day: str
+    day: str = Field(json_schema_extra={"enum": list(_DAY_CODES)})
     # "from" is a Python keyword -> alias.
-    from_: str = Field(alias="from")
-    to: str
+    from_: str = Field(
+        alias="from",
+        description="HH:MM exactly, 00:00..23:59: the start.",
+    )
+    to: str = Field(
+        description="HH:MM exactly, after `from` on the same day; 24:00 is "
+        "the end of the day.",
+    )
 
     @field_validator("day")
     @classmethod
@@ -164,6 +169,35 @@ class PeriodIn(BaseModel):
             "from": _minutes(self.from_, "from"),
             "to": _minutes(self.to, "to"),
         }
+
+
+class Period(PeriodIn):
+    """One period during which delivery is allowed, as the form reads."""
+
+
+class PreferencesForm(BaseModel):
+    """The preferences of a recipient, one object for a settings screen."""
+
+    categories: dict[str, bool] = Field(
+        description="One key per category the profile declares, "
+        "alphabetical; true = enabled (not muted).",
+    )
+    channels: dict[str, bool] = Field(
+        description="One key per outside channel of comms, alphabetical, "
+        "whether this deploy has it on or not; true = on (the default), "
+        "false = the person switched it off: nothing goes to them through "
+        "it -- a waiting delivery is `suppressed`, never moved to another "
+        "channel. The inbox, in_app, is no outside channel.",
+    )
+    schedule: list[Period] | None = Field(
+        description="The periods when comms MAY deliver (not quiet hours), "
+        "or null: any hour. A type with `recipient_schedule: bypass` goes at "
+        "any hour.",
+    )
+    timezone: str | None = Field(
+        description="Read-only, the recipient's snapshot: the periods are "
+        "read in it (the deploy's default when null).",
+    )
 
 
 class PreferencesPatch(BaseModel):
@@ -237,7 +271,10 @@ def _facade_form(prefs: RecipientPreferences) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-@router.get("")
+@router.get("", response_model=PreferencesForm, description=(
+    "The recipient's preferences. 404 `not_found` for a recipient comms "
+    "was never sent."
+))
 async def get_preferences_form(
     recipient_id: UUID,
     session: AsyncSession = Depends(get_db_reader),
@@ -248,7 +285,18 @@ async def get_preferences_form(
     return _facade_form(prefs)
 
 
-@router.patch("")
+@router.patch("", response_model=PreferencesForm, description=(
+    "A partial write, one transaction, answered with the full form -- "
+    "writing then reading is a fixed point. `categories` and `channels` are "
+    "partial: only the listed toggles change; an unknown category, or a "
+    "channel that is no outside channel (in_app included), is 422 "
+    "`validation` and nothing is written. `schedule` replaces the whole "
+    "schedule when present, null clears it, omitted leaves it. A period "
+    "covers one day and never crosses midnight; a list is refused when "
+    "empty (send null) or when two periods of a day overlap or touch. An "
+    "unknown key -- `timezone` included -- is 422. A write for a recipient "
+    "deleted is 409 `recipient_deleted`, nothing written."
+))
 async def patch_preferences_form(
     session: DbSession,
     recipient_id: UUID,
@@ -258,7 +306,7 @@ async def patch_preferences_form(
     schedule replaces whole.
 
     Returns the full updated form: writing then reading is a fixed
-    point (INTEGRATION.md, "6. Preferences").
+    point.
     """
     if patch.categories is not None:
         # Toggle semantics: true = enabled = NOT muted. Validation of

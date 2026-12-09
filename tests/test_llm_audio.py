@@ -814,7 +814,7 @@ class TestTheAudioHash:
         one = (await _read(bare_client, first))["job"]["answer"]
         two = (await _read(bare_client, second))["job"]["answer"]
         none = (await _read(bare_client, plain))["job"]["answer"]
-        assert list(one) == list(jobs.ANSWER_FIELDS)
+        assert list(one) == list(jobs.Answer.model_fields)
         assert one["audio_hash"] == hashlib.sha256(_BODY).hexdigest()
         assert two["audio_hash"] == hashlib.sha256(other).hexdigest()
         assert one["letter_hash"] == two["letter_hash"] == none["letter_hash"]
@@ -966,11 +966,6 @@ class TestTheContract:
         assert "PRODUCT_STORAGE_ADDRESS" in primer
         for text in (_DOC, primer):
             assert "LLM_BODY_HOSTS" not in text
-
-    async def test_the_audio_hash_is_documented(self) -> None:
-        start = _DOC.index("\n### `answer`")
-        block = _DOC[start:_DOC.index("\n### ", start + 1)]
-        assert "| `audio_hash` |" in block
 
     def test_no_body_kept_anywhere(self) -> None:
         """The body is in no column: the two new ones are the link (until

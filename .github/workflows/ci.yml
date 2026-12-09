@@ -8,8 +8,10 @@
 #            (scripts/check_primer_yaml.py).
 # First of the other three, alone (CI-1):
 #   checks what reads the tree and the schema and takes seconds: ruff,
-#          mypy, the two fences, `alembic upgrade head` + `alembic
-#          check`, the suite's collection, the tree's guards -- a small
+#          mypy, the two fences, the API's schema made again and
+#          compared with deploy/contract/openapi.json, `alembic upgrade
+#          head` + `alembic check`, the suite's collection, the tree's
+#          guards -- a small
 #          mistake is red in minutes, and the two full jobs do not start.
 #          It also makes the suite's THREE PARTS (CI-2, step `parts`) and
 #          holds that together they are the whole suite, nothing twice.
@@ -126,6 +128,11 @@ jobs:
 
       - name: Type check (mypy)
         run: mypy app
+
+      # The API's schema for the product, deploy/contract/openapi.json, is
+      # what the code makes (CT-2): made again here, red when it differs.
+      - name: The API's schema is the code's
+        run: python scripts/openapi.py --check
 
       # Every test module imports: a syntax or import error in one is red
       # here, not after the suite's first 3000 nodes.

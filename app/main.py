@@ -7,8 +7,8 @@
 # form and rules are app/api/report.py, what they measure is wired here)
 # plus the internal product-facing API under /api/v1 (app/api/), every
 # router guarded by the service-to-service bearer token (Phase 3b). The
-# routers are the include_router block below -- that block is the list;
-# deploy/INTEGRATION.md is the contract.
+# routers are create_app's -- that function is the list; the schema of
+# the API is deploy/contract/openapi.json, made from it (CT-2).
 #
 # The notification worker does NOT run inside this process (unlike the
 # donors, which ticked daemons in the API lifespan). It is a separate
@@ -33,13 +33,14 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 import structlog
-from fastapi import Depends, FastAPI
+from fastapi import APIRouter, Depends, FastAPI
 from pydantic import JsonValue
 from redis.asyncio import Redis
 
 from app.api.body_limit import LimitRequestBody
 from app.api.changes import router as changes_router
 from app.api.channels import router as channels_router
+from app.api.contract import API_DESCRIPTION, API_TITLE, REFUSAL
 from app.api.deps import (
     refuse_repeated_query,
     refuse_unstorable_body,
@@ -113,70 +114,84 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     logger.info("comms_stopped")
 
 
-# THE INTERACTIVE SCHEMA IS NOT A PRODUCT SURFACE. FastAPI serves
-# /docs, /redoc and /openapi.json as routes of their own, and what they
-# publish is every route's docstring. Those docstrings are written for
-# us: they carry KNOWN CEILING blocks, release markers and, on one route,
-# the sentence describing a read-authz bypass -- text for the next
-# developer, published to anyone who asks.
+# THE INTERACTIVE SCHEMA IS NOT SERVED. FastAPI would serve /docs, /redoc
+# and /openapi.json as routes of their own; comms serves none of them, ever
+# (LEG-1: comms has one mode) -- openapi_url=None also removes /docs and
+# /redoc, and the explicit Nones say so to the next reader. The schema of
+# the API is a file of the contract, deploy/contract/openapi.json, made
+# from create_app by scripts/openapi.py (CT-2) with every option on and
+# without a docstring: what it says is the routes, their models and the
+# descriptions written for the product (app/api/contract.py).
 #
-# An integrator does not need them: deploy/INTEGRATION.md is the
-# contract, and it is written for that reader. So the three endpoints do
-# not exist at all, ever (LEG-1: comms has one mode) -- openapi_url=None
-# also removes /docs and /redoc, and the explicit Nones say so to the
-# next reader rather than leaving it to be discovered. No version is
-# given either: with no schema it is published nowhere, and every log
-# line names the release (app/core/logging.py).
-app = FastAPI(
-    title="COMMS Service",
-    lifespan=lifespan,
-    openapi_url=None,
-    docs_url=None,
-    redoc_url=None,
-    # Before every route: a key given twice is refused, not read as its
-    # last value; a query or body string the database cannot store is a
-    # 422, not the driver's 500 (app/api/deps.py).
-    dependencies=[
-        Depends(refuse_repeated_query),
-        Depends(refuse_unstorable_query),
-        Depends(refuse_unstorable_body),
-    ],
+# The options whose routes the application has (app/core/modules.py): the
+# sign-in through Telegram (`login`), the sign-in by a code sent by e-mail
+# (`login_email`), the public signing keys of the door of the AI clients
+# (`oauth`) -- each router exists only with its option on
+# (tests/test_options_off.py).
+OPTION_ROUTERS: tuple[tuple[str, APIRouter], ...] = (
+    ("login", login_router),
+    ("login_email", login_email_router),
+    ("oauth", oauth_router),
 )
-register_error_handlers(app)
-# Every request's body bounded at MAX_REQUEST_BODY_BYTES, refused 413
-# before a byte past it is read or parsed (app/api/body_limit.py, PERF-3).
-app.add_middleware(LimitRequestBody)
-# The service token, asked before routing and before the body is read,
-# counted, parsed or checked; /health and /ready alone are open
-# (app/api/service_auth.py, REV-3). Outside the body limit.
-app.add_middleware(RequireServiceToken)
-# The request id (protocol 9.6), before anything else of comms looks at
-# the request: the 401 and the 413 carry it too (app/api/request_id.py).
-# Added last, the outermost.
-app.add_middleware(RequestId)
-app.include_router(inbox_router)
-app.include_router(jobs_router)
-app.include_router(changes_router)
-app.include_router(prefs_router)
-app.include_router(messaging_router)
-app.include_router(sections_router)
-app.include_router(participants_router)
-app.include_router(recipients_router)
-app.include_router(channels_router)
-app.include_router(lanes_router)
-# The sign-in (the option `login`, app/core/modules.py): its routes exist
-# only with the option on (tests/test_options_off.py).
-if settings.login_enabled == "true":
-    app.include_router(login_router)
-# The sign-in by a code sent by e-mail (the option `login_email`, A-4):
-# alike, behind its own flag.
-if settings.login_email_enabled == "true":
-    app.include_router(login_email_router)
-# The public signing keys of the door of the AI clients (the option
-# `oauth`, O-4): alike, behind its flag.
-if settings.oauth_enabled == "true":
-    app.include_router(oauth_router)
 
+
+def create_app(options: frozenset[str]) -> FastAPI:
+    """The application with the routers of `options` (names of
+    OPTION_ROUTERS) -- the deploy's options at the import below, every
+    option for the contract's schema (scripts/openapi.py)."""
+    application = FastAPI(
+        title=API_TITLE,
+        description=API_DESCRIPTION,
+        lifespan=lifespan,
+        openapi_url=None,
+        docs_url=None,
+        redoc_url=None,
+        # Every refusal of every route is one form (app/api/errors.py):
+        # said once, as the response of every status a route does not
+        # name (app/api/contract.py REFUSAL).
+        responses={"default": REFUSAL},
+        # Before every route: a key given twice is refused, not read as
+        # its last value; a query or body string the database cannot
+        # store is a 422, not the driver's 500 (app/api/deps.py).
+        dependencies=[
+            Depends(refuse_repeated_query),
+            Depends(refuse_unstorable_query),
+            Depends(refuse_unstorable_body),
+        ],
+    )
+    register_error_handlers(application)
+    # Every request's body bounded at MAX_REQUEST_BODY_BYTES, refused 413
+    # before a byte past it is read or parsed (app/api/body_limit.py,
+    # PERF-3).
+    application.add_middleware(LimitRequestBody)
+    # The service token, asked before routing and before the body is
+    # read, counted, parsed or checked; /health and /ready alone are open
+    # (app/api/service_auth.py, REV-3). Outside the body limit.
+    application.add_middleware(RequireServiceToken)
+    # The request id (protocol 9.6), before anything else of comms looks
+    # at the request: the 401 and the 413 carry it too
+    # (app/api/request_id.py). Added last, the outermost.
+    application.add_middleware(RequestId)
+    for router in (
+        inbox_router,
+        jobs_router,
+        changes_router,
+        prefs_router,
+        messaging_router,
+        sections_router,
+        participants_router,
+        recipients_router,
+        channels_router,
+        lanes_router,
+    ):
+        application.include_router(router)
+    for option, router in OPTION_ROUTERS:
+        if option in options:
+            application.include_router(router)
+    # /health and /ready are the machine's, read by its own model of the
+    # report (protocol 9) -- not the product's contract: out of the schema.
+    application.include_router(report.router, include_in_schema=False)
+    return application
 
 _redis: Redis | None = None
 
@@ -216,4 +231,12 @@ report = Report(
     checks={REDIS: lambda: redis_answers()},
     details=lambda: details(),
 )
-app.include_router(report.router)
+
+app = create_app(frozenset(
+    option for option, flag in (
+        ("login", settings.login_enabled),
+        ("login_email", settings.login_email_enabled),
+        ("oauth", settings.oauth_enabled),
+    )
+    if flag == "true"
+))

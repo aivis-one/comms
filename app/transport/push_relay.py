@@ -15,8 +15,10 @@
 # letter. So two pushes of one job in either order, or one push twice,
 # lead the product to the same read of the current truth (spec §7.2),
 # and the relay needs no ordering and no deduplication beyond
-# collapsing the keys of one batch. The fields are written once, in
-# deploy/INTEGRATION.md section 10.
+# collapsing the keys of one batch. The entry is written once, in the
+# contract deploy/contract/push.schema.json (CT-2), which the product
+# reads: its fields and its version are READ from it at import, and an
+# entry of other fields than the file's refuses the start.
 #
 # ONE TICK, THREE STEPS, NO TRANSACTION ACROSS REDIS:
 #   1. read a batch of committed rows with their keys (a short read --
@@ -81,6 +83,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core import liveness
 from app.core.config import settings
 from app.core.constants import PUSH_RELAY_BATCH, PUSH_RELAY_INTERVAL_SECONDS
+from app.core.contract import CONTRACT_PATH, ContractError, load_contract
 from app.core.database import get_session_factory
 from app.core.sanitize import sanitized_traceback
 from app.engine.models import Notification, PushOutbox
@@ -88,17 +91,32 @@ from app.transport.connection import redis_client, redis_socket_timeout
 
 logger = structlog.get_logger()
 
-# The push's format version: a listener that meets another one stops
-# rather than guesses (deploy/INTEGRATION.md section 10).
-PUSH_FORMAT_VERSION = 1
+# The contract of an entry, read once at import; a file comms cannot read
+# refuses the start (app/core/contract.py load_contract).
+PUSH_CONTRACT = load_contract(
+    CONTRACT_PATH.with_name("push.schema.json"), "push",
+)
 
-# Every field of a push entry -- the contract; nothing else is written.
-PUSH_FIELDS = ("v", "idempotency_key")
+# The push's format version: a listener that meets another one stops
+# rather than guesses.
+PUSH_FORMAT_VERSION: str = PUSH_CONTRACT["properties"]["v"]["const"]
+
+# Every field of a push entry -- the contract's; nothing else is written.
+PUSH_FIELDS = tuple(PUSH_CONTRACT["properties"])
 
 
 def push_entry(idempotency_key: str) -> dict[FieldT, EncodableT]:
     """The stream entry of one push: the format version and the key."""
-    return {"v": str(PUSH_FORMAT_VERSION), "idempotency_key": idempotency_key}
+    return {"v": PUSH_FORMAT_VERSION, "idempotency_key": idempotency_key}
+
+
+# The entry the relay writes must be the contract's, field for field: an
+# entry of other fields refuses the start, here at the import.
+if tuple(push_entry("")) != PUSH_FIELDS:
+    raise ContractError(
+        f"the push contract names the fields {list(PUSH_FIELDS)}; comms "
+        f"writes {list(push_entry(''))}"
+    )
 
 
 async def delete_published(session: AsyncSession, ids: list[int]) -> int:

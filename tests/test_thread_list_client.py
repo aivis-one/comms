@@ -40,8 +40,7 @@ from httpx import AsyncClient
 from sqlalchemy import event, text
 
 from app.api.messaging import (
-    FEED_VARIANT_FIELDS,
-    LAST_MESSAGE_FIELDS,
+    FeedVariant,
 )
 from app.core.database import get_engine, get_session_factory
 from app.messaging.constants import VariantState
@@ -183,7 +182,7 @@ class TestTheLastMessage:
             (row,) = (await _list(
                 client, with_last_message="true", **params)).json()["items"]
             preview = row["last_message"]
-            assert set(preview) == set(LAST_MESSAGE_FIELDS)
+            assert set(preview) == {"id", "sender", "body", "created_at"}
             assert (preview["id"], preview["sender"], preview["body"]) == (
                 last, str(master), "second -- emu-3301",
             )
@@ -298,7 +297,7 @@ class TestThePreview:
         await _variant(client, thread, message, _text("de", await _job(), "en"))
         preview = await self._same_as_feed(client, thread, reader, "de",
                                            VariantState.READY)
-        assert set(preview["variant"]) == set(FEED_VARIANT_FIELDS)
+        assert set(preview["variant"]) == set(FeedVariant.model_fields)
 
     async def test_not_needed(self, client: AsyncClient, direction: str) -> None:
         """Through another variant whose source is the reader's language
