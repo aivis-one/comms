@@ -193,6 +193,7 @@ class TestTheIntake:
         reason = await _reason(db_session, data["idempotency_key"])
         assert field in reason
         assert _S not in reason  # the field, never the value
+        assert await _count(db_session, data["idempotency_key"]) == 0
 
     async def test_an_unknown_field_is_counted_never_named(
         self, db_session: AsyncSession
