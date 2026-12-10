@@ -3292,7 +3292,7 @@ async def list_recipient_deliveries(
         session: Active DB session (read-only).
         recipient_id: Recipient (= product user) id.
         limit: Page size, already bounded by the route
-            (app/api/paging.py refuses anything outside 1..PAGE_LIMIT_MAX).
+            (app/api/paging.py page_limit_query: 1..PAGE_LIMIT_MAX).
         cursor: (sent_at, id) of the last row already seen, or None
             for the first page.
         type_filter: Filter by Notification.type (exact match).

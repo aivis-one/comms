@@ -54,6 +54,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
+from fastapi import Query
 from pydantic import BaseModel, Field
 
 from app.core.constants import PAGE_LIMIT_DEFAULT, PAGE_LIMIT_MAX
@@ -61,7 +62,6 @@ from app.core.exceptions import ValidationError
 from app.core.sanitize import exception_text
 
 __all__ = [
-    "PAGE_LIMIT_DEFAULT",
     "ChangesCursor",
     "Page",
     "decode_changes_cursor",
@@ -72,7 +72,7 @@ __all__ = [
     "encode_seq_cursor",
     "page",
     "page_by_seq",
-    "page_limit",
+    "page_limit_query",
     "utc_instant",
 ]
 
@@ -137,13 +137,10 @@ def _instant(text: str) -> datetime:
     return utc_instant(when)
 
 
-def page_limit(value: int) -> int:
-    """The requested page size, or a refusal -- never a clamp."""
-    if not 1 <= value <= PAGE_LIMIT_MAX:
-        raise ValidationError(
-            f"limit must be between 1 and {PAGE_LIMIT_MAX}, got {value}"
-        )
-    return value
+def page_limit_query() -> Any:
+    """The `limit` of a listing: 1..PAGE_LIMIT_MAX, declared so the schema
+    says the bound the route holds; outside is 422, never a clamp."""
+    return Query(default=PAGE_LIMIT_DEFAULT, ge=1, le=PAGE_LIMIT_MAX)
 
 
 def encode_cursor(cursor: tuple[datetime, UUID]) -> str:

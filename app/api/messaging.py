@@ -110,12 +110,11 @@
 # read-only), NOT identity -- it is orthogonal to this trust model.
 # =============================================================================
 
-import re
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Depends, Header, Query, Request, Response
+from fastapi import APIRouter, Body, Depends, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -124,17 +123,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.contract import ContractRoute
 from app.api.deps import DbSession
 from app.api.idempotency import (
-    IDEMPOTENCY_HEADER,
+    idempotency_key_header,
     request_fingerprint,
     require_key,
 )
 from app.api.paging import (
-    PAGE_LIMIT_DEFAULT,
     Page,
     decode_cursor,
     encode_cursor,
     page,
-    page_limit,
+    page_limit_query,
     utc_instant,
 )
 from app.core.constants import MAX_IDEMPOTENCY_KEY_LEN, PAGE_LIMIT_MAX
@@ -533,13 +531,10 @@ def _in_reader_language(
     }
 
 
-def _checked_locale(locale: str | None) -> str | None:
-    """A reader's language, of the variant form, or a 422."""
-    if locale is not None and not re.fullmatch(VARIANT_LOCALE_PATTERN, locale):
-        raise ValidationError(
-            f"locale must match {VARIANT_LOCALE_PATTERN}, got {locale!r}"
-        )
-    return locale
+def _locale_query() -> Any:
+    """A reader's language, of the variant form: declared, so the schema
+    says the form the route holds."""
+    return Query(default=None, pattern=VARIANT_LOCALE_PATTERN)
 
 
 # The fields of a list row's last_message (MSG-1): the message as the
@@ -601,7 +596,10 @@ class SectionIn(BaseModel):
 
 
 _LOCALE_FIELD = Field(pattern=VARIANT_LOCALE_PATTERN)
-_JOB_KEY_FIELD = Field(min_length=1, max_length=MAX_IDEMPOTENCY_KEY_LEN)
+_NOT_BLANK = "Not all whitespace: one of spaces is 422 `validation`."
+_JOB_KEY_FIELD = Field(
+    min_length=1, max_length=MAX_IDEMPOTENCY_KEY_LEN, description=_NOT_BLANK,
+)
 
 
 def _not_blank(name: str, value: str) -> str:
@@ -641,6 +639,7 @@ class VariantIn(BaseModel):
     source_locale: str | None = Field(default=None, pattern=VARIANT_LOCALE_PATTERN)
     body: str | None = Field(
         default=None, min_length=1, max_length=MAX_MESSAGE_BODY_LEN,
+        description=_NOT_BLANK,
     )
     declined: bool = Field(default=False, strict=True)
 
@@ -684,7 +683,9 @@ class MessageIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     sender: UUID
-    body: str = Field(min_length=1, max_length=MAX_MESSAGE_BODY_LEN)
+    body: str = Field(
+        min_length=1, max_length=MAX_MESSAGE_BODY_LEN, description=_NOT_BLANK,
+    )
 
     @field_validator("body")
     @classmethod
@@ -872,7 +873,7 @@ async def create_thread(
     session: DbSession,
     request: Request,
     payload: ThreadCreateIn = Body(...),
-    idempotency_key: str | None = Header(default=None, alias=IDEMPOTENCY_HEADER),
+    idempotency_key: str = idempotency_key_header(),
 ) -> dict[str, Any]:
     """Create a thread, or return the existing one per the dedup key.
 
@@ -1009,8 +1010,8 @@ async def list_threads(
     is_supervisor: bool = Query(default=False),
     with_unread: bool = Query(default=False),
     with_last_message: bool = Query(default=False),
-    locale: str | None = Query(default=None),
-    limit: int = Query(default=PAGE_LIMIT_DEFAULT),
+    locale: str | None = _locale_query(),
+    limit: int = page_limit_query(),
     cursor: str | None = Query(default=None),
     session: AsyncSession = Depends(get_db_reader),
 ) -> dict[str, Any]:
@@ -1082,12 +1083,11 @@ async def list_threads(
         raise ValidationError(
             "locale applies to the last message: send with_last_message=true"
         )
-    _checked_locale(locale)
     if of_client:
         threads, next_cursor = await list_client_threads(
             session,
             client=reader,
-            limit=page_limit(limit),
+            limit=limit,
             cursor=decode_cursor(cursor),
         )
     else:
@@ -1095,7 +1095,7 @@ async def list_threads(
             session,
             operator=reader,
             is_supervisor=is_supervisor,
-            limit=page_limit(limit),
+            limit=limit,
             cursor=decode_cursor(cursor),
         )
     rows = [_thread_out(t) for t in threads]
@@ -1242,7 +1242,7 @@ async def post_thread_message(
     request: Request,
     thread_id: UUID,
     payload: MessageIn = Body(...),
-    idempotency_key: str | None = Header(default=None, alias=IDEMPOTENCY_HEADER),
+    idempotency_key: str = idempotency_key_header(),
 ) -> dict[str, Any]:
     """Append a message AND ping the other side in one transaction.
 
@@ -1302,9 +1302,9 @@ async def post_thread_message(
 )
 async def get_thread_feed(
     thread_id: UUID,
-    limit: int = Query(default=PAGE_LIMIT_DEFAULT),
+    limit: int = page_limit_query(),
     cursor: str | None = Query(default=None),
-    locale: str | None = Query(default=None),
+    locale: str | None = _locale_query(),
     session: AsyncSession = Depends(get_db_reader),
 ) -> dict[str, Any]:
     """A thread's messages, newest-first, keyset-paginated.
@@ -1317,11 +1317,10 @@ async def get_thread_feed(
     An absent thread -- never created, or deleted (TK-2) -- is a 404,
     after the input's own 422s: a deleted thread reads as one that
     never existed, and neither is an empty page."""
-    _checked_locale(locale)
-    size, position = page_limit(limit), decode_cursor(cursor)
+    position = decode_cursor(cursor)
     await _require_thread(session, thread_id)
     messages, next_cursor = await list_thread_messages(
-        session, thread_id=thread_id, limit=size, cursor=position,
+        session, thread_id=thread_id, limit=limit, cursor=position,
     )
     if locale is None:
         return page(messages, next_cursor, _message_out)
@@ -1356,7 +1355,7 @@ async def post_variant_request(
     thread_id: UUID,
     message_id: UUID,
     payload: VariantRequestIn = Body(...),
-    idempotency_key: str | None = Header(default=None, alias=IDEMPOTENCY_HEADER),
+    idempotency_key: str = idempotency_key_header(),
 ) -> dict[str, Any]:
     """Record that a variant of the message in `locale` was asked for,
     by the llm job `job_key` (P5-4). Insert only, idempotent under its
@@ -1392,7 +1391,7 @@ async def post_variant(
     thread_id: UUID,
     message_id: UUID,
     payload: VariantIn = Body(...),
-    idempotency_key: str | None = Header(default=None, alias=IDEMPOTENCY_HEADER),
+    idempotency_key: str = idempotency_key_header(),
 ) -> dict[str, Any]:
     """Write the variant of the message in `locale` (P5-4): one per
     language, never replaced; the original is not touched. Idempotent

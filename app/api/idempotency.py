@@ -30,8 +30,9 @@
 # =============================================================================
 
 import hashlib
+from typing import Any
 
-from fastapi import Request
+from fastapi import Header, Request
 
 from app.core.constants import MAX_IDEMPOTENCY_KEY_LEN
 from app.core.exceptions import ValidationError
@@ -39,16 +40,23 @@ from app.core.exceptions import ValidationError
 IDEMPOTENCY_HEADER = "Idempotency-Key"
 
 
-def require_key(value: str | None) -> str:
-    """The header's value, or a validation refusal."""
-    if value is None:
+def idempotency_key_header() -> Any:
+    """The header, required and of 1..MAX_IDEMPOTENCY_KEY_LEN characters:
+    declared, so the schema says what the route holds."""
+    return Header(
+        alias=IDEMPOTENCY_HEADER,
+        min_length=1,
+        max_length=MAX_IDEMPOTENCY_KEY_LEN,
+        description="Not all whitespace: a key of spaces is 422 `validation`.",
+    )
+
+
+def require_key(value: str) -> str:
+    """The header's value, not all whitespace, or a validation refusal --
+    the one rule of the key its declaration cannot say."""
+    if not value.strip():
         raise ValidationError(
-            f"the {IDEMPOTENCY_HEADER} header is required on this call"
-        )
-    if not value.strip() or len(value) > MAX_IDEMPOTENCY_KEY_LEN:
-        raise ValidationError(
-            f"the {IDEMPOTENCY_HEADER} header must be 1..{MAX_IDEMPOTENCY_KEY_LEN} "
-            f"non-blank characters"
+            f"the {IDEMPOTENCY_HEADER} header must not be all whitespace"
         )
     return value
 

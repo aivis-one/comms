@@ -1656,6 +1656,7 @@
         "additionalProperties": false,
         "properties": {
           "body": {
+            "description": "Not all whitespace: one of spaces is 422 `validation`.",
             "maxLength": 5000,
             "minLength": 1,
             "title": "Body",
@@ -2210,8 +2211,8 @@
         "additionalProperties": false,
         "properties": {
           "version": {
-            "maximum": 9.223372036854776e+18,
-            "minimum": 1.0,
+            "maximum": 9223372036854775807,
+            "minimum": 1,
             "title": "Version",
             "type": "integer"
           }
@@ -2254,17 +2255,24 @@
           },
           "roles": {
             "default": [],
+            "description": "The person's roles of the AI clients' door, each once; absent or [] is no role, and the snapshot replaces the roles stored before. A role the profile does not declare is stored as sent and gives no right, said in comms' log.",
             "items": {
+              "description": "A name of a role of the AI clients' door: lower-case letters, digits and _ . : -.",
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[a-z0-9_.:-]*$",
               "type": "string"
             },
+            "maxItems": 16,
             "title": "Roles",
-            "type": "array"
+            "type": "array",
+            "uniqueItems": true
           },
           "telegram_id": {
             "anyOf": [
               {
-                "maximum": 9.223372036854776e+18,
-                "minimum": -9.223372036854776e+18,
+                "maximum": 9223372036854775807,
+                "minimum": -9223372036854775808,
                 "type": "integer"
               },
               {
@@ -2286,8 +2294,8 @@
             "title": "Timezone"
           },
           "version": {
-            "maximum": 9.223372036854776e+18,
-            "minimum": 1.0,
+            "maximum": 9223372036854775807,
+            "minimum": 1,
             "title": "Version",
             "type": "integer"
           }
@@ -2789,8 +2797,8 @@
           "priority": {
             "anyOf": [
               {
-                "maximum": 2147483647.0,
-                "minimum": -2147483648.0,
+                "maximum": 2147483647,
+                "minimum": -2147483648,
                 "type": "integer"
               },
               {
@@ -3404,6 +3412,7 @@
                 "type": "null"
               }
             ],
+            "description": "Not all whitespace: one of spaces is 422 `validation`.",
             "title": "Body"
           },
           "declined": {
@@ -3412,6 +3421,7 @@
             "type": "boolean"
           },
           "job_key": {
+            "description": "Not all whitespace: one of spaces is 422 `validation`.",
             "maxLength": 200,
             "minLength": 1,
             "title": "Job Key",
@@ -3535,6 +3545,7 @@
         "additionalProperties": false,
         "properties": {
           "job_key": {
+            "description": "Not all whitespace: one of spaces is 422 `validation`.",
             "maxLength": 200,
             "minLength": 1,
             "title": "Job Key",
@@ -3658,6 +3669,8 @@
             "required": false,
             "schema": {
               "default": 60,
+              "maximum": 1440,
+              "minimum": 1,
               "title": "Window Minutes",
               "type": "integer"
             }
@@ -3916,6 +3929,8 @@
             "required": false,
             "schema": {
               "default": 20,
+              "maximum": 100,
+              "minimum": 1,
               "title": "Limit",
               "type": "integer"
             }
@@ -3981,6 +3996,8 @@
             "required": false,
             "schema": {
               "default": 20,
+              "maximum": 100,
+              "minimum": 1,
               "title": "Limit",
               "type": "integer"
             }
@@ -4035,6 +4052,8 @@
             "required": false,
             "schema": {
               "default": 20,
+              "maximum": 100,
+              "minimum": 1,
               "title": "Limit",
               "type": "integer"
             }
@@ -4099,6 +4118,8 @@
             "required": false,
             "schema": {
               "default": 20,
+              "maximum": 100,
+              "minimum": 1,
               "title": "Limit",
               "type": "integer"
             }
@@ -4253,6 +4274,8 @@
             "required": false,
             "schema": {
               "default": 20,
+              "maximum": 100,
+              "minimum": 1,
               "title": "Limit",
               "type": "integer"
             }
@@ -4411,6 +4434,8 @@
             "required": false,
             "schema": {
               "default": 20,
+              "maximum": 100,
+              "minimum": 1,
               "title": "Limit",
               "type": "integer"
             }
@@ -4774,6 +4799,7 @@
             "schema": {
               "anyOf": [
                 {
+                  "pattern": "^[A-Za-z0-9_-]{1,8}$",
                   "type": "string"
                 },
                 {
@@ -4789,6 +4815,8 @@
             "required": false,
             "schema": {
               "default": 20,
+              "maximum": 100,
+              "minimum": 1,
               "title": "Limit",
               "type": "integer"
             }
@@ -4836,19 +4864,16 @@
         "operationId": "create_thread_api_v1_threads_post",
         "parameters": [
           {
+            "description": "Not all whitespace: a key of spaces is 422 `validation`.",
             "in": "header",
             "name": "Idempotency-Key",
-            "required": false,
+            "required": true,
             "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Idempotency-Key"
+              "description": "Not all whitespace: a key of spaces is 422 `validation`.",
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Idempotency-Key",
+              "type": "string"
             }
           }
         ],
@@ -5068,6 +5093,8 @@
             "required": false,
             "schema": {
               "default": 20,
+              "maximum": 100,
+              "minimum": 1,
               "title": "Limit",
               "type": "integer"
             }
@@ -5095,6 +5122,7 @@
             "schema": {
               "anyOf": [
                 {
+                  "pattern": "^[A-Za-z0-9_-]{1,8}$",
                   "type": "string"
                 },
                 {
@@ -5141,19 +5169,16 @@
             }
           },
           {
+            "description": "Not all whitespace: a key of spaces is 422 `validation`.",
             "in": "header",
             "name": "Idempotency-Key",
-            "required": false,
+            "required": true,
             "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Idempotency-Key"
+              "description": "Not all whitespace: a key of spaces is 422 `validation`.",
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Idempotency-Key",
+              "type": "string"
             }
           }
         ],
@@ -5215,19 +5240,16 @@
             }
           },
           {
+            "description": "Not all whitespace: a key of spaces is 422 `validation`.",
             "in": "header",
             "name": "Idempotency-Key",
-            "required": false,
+            "required": true,
             "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Idempotency-Key"
+              "description": "Not all whitespace: a key of spaces is 422 `validation`.",
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Idempotency-Key",
+              "type": "string"
             }
           }
         ],
@@ -5289,19 +5311,16 @@
             }
           },
           {
+            "description": "Not all whitespace: a key of spaces is 422 `validation`.",
             "in": "header",
             "name": "Idempotency-Key",
-            "required": false,
+            "required": true,
             "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Idempotency-Key"
+              "description": "Not all whitespace: a key of spaces is 422 `validation`.",
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Idempotency-Key",
+              "type": "string"
             }
           }
         ],

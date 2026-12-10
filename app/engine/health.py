@@ -43,8 +43,6 @@ from sqlalchemy import Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.core.constants import HEALTH_WINDOW_MAX_MINUTES
-from app.core.exceptions import ValidationError
 from app.engine.constants import (
     ChannelAnswer,
     DeliveryChannel,
@@ -68,16 +66,6 @@ REFUSAL_CLASSES: tuple[FailureClass, ...] = (
     FailureClass.CONFIGURATION,
     FailureClass.MESSAGE_REJECTED,
 )
-
-
-def health_window(value: int) -> int:
-    """The requested window in minutes, or a refusal -- never a clamp."""
-    if not 1 <= value <= HEALTH_WINDOW_MAX_MINUTES:
-        raise ValidationError(
-            f"window_minutes must be between 1 and "
-            f"{HEALTH_WINDOW_MAX_MINUTES}, got {value}"
-        )
-    return value
 
 
 def _zero_outcomes() -> dict[str, int]:

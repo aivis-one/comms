@@ -80,11 +80,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.contract import ContractRoute
 from app.api.deps import DbSession
 from app.api.paging import (
-    PAGE_LIMIT_DEFAULT,
     Page,
     decode_cursor,
     page,
-    page_limit,
+    page_limit_query,
 )
 from app.core.database import get_db_reader
 from app.engine.constants import DeliveryChannel
@@ -164,7 +163,7 @@ def _serialize_item(item: dict[str, Any]) -> dict[str, Any]:
 ))
 async def get_inbox(
     recipient_id: UUID,
-    limit: int = Query(default=PAGE_LIMIT_DEFAULT),
+    limit: int = page_limit_query(),
     cursor: str | None = Query(default=None),
     session: AsyncSession = Depends(get_db_reader),
 ) -> dict[str, Any]:
@@ -172,7 +171,7 @@ async def get_inbox(
     items, next_cursor = await list_recipient_deliveries(
         session,
         recipient_id,
-        limit=page_limit(limit),
+        limit=limit,
         cursor=decode_cursor(cursor),
         channel_filter=DeliveryChannel.IN_APP,
     )

@@ -178,7 +178,8 @@ ERROR_STATUS: dict[ErrorClass, int] = {
 }
 # The statuses of bad_request: a body that cannot be read as JSON, a
 # body past the limit (app/api/body_limit.py).
-BAD_REQUEST_STATUSES = (400, 413)
+BODY_NOT_JSON_STATUS = 400
+BAD_REQUEST_STATUSES = (BODY_NOT_JSON_STATUS, 413)
 
 # The framework's own refusals (the router's 401 / 403 / 404 / 405, a
 # request's form): their class by their status.
@@ -266,6 +267,18 @@ def error_response(
     )
 
 
+def _body_not_json(error: dict[str, Any]) -> bool:
+    """The framework's refusal of a body it could not parse as JSON: at
+    ("body", <offset>), never a field's."""
+    if error.get("type") != "json_invalid":
+        return False
+    match tuple(error.get("loc", ())):
+        case ("body", int()):
+            return True
+        case _:
+            return False
+
+
 def register_error_handlers(app: FastAPI) -> None:
     """Attach every refusal source to the one error body."""
 
@@ -299,7 +312,15 @@ def register_error_handlers(app: FastAPI) -> None:
     async def _request_validation(
         request: Request, exc: RequestValidationError
     ) -> JSONResponse:
-        """The request did not match its model: name each input."""
+        """The request did not match its model: name each input. A body
+        that is not JSON has no input to name: the framework's refusal of
+        the body as a whole is `bad_request`, as a body it cannot decode
+        is."""
+        if any(_body_not_json(err) for err in exc.errors()):
+            return error_response(
+                BODY_NOT_JSON_STATUS, ErrorClass.BAD_REQUEST,
+                "the body is not JSON",
+            )
         fields = [
             {"loc": list(err.get("loc", ())), "message": str(err.get("msg", ""))}
             for err in exc.errors()

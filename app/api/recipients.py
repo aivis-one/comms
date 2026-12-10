@@ -54,22 +54,21 @@
 # upsert -- see the ownership boundary in audience/sync.py.
 # =============================================================================
 
-from typing import Any
+from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Body, Depends, Query
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, WithJsonSchema, field_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.contract import ContractRoute
 from app.api.deps import DbSession
 from app.api.paging import (
-    PAGE_LIMIT_DEFAULT,
     Page,
     decode_cursor,
     page,
-    page_limit,
+    page_limit_query,
 )
 from app.audience import sync
 from app.audience.book import list_book
@@ -81,7 +80,7 @@ from app.core.constants import (
     MAX_TIMEZONE_LEN,
     MIN_TELEGRAM_ID,
 )
-from app.core.contract import number, the
+from app.core.contract import ITEMS, number, prop, the
 from app.core.database import get_db_reader
 from app.core.exceptions import ValidationError as ServiceValidationError
 from app.core.sanitize import exception_text
@@ -89,6 +88,14 @@ from app.forgetting import forget_recipient, take_snapshot
 
 # The floor of a snapshot's version, the contract's (snapshotVersion).
 _MIN_VERSION = number(the("snapshotVersion"), "minimum")
+
+# The schema of `roles` is the contract's own node, user_upserted's, with
+# its item (roleName) written in place: the rule it says is the one
+# sync.roles_of_snapshot holds, read from the same node.
+_ROLES_SCHEMA = {
+    **prop("user_upserted", "roles"),
+    "items": prop("user_upserted", "roles", ITEMS),
+}
 
 router = APIRouter(
     route_class=ContractRoute,
@@ -132,7 +139,7 @@ class RecipientSnapshot(BaseModel):
     # snapshot may leave out -- absent or [] is no role, and an applied
     # snapshot replaces the stored ones, as the event's does. Held by the
     # rule of both paths, app/audience/sync.py roles_of_snapshot.
-    roles: tuple[str, ...] = ()
+    roles: Annotated[tuple[str, ...], WithJsonSchema(_ROLES_SCHEMA)] = ()
 
     @field_validator("roles", mode="before")
     @classmethod
@@ -226,7 +233,7 @@ _SNAPSHOT_RULES = (
     "rosters are not listed."
 ))
 async def list_recipients(
-    limit: int = Query(default=PAGE_LIMIT_DEFAULT),
+    limit: int = page_limit_query(),
     cursor: str | None = Query(default=None),
     session: AsyncSession = Depends(get_db_reader),
 ) -> dict[str, Any]:
@@ -235,7 +242,7 @@ async def list_recipients(
     comms acts on no difference -- the product does, through PUT and
     DELETE below."""
     items, next_cursor = await list_book(
-        session, limit=page_limit(limit), cursor=decode_cursor(cursor),
+        session, limit=limit, cursor=decode_cursor(cursor),
     )
     return page(items, next_cursor, dict)
 

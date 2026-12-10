@@ -24,10 +24,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.contract import ContractRoute
 from app.core.channels import ChannelState
-from app.core.constants import HEALTH_WINDOW_DEFAULT_MINUTES
+from app.core.constants import (
+    HEALTH_WINDOW_DEFAULT_MINUTES,
+    HEALTH_WINDOW_MAX_MINUTES,
+)
 from app.core.database import get_db_reader
 from app.engine.constants import ChannelAnswer, DeliveryChannel, FailureClass
-from app.engine.health import channel_health, health_window
+from app.engine.health import channel_health
 
 router = APIRouter(
     route_class=ContractRoute,
@@ -87,8 +90,10 @@ class ChannelsHealth(BaseModel):
     "comms acts on none of it."
 ))
 async def get_channel_health(
-    window_minutes: int = Query(default=HEALTH_WINDOW_DEFAULT_MINUTES),
+    window_minutes: int = Query(
+        default=HEALTH_WINDOW_DEFAULT_MINUTES, ge=1, le=HEALTH_WINDOW_MAX_MINUTES,
+    ),
     session: AsyncSession = Depends(get_db_reader),
 ) -> dict[str, Any]:
     """Every channel's answers over the window; reads only."""
-    return await channel_health(session, health_window(window_minutes))
+    return await channel_health(session, window_minutes)

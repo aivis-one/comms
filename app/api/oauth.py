@@ -35,8 +35,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.contract import ContractRoute
 from app.api.deps import DbSession
 from app.api.jobs import read_only_snapshot
-from app.api.paging import Page, decode_cursor, page, page_limit
-from app.core.constants import PAGE_LIMIT_DEFAULT
+from app.api.paging import Page, decode_cursor, page, page_limit_query
 from app.core.database import get_db_reader
 from app.oauth.connections import live_connections
 from app.oauth.keys import public_jwks
@@ -157,13 +156,13 @@ class ConnectionsRevoked(BaseModel):
 ))
 async def list_connections(
     recipient_id: UUID = Query(),
-    limit: int = Query(default=PAGE_LIMIT_DEFAULT),
+    limit: int = page_limit_query(),
     cursor: str | None = Query(default=None),
     session: AsyncSession = Depends(get_db_reader),
 ) -> dict[str, Any]:
     """One page of the person's live connections."""
     items, next_cursor = await live_connections(
-        session, recipient_id=recipient_id, limit=page_limit(limit),
+        session, recipient_id=recipient_id, limit=limit,
         cursor=decode_cursor(cursor),
     )
     return page(items, next_cursor, dict)

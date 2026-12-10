@@ -719,7 +719,12 @@ class TestResourceKeys:
             },
         )
         assert response.status_code == 422
-        assert "Idempotency-Key" in response.json()["error"]["message"]
+        error = response.json()["error"]
+        named = [f["loc"] for f in error.get("fields", [])]
+        assert (
+            ["header", "Idempotency-Key"] in named
+            or "Idempotency-Key" in error["message"]
+        ), error
 
     async def test_a_repeated_ticket_is_one_thread(
         self,

@@ -46,13 +46,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.contract import ContractRoute
 from app.api.paging import (
-    PAGE_LIMIT_DEFAULT,
     Page,
     decode_cursor,
     decode_seq_cursor,
     page,
     page_by_seq,
-    page_limit,
+    page_limit_query,
 )
 from app.core.constants import MAX_IDEMPOTENCY_KEY_LEN
 from app.core.database import get_session_factory
@@ -440,16 +439,15 @@ async def read_by_key(
 ))
 async def read_deliveries(
     key: str = _key_param(),
-    limit: int = Query(default=PAGE_LIMIT_DEFAULT),
+    limit: int = page_limit_query(),
     cursor: str | None = Query(default=None),
     session: AsyncSession = Depends(read_only_snapshot),
 ) -> dict[str, Any]:
     """A page of the job's deliveries, oldest first."""
-    size = page_limit(limit)
     position = decode_cursor(cursor)
     notification_id = await job_id_by_key(session, key)
     rows, next_cursor = await list_job_deliveries(
-        session, notification_id, limit=size, cursor=position,
+        session, notification_id, limit=limit, cursor=position,
     )
     return page(rows, next_cursor, _delivery_item)
 
@@ -460,16 +458,15 @@ async def read_deliveries(
 ))
 async def read_path(
     key: str = _key_param(),
-    limit: int = Query(default=PAGE_LIMIT_DEFAULT),
+    limit: int = page_limit_query(),
     cursor: str | None = Query(default=None),
     session: AsyncSession = Depends(read_only_snapshot),
 ) -> dict[str, Any]:
     """A page of the job's path through the journal, in order."""
-    size = page_limit(limit)
     position = decode_seq_cursor(cursor)
     notification_id = await job_id_by_key(session, key)
     rows, next_position = await list_job_path(
-        session, notification_id, limit=size, cursor=position,
+        session, notification_id, limit=limit, cursor=position,
     )
     return page_by_seq(rows, next_position, _path_item)
 

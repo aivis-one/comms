@@ -24,11 +24,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.contract import ContractRoute
 from app.api.jobs import read_only_snapshot
 from app.api.paging import (
-    PAGE_LIMIT_DEFAULT,
     ChangesCursor,
     decode_changes_cursor,
     encode_changes_cursor,
-    page_limit,
+    page_limit_query,
 )
 from app.engine.changes import Position, list_changes
 
@@ -77,17 +76,16 @@ _CHANGES = (
 
 @router.get("/changes", response_model=ChangesPage, description=_CHANGES)
 async def read_changes(
-    limit: int = Query(default=PAGE_LIMIT_DEFAULT),
+    limit: int = page_limit_query(),
     cursor: str | None = Query(default=None),
     session: AsyncSession = Depends(read_only_snapshot),
 ) -> dict[str, Any]:
     """A page of the jobs that changed after the cursor; reads only.
     next_cursor is never null."""
-    size = page_limit(limit)
     given = decode_changes_cursor(cursor)
     found = await list_changes(
         session,
-        limit=size,
+        limit=limit,
         position=Position(given.xact, given.ident) if given else None,
         read_at=given.read_at if given else None,
     )
