@@ -32,7 +32,8 @@ written so that it is said; --forwarded-allow-ips '*' is held by the
 command as written, Mq21b: from the suite's loopback uvicorn trusts the
 header by default, so the live probe cannot tell '*' from its default);
 R-C: the query in its access line (Mr1), a body of a POST read before its
-limit (Mr2), its Content-Length not looked at (Mr2b).
+limit (Mr2), its Content-Length not looked at (Mr2b); R-I: WebSocket on
+(I1, TestTheDoorsLines), the redirect of a path's slash (I2).
 
 O-6: with the option on it installs the profile at its start -- its pages
 are drawn from its texts -- and answers its metadata and /authorize; the
@@ -169,12 +170,13 @@ class TestTheService:
     def test_the_command_is_its_own(self) -> None:
         """The image of the API, built alike; uvicorn on the door's own
         module and port, the client's address from the proxy's header (O-6,
-        Mq21), the machine's form of every line."""
+        Mq21), no WebSocket (R-I: was without --ws none until N3 of the
+        review's second round), the machine's form of every line."""
         assert _AUTH["build"] == _SERVICES["comms-app"]["build"]
         assert _AUTH["command"] == [
             "uvicorn", "app.auth:app", "--host", "0.0.0.0", "--port", _PORT,
             "--proxy-headers", "--forwarded-allow-ips", "*",
-            "--log-config", "app/core/log_config.json",
+            "--ws", "none", "--log-config", "app/core/log_config.json",
         ]
 
     def test_nothing_is_published_and_the_database_awaited(self) -> None:
@@ -553,6 +555,109 @@ class TestTheProcess:
         done = _start(env)
         assert done.returncode != 0
         assert f"{RELEASE_VARIABLE} is not set" in done.stdout + done.stderr
+
+
+def _raw(port: int, request: bytes) -> bytes:
+    """`request` sent as it is; what comes back until the server closes or
+    5 s pass."""
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+        sock.sendall(request)
+        received = b""
+        try:
+            while chunk := sock.recv(65536):
+                received += chunk
+                if b"\r\n\r\n" in received:
+                    break
+        except TimeoutError:
+            pass
+    return received
+
+
+def _live(
+    option: str, tmp_path: Path, ask: Any,
+) -> tuple[Any, str]:
+    """The compose command as it is but its host and port, `ask(port)` put
+    to it while it lives; what it gave and the process's output."""
+    profile = FIXTURE_PROFILE_DIR
+    if option == "on":
+        profile = make_profile(
+            tmp_path / "profile", VELO,
+            {language: page_texts(language) for language in ("en", "ru")},
+        )
+    command = list(_AUTH["command"])
+    port = _free_port()
+    command[command.index("--host") + 1] = "127.0.0.1"
+    command[command.index("--port") + 1] = str(port)
+    out = tmp_path / f"live-{option}"
+    with out.open("w") as sink:
+        process = subprocess.Popen(
+            [sys.executable, "-m", *command], cwd=REPO_ROOT,
+            env=_env(option, profile),
+            stdout=sink, stderr=subprocess.STDOUT, text=True,
+        )
+        try:
+            _wait_until_it_answers(port, process)
+            asked = ask(port)
+            process.send_signal(signal.SIGTERM)
+            process.wait(timeout=30)
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+    return asked, out.read_text()
+
+
+_SECRET_QUERY = {
+    "code": "code-Zq" + "Xw" * 20, "state": "state-Zq" + "Xw" * 20,
+}
+
+
+class TestTheDoorsLines:
+    """R-I (review 4.6, the second round): what the door's process answers
+    and writes, as compose starts it."""
+
+    @pytest.mark.parametrize("option", ["off", "on"])
+    def test_a_handshake_writes_no_query(self, option: str, tmp_path: Path) -> None:
+        """I1 (N3): a request with the headers of a WebSocket handshake on
+        /authorize?code=...&state=... -- no line holds the code or the
+        state. Without --ws none uvicorn wrote the handshake's path with its
+        query to uvicorn.error, past the access line's filter (R-C); with
+        it, the request is HTTP, its line the access line, cut."""
+        target = f"{_AUTHORIZE.split('?')[0]}?{urlencode(_SECRET_QUERY)}"
+        handshake = (
+            f"GET {target} HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+            "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+            "Sec-WebSocket-Version: 13\r\n\r\n"
+        ).encode()
+        answer, output = _live(option, tmp_path, lambda port: _raw(port, handshake))
+        assert answer.startswith(b"HTTP/1.1 ")
+        assert not [v for v in _SECRET_QUERY.values() if v in output], output
+        lines = [
+            json.loads(line) for line in output.splitlines() if line.strip()
+        ]
+        assert any(line["event"] == "uvicorn.access" for line in lines)
+
+    def test_a_slash_is_no_redirect(self, tmp_path: Path) -> None:
+        """I2: GET /authorize/ with another's Host -- 404, no Location (was
+        307 to that host with the query: Starlette's redirect of a path's
+        slash). The pair: /authorize without it is the door's own answer,
+        no 404."""
+        target = f"/authorize/?{urlencode(_SECRET_QUERY)}"
+        asked = (
+            f"GET {target} HTTP/1.1\r\nHost: evil.example\r\n"
+            "Connection: close\r\n\r\n"
+        ).encode()
+        plain = asked.replace(b"/authorize/?", b"/authorize?")
+
+        def ask(port: int) -> tuple[bytes, bytes]:
+            return _raw(port, asked), _raw(port, plain)
+        (slashed, without), _ = _live("on", tmp_path, ask)
+        head = slashed.split(b"\r\n\r\n")[0].lower()
+        assert head.startswith(b"http/1.1 404"), head
+        assert b"\r\nlocation:" not in head
+        assert b"evil.example" not in slashed
+        assert not without.startswith(b"HTTP/1.1 404")
 
 
 def _start(env: dict[str, str]) -> subprocess.CompletedProcess[str]:

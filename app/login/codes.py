@@ -72,8 +72,9 @@
 # lock. A key only groups: a match too many costs an address a shared
 # quota, never a stranger's sign-in. The subject, what the product is
 # answered and how a person is looked up stay normalized(). Not folded:
-# the rules of a mail service (dots, `+`). Folded by casefold: `ß` and
-# `ss` -- one key. A domain UTS-46 refuses: the key of normalized().
+# the rules of a mail service (dots, `+`). Folded by casefold: the sharp s
+# and `ss` -- one key. A trailing dot of the domain is cut. A domain UTS-46
+# refuses is folded alike, without its A-label (R-I).
 #
 # THE LOCK ORDER (the start; nothing else here takes an advisory lock):
 #   1. pg_advisory_xact_lock of the address's key,
@@ -131,6 +132,27 @@ CODE_KEEP = timedelta(hours=24)
 CODE_DIGITS = 6
 MAX_WRONG_CODES = 5
 # Starts of one address (every purpose together) in a window.
+#
+# KNOWN CEILING (acknowledged by design -- R-I, N8 of the review of 4.6's
+# second round):
+#   1. Mechanics: the address's count and its lock are by the address
+#      alone (on its surface, R-A), never by the address and the client's
+#      IP. An anonymous on the door who starts ADDRESS_STARTS sign-ins of
+#      another's address in ADDRESS_WINDOW -- or kills LOCK_DEATHS of them
+#      by wrong codes -- keeps the e-mail sign-in on the DOOR closed for
+#      that address while he goes on: its owner's start there is 429 or
+#      silent. The product's sign-in of the address is not touched (its
+#      own surface), nor any other.
+#   2. Status: acknowledged by design (the owner's decision).
+#   3. Backlog ref: the dispatcher's register of ceilings (R-I's report).
+#   4. Promotion trigger (observable): a person who cannot sign in on the
+#      door by e-mail, reported, while starts of the address come from an
+#      address that is not theirs.
+#   5. Agreed fix: none yet -- whatever eases it must keep the victim's
+#      mailbox from a flood of letters, which this count is.
+#   6. Rejected: counting by the pair address and IP -- every new IP of an
+#      attacker would be a fresh quota of letters to the victim's mailbox,
+#      the very harm the count stops.
 ADDRESS_STARTS = 5
 ADDRESS_WINDOW = timedelta(hours=1)
 # Starts from one IP, when the product gives it.
@@ -233,22 +255,32 @@ def normalized(address: str) -> str:
     return address.lower()
 
 
+# The dots UTS-46 reads as `.`: the ideographic, the fullwidth and the
+# halfwidth ideographic full stop.
+_UTS46_DOTS = str.maketrans({"\u3002": ".", "\uff0e": ".", "\uff61": "."})
+
+
+def _folded(part: str) -> str:
+    return unicodedata.normalize(
+        "NFKC", unicodedata.normalize("NFKC", part).casefold(),
+    )
+
+
 def _limit_form(address: str) -> str:
     """The address as its limits read it -- coarser than normalized()
-    (the header): each part NFKC and casefold, the domain by UTS-46 to
-    its A-label; a domain UTS-46 refuses, normalized()."""
+    (the header), ONE FORM whatever idna says: each part NFKC and
+    casefold, the domain's dots of UTS-46 made `.` and its trailing dots
+    cut, then the domain by UTS-46 to its A-label -- or, where UTS-46
+    refuses it, the domain as folded so far (R-I; N5 of the review's
+    second round: lower() alone there, and a trailing dot kept, gave one
+    mailbox keys of its own)."""
     local, _, domain = address.partition("@")
-    folded_local, folded_domain = (
-        unicodedata.normalize(
-            "NFKC", unicodedata.normalize("NFKC", part).casefold(),
-        )
-        for part in (local, domain)
-    )
+    folded_domain = _folded(domain).translate(_UTS46_DOTS).rstrip(".")
     try:
-        a_label = idna.encode(folded_domain, uts46=True).decode("ascii")
+        domain_form = idna.encode(folded_domain, uts46=True).decode("ascii")
     except (idna.IDNAError, UnicodeError):
-        return normalized(address)
-    return f"{folded_local}@{a_label}"
+        domain_form = folded_domain
+    return f"{_folded(local)}@{domain_form}"
 
 
 def _address_key(address: str, surface: Surface) -> str:

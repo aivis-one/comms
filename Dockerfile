@@ -164,10 +164,14 @@ EXPOSE 8000
 # supervisor under --workers and each worker's before the app's lifespan
 # -- leave in the line of protocol 9.4 (app/core/log_config.json,
 # SanitizingFormatter); the path is relative to WORKDIR /app.
+# --ws none (R-I, N3): the API has no WebSocket, and uvicorn writes a
+# handshake's path with its query to uvicorn.error, past the access
+# line's filter (R-C) -- and the service token is asked of http alone.
 # tests/test_api_command.py holds the command and runs it.
 CMD ["uvicorn", "app.main:app", \
      "--host", "0.0.0.0", \
      "--port", "8000", \
      "--workers", "2", \
      "--proxy-headers", \
+     "--ws", "none", \
      "--log-config", "app/core/log_config.json"]

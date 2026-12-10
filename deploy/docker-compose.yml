@@ -253,6 +253,9 @@ services:
     # its own address on the machine's network is not fixed, so every
     # sender's header is taken -- only a container of the same box could
     # send another, and it spends its own limit.
+    # NO WEBSOCKET (R-I, N3): uvicorn writes a handshake's path with its
+    # query to uvicorn.error, past the access line's filter (R-C); the door
+    # has no WebSocket, so --ws none makes such a request plain HTTP.
     command:
       - uvicorn
       - app.auth:app
@@ -263,6 +266,8 @@ services:
       - --proxy-headers
       - --forwarded-allow-ips
       - "*"
+      - --ws
+      - none
       - --log-config
       - app/core/log_config.json
     # No /health of its own (app/auth.py): the process answers 404 on `/`,

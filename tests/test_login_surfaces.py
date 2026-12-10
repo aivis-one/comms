@@ -13,6 +13,10 @@ Mutations (one run, each red here):
   S4 the key of normalized(), not of the folding  -> TestOneMailbox
   S5 the IP's key without its surface             -> TestTheSurfaces
   S6 every attempt marked, the lock or not        -> TestTheLockIsNotFed
+R-I (review 4.6, the second round, N5):
+  I3 a domain idna refuses keyed by lower() alone  -> TestOneMailbox
+  I4 a trailing dot not cut                        -> TestOneMailbox
+  I5 UTS-46's dots not made `.` where idna refuses -> TestOneMailbox
 """
 
 import pytest
@@ -295,21 +299,60 @@ class TestOneMailbox:
             "strasse@example.com",
         )
 
-    @pytest.mark.parametrize("address", [
-        "user@" + "a" * 64 + ".com",        # a label past 63
-        "Stra" + chr(0xDF) + "e@" + "b" * 64 + ".com",  # folding would differ
-        "user@exa_mple.com" + chr(0x200D),  # a joiner UTS-46 refuses
+    @pytest.mark.parametrize("domain", [
+        "exa_mple.com",          # a code point idna refuses
+        "b" * 64 + ".com",       # a label past 63
     ])
-    def test_a_domain_uts46_refuses_keeps_the_old_key(self, address: str) -> None:
-        """The pair of the folding: a domain UTS-46 refuses keys as before
-        -- normalized()."""
+    def test_a_domain_idna_refuses_is_folded_alike(self, domain: str) -> None:
+        """I3, I5 (N5): a domain UTS-46 refuses is folded as every other --
+        its case, its fullwidth forms, the dots of UTS-46 -- one key; the
+        mailbox's name too. Was "keyed by normalized() -- lower() alone"
+        (R-A's gate) until N5 of the review's second round: variants of one
+        such address gave keys of their own."""
         import idna
 
         with pytest.raises((idna.IDNAError, UnicodeError)):
-            idna.encode(
-                address.partition("@")[2].casefold(), uts46=True,
+            idna.encode(domain, uts46=True)
+        spellings = [
+            f"user@{domain}",
+            f"USER@{domain.upper()}",
+            _wide("User") + "@" + _wide(domain.upper()),
+            "user@" + domain.replace(".", chr(0x3002)),
+            "user@" + domain.replace(".", _wide(".")),
+            "user@" + domain.replace(".", chr(0xFF61)),
+        ]
+        assert len({codes._limit_form(address) for address in spellings}) == 1
+        assert codes._limit_form(spellings[0]) == f"user@{domain}"
+
+    @pytest.mark.parametrize("domain", ["example.com", "exa_mple.com"])
+    def test_a_trailing_dot_is_cut(self, domain: str) -> None:
+        """I4 (N5): a domain ending in a dot UTS-46 makes `.` -- the strict
+        rule lets the ideographic, the fullwidth and the halfwidth one through --
+        is the domain without it; idna taking it or refusing it."""
+        forms = {
+            codes._limit_form("user@" + domain + end)
+            for end in ("", chr(0x3002), _wide("."), chr(0xFF61))
+        }
+        assert len(forms) == 1
+
+    async def test_the_trailing_dot_shares_the_count(self) -> None:
+        """I4 through a start: five starts of one mailbox, one of them with
+        its trailing dot -- the sixth waits."""
+        for n in range(ADDRESS_STARTS):
+            end = chr(0x3002) if n % 2 else ""
+            assert isinstance(
+                await _start(Surface.PRODUCT, "user@example.com" + end), CodeStarted,
             )
-        assert codes._limit_form(address) == normalized(address)
+        assert isinstance(
+            await _start(Surface.PRODUCT, "user@example.com" + chr(0x3002)),
+            RateLimited,
+        )
+
+    def test_the_folding_stays_coarser_than_the_subject(self) -> None:
+        """The pair: what is folded for the limit is not the subject --
+        normalized() keeps its lower case (R-A)."""
+        wide = "user@" + _wide("EXA") + "_mple.com"
+        assert codes._limit_form(wide) != normalized(wide)
 
     async def test_two_mailboxes_are_two(self) -> None:
         """The pair: other mailboxes keep their own counts."""

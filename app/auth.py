@@ -272,6 +272,10 @@ app = FastAPI(
     openapi_url=None,
     docs_url=None,
     redoc_url=None,
+    # A path with a slash too many is 404 (R-I): Starlette's redirect of
+    # it went to the request's own Host, the query with it -- a door's
+    # code and state sent to whatever host the request named.
+    redirect_slashes=False,
 )
 
 # The page of an error of comms-auth's own (the header): a constant, in no

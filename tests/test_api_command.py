@@ -34,6 +34,7 @@ import socket
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -126,13 +127,17 @@ def _free_port() -> int:
         return port
 
 
-def _run_the_image_command(tmp_path: Path) -> str:
+def _run_the_image_command(
+    tmp_path: Path, ask: Callable[[int], object] | None = None,
+) -> str:
     """The CMD as it is but its host and port, until both workers have
-    started (or 60 s), then SIGTERM, as `docker stop` sends it; the
-    output of the supervisor and the workers, stdout and stderr in one."""
+    started (or 60 s), `ask(port)` put to it then if given, then SIGTERM,
+    as `docker stop` sends it; the output of the supervisor and the
+    workers, stdout and stderr in one."""
     command = image_command()
+    port = _free_port()
     command[command.index("--host") + 1] = "127.0.0.1"
-    command[command.index("--port") + 1] = str(_free_port())
+    command[command.index("--port") + 1] = str(port)
     assert command[0] == "uvicorn"
     env = {
         **os.environ, RELEASE_VARIABLE: _RELEASE,
@@ -150,6 +155,8 @@ def _run_the_image_command(tmp_path: Path) -> str:
                 if out.read_text().count("Application startup complete.") == 2:
                     break
                 time.sleep(0.2)
+            if ask is not None:
+                ask(port)
             process.send_signal(signal.SIGTERM)
             process.wait(timeout=30)
         finally:
@@ -184,3 +191,30 @@ class TestTheLines:
         assert messages.count("Waiting for application startup.") == 2, messages
         assert messages.count("Application startup complete.") == 2, messages
         assert [m for m in messages if m.endswith(" died")] == [], messages
+
+    def test_a_handshake_writes_no_query(self, tmp_path: Path) -> None:
+        """R-I (N3 of the review's second round, the API's twin of the
+        door's): a request with the headers of a WebSocket handshake, a
+        query on its target -- no line holds the query. With WebSocket on
+        (uvicorn's default) the handshake reached uvicorn without the
+        service token (app/api/service_auth.py lets every scope but http
+        through) and its path with the query went to uvicorn.error, past
+        the access line's filter (R-C); with --ws none it is HTTP: 401, its
+        line the access line, cut."""
+        secret = "cursor-Zq" + "Xw" * 20
+        handshake = (
+            f"GET /api/v1/jobs?cursor={secret} HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+            "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+            "Sec-WebSocket-Version: 13\r\n\r\n"
+        ).encode()
+        answers: list[bytes] = []
+
+        def ask(port: int) -> None:
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+                sock.sendall(handshake)
+                answers.append(sock.recv(65536))
+        output = _run_the_image_command(tmp_path, ask)
+        assert answers and answers[0].startswith(b"HTTP/1.1 ")
+        assert secret not in output, output
+        assert '"event": "uvicorn.access"' in output
