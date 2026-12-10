@@ -45,6 +45,7 @@ from app.login.codes import (
     CodeStarted,
     CodeWrong,
     Purpose,
+    Surface,
     _ip_key,
     check_code,
     start_code,
@@ -86,7 +87,10 @@ async def _row(attempt: str) -> LoginCode:
 
 
 async def _started(address: str = "anna@example.org", **given: Any) -> CodeStarted:
-    started = await start_code(purpose=Purpose.SIGN_IN, address=address, **given)
+    started = await start_code(
+        surface=Surface.PRODUCT, purpose=Purpose.SIGN_IN, address=address,
+        **given,
+    )
     assert isinstance(started, CodeStarted)
     return started
 
@@ -174,7 +178,7 @@ class TestTheIp:
         ("::ffff:203.0.113.7", "203.0.113.7"),
     ])
     def test_one_key(self, one: str, other: str) -> None:
-        assert _ip_key(one) == _ip_key(other)
+        assert _ip_key(one, Surface.PRODUCT) == _ip_key(other, Surface.PRODUCT)
 
     @pytest.mark.parametrize(("one", "other"), [
         ("2001:db8::1", "2001:db8:0:1::1"),
@@ -182,19 +186,19 @@ class TestTheIp:
         ("::ffff:203.0.113.7", "::ffff:203.0.113.8"),
     ])
     def test_two_keys(self, one: str, other: str) -> None:
-        assert _ip_key(one) != _ip_key(other)
+        assert _ip_key(one, Surface.PRODUCT) != _ip_key(other, Surface.PRODUCT)
 
     async def test_the_limit_holds_across_a_64(self) -> None:
         for n in range(1, 21):
             await _started(f"u{n}@example.org", client_ip=f"2001:db8::{n:x}")
         refused = await start_code(
-            purpose=Purpose.SIGN_IN, address="u21@example.org",
+            surface=Surface.PRODUCT, purpose=Purpose.SIGN_IN, address="u21@example.org",
             client_ip="2001:db8::ffff",
         )
         assert not isinstance(refused, CodeStarted)
         # The pair: the next /64 is another client.
         assert isinstance(await start_code(
-            purpose=Purpose.SIGN_IN, address="u22@example.org",
+            surface=Surface.PRODUCT, purpose=Purpose.SIGN_IN, address="u22@example.org",
             client_ip="2001:db8:0:1::1",
         ), CodeStarted)
 
@@ -315,6 +319,7 @@ class TestTheType:
 
     async def test_the_sign_ins_own_letter_goes(self, the_type: Any) -> None:
         started = await start_code_with_letter(
-            purpose=Purpose.SIGN_IN, address="anna@example.org",
+            surface=Surface.PRODUCT, purpose=Purpose.SIGN_IN,
+            address="anna@example.org",
         )
         assert isinstance(started, CodeStarted) and started.code is not None

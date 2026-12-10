@@ -56,6 +56,7 @@ from app.login.codes import (
     CodeWrong,
     Purpose,
     RateLimited,
+    Surface,
     check_code,
     purge_login_codes,
     start_code,
@@ -87,6 +88,7 @@ def _sha(attempt: str) -> str:
 async def _start(
     address: str = _ADDRESS, purpose: Purpose = Purpose.SIGN_IN, **given: Any,
 ) -> CodeStarted | RateLimited:
+    given.setdefault("surface", Surface.PRODUCT)
     return await start_code(purpose=purpose, address=address, **given)
 
 
@@ -158,11 +160,11 @@ class TestTheStart:
         assert row is not None  # committed: another session sees it
         assert row.purpose == "sign_in"
         assert row.address == _ADDRESS  # as entered: the letter goes there
-        assert row.address_key == _hmac("address", _ADDRESS.lower())
+        assert row.address_key == _hmac("address:product", _ADDRESS.lower())
         assert row.code_hash == _hmac(
             "code", f"{_sha(started.attempt)}\0{started.code}",
         )
-        assert row.ip_key == _hmac("ip", _IP)
+        assert row.ip_key == _hmac("ip:product", _IP)
         assert (row.link_key_hash, row.link_label) == (None, None)
         assert row.failures == 0
         assert row.expires_at - row.created_at == timedelta(minutes=10)
@@ -208,7 +210,7 @@ class TestTheStart:
         other = await _started("b@example.org", client_ip="2001:db8:0:0::2")
         first, second = await _row(one.attempt), await _row(other.attempt)
         assert first is not None and second is not None
-        assert first.ip_key == second.ip_key == _hmac("ip", "2001:db8::/64")
+        assert first.ip_key == second.ip_key == _hmac("ip:product", "2001:db8::/64")
 
 
 # =============================================================================
@@ -624,7 +626,7 @@ class TestTheRaceOfStarts:
         pid = await holder.scalar(text("SELECT pg_backend_pid()"))
         await holder.execute(
             text("SELECT pg_advisory_xact_lock(:id)"),
-            {"id": _lock_id(_hmac("address", _ADDRESS.lower()))},
+            {"id": _lock_id(_hmac("address:product", _ADDRESS.lower()))},
         )
         tasks = [asyncio.create_task(_start()) for _ in range(3)]
         await _until_waiting(_STARTS_WAITING, pid, tasks)
@@ -638,11 +640,11 @@ class TestTheRaceOfStarts:
     async def test_the_address_is_locked_before_the_ip(self, holder: Any) -> None:
         """A start held on its IP holds its address already: the order of
         the module's header. The pair: a lock nobody holds is free."""
-        address_lock = _lock_id(_hmac("address", _ADDRESS.lower()))
+        address_lock = _lock_id(_hmac("address:product", _ADDRESS.lower()))
         pid = await holder.scalar(text("SELECT pg_backend_pid()"))
         await holder.execute(
             text("SELECT pg_advisory_xact_lock(:id)"),
-            {"id": _lock_id(_hmac("ip", _IP))},
+            {"id": _lock_id(_hmac("ip:product", _IP))},
         )
         task = asyncio.create_task(_start(client_ip=_IP))
         await _until_waiting(_STARTS_WAITING, pid, [task])
@@ -653,7 +655,7 @@ class TestTheRaceOfStarts:
             )
             free = await probe.scalar(
                 text("SELECT pg_try_advisory_xact_lock(:id)"),
-                {"id": _lock_id(_hmac("address", "nobody@example.org"))},
+                {"id": _lock_id(_hmac("address:product", "nobody@example.org"))},
             )
             await probe.rollback()
         await holder.rollback()

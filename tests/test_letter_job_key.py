@@ -28,7 +28,7 @@ from app.core.database import get_session_factory
 from app.engine.login_letter import start_code_with_letter
 from app.engine.models import Notification
 from app.login import codes
-from app.login.codes import CodeStarted, Purpose, check_code
+from app.login.codes import CodeStarted, Purpose, Surface, check_code
 from app.profile.loader import FileProfileSource, install_profile, load_profile
 from app.profile.registry import registry
 from tests.test_login_letter import _ADDRESS, _PEPPER, _profile_dir
@@ -59,7 +59,9 @@ async def _jobs_keyed(key: str) -> list[Notification]:
 
 
 async def _start() -> CodeStarted:
-    started = await start_code_with_letter(purpose=Purpose.SIGN_IN, address=_ADDRESS)
+    started = await start_code_with_letter(
+        surface=Surface.PRODUCT, purpose=Purpose.SIGN_IN, address=_ADDRESS,
+    )
     assert isinstance(started, CodeStarted), started
     return started
 

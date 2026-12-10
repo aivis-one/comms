@@ -53,6 +53,7 @@ from app.login.codes import (
     LetterOrder,
     Purpose,
     RateLimited,
+    Surface,
     mask_code,
     start_code,
 )
@@ -100,6 +101,7 @@ async def enqueue_login_letter(session: AsyncSession, order: LetterOrder) -> Non
 
 async def start_code_with_letter(
     *,
+    surface: Surface,
     purpose: Purpose,
     address: str,
     link_label: str | None = None,
@@ -110,8 +112,10 @@ async def start_code_with_letter(
     """A sign-in by a code with its letter: app/login/codes.py start_code
     with the letter's hook -- what the route calls (A-4). `language` is
     one of the instance's LANGUAGES, checked by the caller; None -- the
-    instance's default."""
+    instance's default. `surface` -- whose windows and lock the start
+    counts in (app/login/codes.py)."""
     return await start_code(
+        surface=surface,
         purpose=purpose,
         address=address,
         link_label=link_label,

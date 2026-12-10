@@ -24,6 +24,8 @@ log (M9), a class on another status (M10), a malformed code checked
 (M11) -- each red here.
 """
 
+import hashlib
+import hmac
 import json
 import re
 from collections.abc import Iterator
@@ -39,7 +41,7 @@ from structlog.testing import capture_logs
 from app.api import login_email as login_email_api
 from app.core.config import settings
 from app.core.database import get_session_factory
-from app.login.codes import CodeStarted, Purpose, check_code, start_code
+from app.login.codes import CodeStarted, Purpose, Surface, check_code, start_code
 from app.login.models import LoginCode
 from app.main import app
 from app.profile.loader import FileProfileSource, install_profile, load_profile
@@ -95,7 +97,9 @@ async def _attempts() -> int:
 
 
 async def _started(purpose: Purpose = Purpose.SIGN_IN, **given: Any) -> CodeStarted:
-    started = await start_code(purpose=purpose, address=_ADDRESS, **given)
+    started = await start_code(
+        surface=Surface.PRODUCT, purpose=purpose, address=_ADDRESS, **given,
+    )
     assert isinstance(started, CodeStarted) and started.code is not None
     return started
 
@@ -368,3 +372,18 @@ class TestTheLog:
             started.attempt, started.code,
         ):
             assert secret is not None and secret not in dump, secret
+
+
+async def test_the_product_starts_on_its_surface(client: AsyncClient) -> None:
+    """R-A: the product's route starts on the product's surface -- its key
+    is the product's, the door's lock does not reach it."""
+    answer = await _start(client)
+    assert answer.status_code == 202
+    async with get_session_factory()() as session:
+        (key,) = (await session.execute(select(LoginCode.address_key))).scalars()
+    assert key == _keyed("address:product", _ADDRESS.lower())
+
+
+def _keyed(domain: str, value: str) -> str:
+    message = f"{domain}\0{value}".encode()
+    return hmac.new(_PEPPER.encode(), message, hashlib.sha256).hexdigest()

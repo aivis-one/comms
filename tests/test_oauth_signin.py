@@ -45,7 +45,7 @@ from app.core.database import get_session_factory
 from app.engine.login_letter import start_code_with_letter
 from app.engine.models import Notification
 from app.forgetting import forget_recipient
-from app.login.codes import CodeStarted
+from app.login.codes import CodeStarted, Purpose, Surface
 from app.login.complete import Refusal, SignedIn, SignInRefused
 from app.login.identity import TelegramIdentity
 from app.oauth.authorize import keep_request
@@ -705,3 +705,44 @@ class TestTheRow:
             ))
             await asyncio.wait_for(_row(rid, "f" * 64), timeout=5)
             await purge.commit()
+
+
+# ---------------------------------------------------------------------------
+# the door does not lock the product (R-A)
+# ---------------------------------------------------------------------------
+
+_VICTIM = "victim@example.org"
+
+
+async def _attempt_killed(browser: AsyncClient, form: str) -> int:
+    """One attempt of the victim's address started on the door and killed
+    by five wrong codes: the steps it took."""
+    page = await browser.post(
+        "/signin/email", data={"form": form, "address": _VICTIM},
+    )
+    assert page.status_code == 200, page.text
+    for _ in range(5):
+        await browser.post("/signin/email/code", data={"form": form, "code": "000000"})
+    return 6
+
+
+class TestTheDoorDoesNotLockTheProduct:
+    async def test_an_anonymous_locks_the_door_only(self, browser: AsyncClient) -> None:
+        """R-A (review 4.6, 1.1): an anonymous on the door -- three attempts
+        of another's address, five wrong codes each, inside the door's
+        limit -- locks the address on the door (its next start there is
+        silent); the product's sign-in of that address still sends its
+        letter, a reset too. Red before R-A: the product's start was
+        silent."""
+        _, form = await _signin(browser)
+        steps = 1 + sum([await _attempt_killed(browser, form) for _ in range(3)])
+        assert steps <= 30
+        assert len(_CODES) == 3
+        await browser.post("/signin/email", data={"form": form, "address": _VICTIM})
+        assert len(_CODES) == 3
+        for purpose in (Purpose.SIGN_IN, Purpose.RESET):
+            product = await start_code_with_letter(
+                surface=Surface.PRODUCT, purpose=purpose, address=_VICTIM,
+            )
+            assert isinstance(product, CodeStarted)
+            assert product.code is not None

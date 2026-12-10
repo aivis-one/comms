@@ -14,12 +14,16 @@
 # erased), the purge (delete) -- app/login/attempts.py. Of a LoginCode:
 # the start (insert), the check (a wrong code counted, or the attempt
 # taken or dead and its secrets erased), the purge (delete) --
-# app/login/codes.py.
+# app/login/codes.py. LoginCodeLockedStart -- the mark of a LoginCode
+# started while its address was locked (R-A, migration
+# migrations/versions/2026_12_10_0057_login_code_locked_starts.py): its
+# death feeds no lock; written by the start, deleted with its row
+# (ON DELETE CASCADE).
 # =============================================================================
 
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, Integer, String
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.constants import FINGERPRINT_LEN, MAX_EMAIL_LEN
@@ -116,4 +120,17 @@ class LoginCode(Base):
     )
     exhausted_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True,
+    )
+
+
+class LoginCodeLockedStart(Base):
+    """An attempt started under its address's lock (app/login/codes.py):
+    the row's key, and nothing else."""
+
+    __tablename__ = "login_code_locked_starts"
+
+    attempt_hash: Mapped[str] = mapped_column(
+        String(FINGERPRINT_LEN),
+        ForeignKey("login_codes.attempt_hash", ondelete="CASCADE"),
+        primary_key=True,
     )

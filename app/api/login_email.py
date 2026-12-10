@@ -93,6 +93,7 @@ from app.login.codes import (
     CodeWrong,
     Purpose,
     RateLimited,
+    Surface,
     check_code,
 )
 
@@ -224,8 +225,13 @@ def _numbers() -> str:
         f"closed by wrong codes within "
         f"{int(LOCK_SPAN.total_seconds() // 3600)} h lock it for "
         f"{int(LOCK_TIME.total_seconds() // 3600)} h -- SILENTLY: its start is "
-        f"answered as any other, no letter goes, every code is a wrong one. "
-        f"The limits are not silent: 429 with Retry-After."
+        f"answered as any other, no letter goes, every code is a wrong one; "
+        f"an attempt started under the lock does not count to it. One "
+        f"mailbox is one address to the limits and the lock whatever its "
+        f"spelling (case, Unicode forms, the domain's IDNA form); the subject "
+        f"is the address in lower case. The starts and the lock of comms' "
+        f"own sign-in page (the option `oauth`) are counted apart from "
+        f"these. The limits are not silent: 429 with Retry-After."
     )
 
 
@@ -261,6 +267,7 @@ async def start(body: EmailStartIn) -> dict[str, Any] | JSONResponse:
     """Start a sign-in by a code for an address; the attempt and its term
     -- the same answer for every address."""
     started = await start_code_with_letter(
+        surface=Surface.PRODUCT,
         purpose=Purpose(body.purpose),
         address=body.address,
         link_label=body.link_label,

@@ -43,6 +43,12 @@ dependencies = [
     # through redis; the `crypto` extra brings `cryptography`, without
     # which PyJWT verifies no asymmetric algorithm.
     "pyjwt[crypto]>=2.10.0,<3.0",
+    # The key of an e-mail address's sign-in limits (R-A,
+    # app/login/codes.py _limit_form): the domain by UTS-46 to its
+    # A-label, so the spellings of one mailbox share one count. idna
+    # already reaches the image through httpx; declared because comms
+    # calls it itself.
+    "idna>=3.7,<4.0",
     "pyyaml>=6.0.0,<7.0",
     "tzdata>=2024.1",
 ]

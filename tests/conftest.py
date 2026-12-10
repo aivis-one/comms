@@ -129,7 +129,7 @@ from app.core.database import (
 from app.engine.formatters import reset_formatters
 from app.engine.models import IntakeOutcome, Notification, NotificationDelivery
 from app.engine.service import longest_attempt_hold
-from app.login.models import LoginAttempt, LoginCode
+from app.login.models import LoginAttempt, LoginCode, LoginCodeLockedStart
 from app.messaging.models import Message, Section, Thread, ThreadReadState
 from app.oauth.models import AuthorizationRequest, ClientDocument, SigningKey
 from app.profile.loader import FileProfileSource, install_profile, load_profile
@@ -305,6 +305,9 @@ async def clean_db(
         # The sign-in attempts (L-2) and the codes' attempts (A-2):
         # tables of their own, no FK.
         await session.execute(delete(LoginAttempt))
+        # The marks of attempts started under a lock (R-A) go with their
+        # attempts (ON DELETE CASCADE); named for the list.
+        await session.execute(delete(LoginCodeLockedStart))
         await session.execute(delete(LoginCode))
         # The copies of the AI clients' documents (O-5): no FK either.
         await session.execute(delete(ClientDocument))

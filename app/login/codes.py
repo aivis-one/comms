@@ -17,8 +17,9 @@
 #
 # WHAT IS KEPT. The SHA-256 of the attempt -- never the attempt. HMACs
 # keyed with the instance's pepper (LOGIN_CODE_PEPPER), each of its own
-# domain (_keyed): of the code (bound to the attempt), of the address in
-# lower case, of a link's key, of the browser's IP. The code is six
+# domain (_keyed): of the code (bound to the attempt), of the address as
+# its limits fold it, of a link's key, of the browser's IP -- the
+# address's and the IP's of the start's surface. The code is six
 # digits: a plain hash of it is reversed by trying a million; the
 # others are compared for equality only, which an HMAC keeps. In the
 # clear only what the letter and the answer need: the address as it was
@@ -46,6 +47,34 @@
 # death, and never a success (R-1) -- and the caller is told only that
 # no letter may go (CodeStarted.code None).
 #
+# EACH SURFACE ITS OWN COUNTS (R-A; review 4.6, 1.1). A start comes from
+# the product's route (Surface.PRODUCT, app/api/login_email.py) or from
+# comms' own sign-in page, open to the internet (Surface.DOOR,
+# app/auth.py). The keys of the address and of the IP are of the
+# surface's own domain (_address_key, _ip_key), so its windows and its
+# lock are its own: an anonymous on the door who kills attempts of
+# another's address locks that address ON THE DOOR, never for the
+# product's sign-in. A link's key is the product's alone (the door never
+# links). A check needs no surface: the row's key is its start's.
+#
+# AN ATTEMPT STARTED UNDER THE LOCK DOES NOT FEED IT (R-A). Its start
+# writes, beside its row, a mark (login_code_locked_starts, migration
+# 0057; gone with the row, ON DELETE CASCADE); _LOCKED counts no marked
+# death -- neither as the death that makes a lock nor among those it
+# counts. Before, every attempt of a locked address died of wrong codes
+# and its death locked the address an hour more: forever, while somebody
+# kept starting.
+#
+# THE KEY OF AN ADDRESS'S LIMITS IS COARSER THAN THE SUBJECT (R-A):
+# _limit_form folds the address as mail services fold one mailbox --
+# NFKC and casefold, the domain by UTS-46 to its A-label -- so the
+# spellings of one mailbox share one count, the address's starts and its
+# lock. A key only groups: a match too many costs an address a shared
+# quota, never a stranger's sign-in. The subject, what the product is
+# answered and how a person is looked up stay normalized(). Not folded:
+# the rules of a mail service (dots, `+`). Folded by casefold: `ß` and
+# `ss` -- one key. A domain UTS-46 refuses: the key of normalized().
+#
 # THE LOCK ORDER (the start; nothing else here takes an advisory lock):
 #   1. pg_advisory_xact_lock of the address's key,
 #   2. of the link's key, for a link,
@@ -56,12 +85,16 @@
 # Without them two starts of one address at once both counted four and
 # both wrote: the limits held only between starts one after another.
 #
-# THE WRITERS of a row: the start INSERTs a new one (a random key); the
+# THE WRITERS of a row: the start INSERTs a new one (a random key) -- and,
+# under the lock, its mark (login_code_locked_starts), which takes KEY
+# SHARE on the row it just inserted, nobody else's; the
 # check holds one row FOR NO KEY UPDATE -- it changes no key -- and
 # UPDATEs it in the same transaction; the purge DELETEs rows older than
-# CODE_KEEP. The check and the purge never want the same row (a row the
-# check writes is younger than CODE_LIFETIME); no foreign key points at
-# or from the table; the start's advisory locks are no row's. No cycle
+# CODE_KEEP, and its marks with it (ON DELETE CASCADE). The check and the
+# purge never want the same row (a row the check writes is younger than
+# CODE_LIFETIME); the one foreign key pointing at the table is the mark's,
+# whose KEY SHARE a check's FOR NO KEY UPDATE does not wait for; the
+# start's advisory locks are no row's. No cycle
 # to build.
 #
 # THE CHECK compares HMACs with hmac.compare_digest -- in Python, so
@@ -76,11 +109,13 @@
 import hashlib
 import hmac
 import secrets
+import unicodedata
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import StrEnum
 
+import idna
 from sqlalchemy import Interval, bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -168,6 +203,14 @@ class CodeWrong:
     remaining: int
 
 
+class Surface(StrEnum):
+    """Where a start comes from: each its own windows and lock (the
+    header)."""
+
+    PRODUCT = "product"
+    DOOR = "door"
+
+
 class CodeRefused(StrEnum):
     """Why a code was not checked against its attempt."""
 
@@ -183,11 +226,34 @@ class CodeRefused(StrEnum):
 
 
 def normalized(address: str) -> str:
-    """The address as the limits, the lock and the subject read it: the
-    whole of it in lower case, by Python's rule -- never the database's,
-    whose lower() follows its collation. No rule of a mail service
-    (dots, `+`)."""
+    """The address as the subject and the look-up of a person read it:
+    the whole of it in lower case, by Python's rule -- never the
+    database's, whose lower() follows its collation. No rule of a mail
+    service (dots, `+`). The limits read it coarser (_limit_form)."""
     return address.lower()
+
+
+def _limit_form(address: str) -> str:
+    """The address as its limits read it -- coarser than normalized()
+    (the header): each part NFKC and casefold, the domain by UTS-46 to
+    its A-label; a domain UTS-46 refuses, normalized()."""
+    local, _, domain = address.partition("@")
+    folded_local, folded_domain = (
+        unicodedata.normalize(
+            "NFKC", unicodedata.normalize("NFKC", part).casefold(),
+        )
+        for part in (local, domain)
+    )
+    try:
+        a_label = idna.encode(folded_domain, uts46=True).decode("ascii")
+    except (idna.IDNAError, UnicodeError):
+        return normalized(address)
+    return f"{folded_local}@{a_label}"
+
+
+def _address_key(address: str, surface: Surface) -> str:
+    """The key of an address's windows and lock on `surface`."""
+    return _keyed(f"address:{surface}", _limit_form(address))
 
 
 def _keyed(domain: str, value: str) -> str:
@@ -202,11 +268,12 @@ def _code_hash(attempt_hash: str, code: str) -> str:
     return _keyed("code", f"{attempt_hash}\0{code}")
 
 
-def _ip_key(client_ip: str) -> str:
-    """The key of the IP limit, keyed: the one key of a client's address
-    (app/core/addresses.py client_address_key -- an IPv6 address by its
-    /64), under the pepper. Its form is the caller's to check."""
-    return _keyed("ip", client_address_key(client_ip))
+def _ip_key(client_ip: str, surface: Surface) -> str:
+    """The key of the IP limit on `surface`, keyed: the one key of a
+    client's address (app/core/addresses.py client_address_key -- an IPv6
+    address by its /64), under the pepper. Its form is the caller's to
+    check."""
+    return _keyed(f"ip:{surface}", client_address_key(client_ip))
 
 
 def _lock_id(key: str) -> int:
@@ -260,15 +327,23 @@ _LINK_WAIT = text(_WAIT.format(rows=(
 )
 # Locked: a death within LOCK_TIME that is the LOCK_DEATHS-th or later
 # within LOCK_SPAN up to it -- the lock lasts LOCK_TIME from the death
-# that made it.
+# that made it. No death of an attempt started under the lock counts,
+# as the one that makes it or among those counted (the header).
+_UNMARKED = (
+    " AND NOT EXISTS (SELECT 1 FROM login_code_locked_starts m"
+    " WHERE m.attempt_hash = {row}.attempt_hash)"
+)
 _LOCKED = text(
     "SELECT EXISTS (SELECT 1 FROM login_codes d"
     " WHERE d.address_key = :address_key"
     " AND d.exhausted_at > now() - :lock_time"
-    " AND (SELECT count(*) FROM login_codes e"
+    + _UNMARKED.format(row="d")
+    + " AND (SELECT count(*) FROM login_codes e"
     " WHERE e.address_key = :address_key"
     " AND e.exhausted_at > d.exhausted_at - :span"
-    " AND e.exhausted_at <= d.exhausted_at) >= :deaths)"
+    " AND e.exhausted_at <= d.exhausted_at"
+    + _UNMARKED.format(row="e")
+    + ") >= :deaths)"
 ).bindparams(
     bindparam("lock_time", LOCK_TIME, type_=Interval()),
     bindparam("span", LOCK_SPAN, type_=Interval()),
@@ -282,6 +357,9 @@ _INSERT = text(
     " :link_key_hash, :ip_key, :code_hash, 0, now(), now() + :lifetime)"
     " RETURNING expires_at"
 ).bindparams(bindparam("lifetime", CODE_LIFETIME, type_=Interval()))
+_MARK = text(
+    "INSERT INTO login_code_locked_starts (attempt_hash) VALUES (:attempt_hash)"
+)
 
 
 @dataclass(frozen=True)
@@ -329,6 +407,7 @@ def _pad(salt: str) -> int:
 
 async def start_code(
     *,
+    surface: Surface,
     purpose: Purpose,
     address: str,
     link_label: str | None = None,
@@ -346,11 +425,13 @@ async def start_code(
     caller's to check (the route); the table refuses what breaks its
     CHECKs. `on_started` -- the letter's hook (A-3,
     app/engine/login_letter.py): run with the start's session before its
-    commit, unless the address is locked.
+    commit, unless the address is locked. `surface` -- whose windows and
+    lock it counts in (the header); no default: a caller that forgot it
+    would share another's.
     """
-    address_key = _keyed("address", normalized(address))
+    address_key = _address_key(address, surface)
     link_key_hash = None if link_key is None else _keyed("link", link_key)
-    ip_key = None if client_ip is None else _ip_key(client_ip)
+    ip_key = None if client_ip is None else _ip_key(client_ip, surface)
     async with get_session_factory()() as session:
         # THE LOCK ORDER (the header): the address, the link, the IP.
         for key in (address_key, link_key_hash, ip_key):
@@ -392,6 +473,8 @@ async def start_code(
             "code_hash": _code_hash(attempt_hash, code),
         })
         assert expires_at is not None  # RETURNING of the row just inserted
+        if locked:
+            await session.execute(_MARK, {"attempt_hash": attempt_hash})
         if on_started is not None and not locked:
             await on_started(session, LetterOrder(
                 attempt_hash=attempt_hash, purpose=purpose, address=address,

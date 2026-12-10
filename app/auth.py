@@ -44,8 +44,9 @@
 # form token of its browser. The person found -- one, active -- gets the
 # session's cookie and is sent to /consent (O-7); not found, a page, no
 # session. The functions of the sign-ins are comms-app's, called as they
-# are; the letter of a code is a job the worker sends (no key of the mail
-# here).
+# are -- a code's start on the door's own surface (app/login/codes.py
+# Surface.DOOR: its windows and lock apart from the product's, R-A); the
+# letter of a code is a job the worker sends (no key of the mail here).
 #
 # THE CONSENT (O-7, app/oauth/consent.py): GET /consent -- the session
 # alive, its request alive, the person active -- shows the client by its
@@ -139,6 +140,7 @@ from app.login.codes import (
     CodeWrong,
     Purpose,
     RateLimited,
+    Surface,
     check_code,
 )
 from app.login.complete import Refusal, SignInRefused, complete_sign_in
@@ -622,7 +624,7 @@ async def signin_email_route(request: Request) -> Response:
             telegram=settings.login_enabled == "true", email=True, retry=True,
         ), FORM_PAGE_HEADERS)
     started = await start_code_with_letter(
-        purpose=Purpose.SIGN_IN, address=address,
+        surface=Surface.DOOR, purpose=Purpose.SIGN_IN, address=address,
         client_ip=_client_ip(request), language=language,
     )
     if isinstance(started, RateLimited):

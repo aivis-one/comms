@@ -52,6 +52,7 @@ from app.login.codes import (
     CodeStarted,
     LetterOrder,
     Purpose,
+    Surface,
     check_code,
     mask_code,
     start_code,
@@ -125,6 +126,7 @@ def deploy(monkeypatch: pytest.MonkeyPatch, letter_profile: Path) -> Iterator[No
 
 async def _start(**given: Any) -> CodeStarted:
     started = await start_code_with_letter(
+        surface=given.pop("surface", Surface.PRODUCT),
         purpose=given.pop("purpose", Purpose.SIGN_IN),
         address=given.pop("address", _ADDRESS),
         **given,
@@ -264,11 +266,14 @@ class TestTheLetter:
 
         with pytest.raises(RuntimeError):
             await start_code(
-                purpose=Purpose.SIGN_IN, address=_ADDRESS, on_started=broken,
+                surface=Surface.PRODUCT, purpose=Purpose.SIGN_IN,
+                address=_ADDRESS, on_started=broken,
             )
         registry.reset()  # the type gone: the job cannot be made
         with pytest.raises(ValidationError):
-            await start_code_with_letter(purpose=Purpose.SIGN_IN, address=_ADDRESS)
+            await start_code_with_letter(
+                surface=Surface.PRODUCT, purpose=Purpose.SIGN_IN, address=_ADDRESS,
+            )
         async with get_session_factory()() as session:
             count = select(func.count()).select_from(LoginCode)
             assert await session.scalar(count) == 0
