@@ -22,6 +22,10 @@ Mutations (one run, each red here):
   Mo6  the event leaves the refresh tokens  Mo13 refreshed_at not the live
   Mo7  the purge deletes one revoked              token's
        less than 30 days ago                Mo14 PUT past take_snapshot
+  Mo15 revoked_at = now(), before a         Mo17 the deletion of the revoked
+       connection made after it began            in the heap's order, waiting
+  Mo16 the mark of the dead in the heap's   Mo18 the purge of the tokens in the
+       order, waiting                            heap's order, waiting
 """
 
 import asyncio
@@ -43,9 +47,10 @@ from app.forgetting import forget_recipient, take_snapshot
 from app.main import app
 from app.oauth import tokens
 from app.oauth.cimd import Client
+from app.oauth.connections import purge_connections
 from app.oauth.copies import store_copy
 from app.oauth.keys import ensure_keys
-from app.oauth.tokens import revoke_of_person
+from app.oauth.tokens import purge_refresh_tokens, revoke_of_person
 from app.profile.registry import registry
 from app.transport.events import UserDeleted, UserUpserted
 from app.transport.handlers import handle_event
@@ -523,6 +528,35 @@ class TestThePersonGone:
         assert await _refresh(refreshed.refresh_token) == _REFUSED
         assert all(row.revoked_at for row in await _rows("oauth_connections"))
 
+    @pytest.mark.parametrize("path", ["snapshot", "api"])
+    async def test_a_revocation_begun_before_the_connection(self, path: str) -> None:
+        """Mo15, on real sessions. The revocation's transaction began before
+        an exchange made the connection: its now() is earlier than the
+        connection's created_at, and the connection is revoked at its
+        created_at -- not before it, which the CHECK refuses (a 500 of PUT,
+        an event of `active: false` held). By a snapshot (PUT and the
+        event) and by the product's revocation, both through the one
+        revocation."""
+        rid = await _person()
+        version = await _version(rid) + 1
+        async with get_session_factory()() as holder:
+            begun = await holder.scalar(text("SELECT now()"))
+            given = await _connect(rid)
+            (made,) = await _rows("oauth_connections")
+            assert made.created_at > begun
+            if path == "snapshot":
+                await take_snapshot(
+                    holder, recipient_id=rid, version=version, telegram_id=None,
+                    email=None, locale="en", timezone=None, active=False,
+                    roles=("user",),
+                )
+            else:
+                assert await revoke_of_person(holder, rid) == 1
+            await holder.commit()
+        (revoked,) = await _rows("oauth_connections")
+        assert revoked.revoked_at == made.created_at
+        assert await _refresh(given.refresh_token) == _REFUSED
+
 
 # ---------------------------------------------------------------------------
 # the purge
@@ -569,3 +603,162 @@ class TestThePurge:
                   if row.id not in {tokens_left[key(live)], tokens_left[key(young)]}]
         assert len(marked) == 1 and marked[0].revoked_at is not None
         assert len((await _listed(client, rid))["items"]) == 1
+
+
+# The three purges against the writers that take the same rows by id, on
+# real sessions. Three rows lie in the heap in the order B, C, A (pristine
+# tables: rows in the order they are written); A and B are one person's, A
+# before B by id; C is another's, held by a third session X. A purge in the
+# heap's order would take B, wait for C, then want A -- while the person's
+# revocation (or forgetting), by id, holds A and waits for B: a cycle,
+# 40P01, one of them lost. The purge passes by a row in use and waits for
+# none: both end, and the row passed by is taken by the next pass.
+_A, _C, _B = UUID(int=1), UUID(int=2), UUID(int=3)
+
+
+class TestThePurgeAgainstTheWriters:
+    @pytest.fixture(autouse=True)
+    async def door(self, pristine_tables: None) -> AsyncIterator[None]:
+        """The module's door, after the tables are made pristine."""
+        registry.register_oauth(_DOOR)
+        yield
+        registry.register_oauth(None)
+
+    async def _three(self, *, revoked: bool) -> tuple[UUID, UUID]:
+        """Connections B, C, A written in that order, without a live token:
+        A and B the first person's, C the second's; revoked 31 days ago when
+        `revoked`. The heap's order checked, not assumed."""
+        mine, theirs = await _person(), await _person()
+        for cid, rid in ((_B, mine), (_C, theirs), (_A, mine)):
+            await _sql(
+                "INSERT INTO oauth_connections (id, recipient_id, client_id,"
+                " scopes, created_at, revoked_at) VALUES (:id, :rid, :client,"
+                " ARRAY['read'], now() - interval '32 days', CASE WHEN"
+                " CAST(:revoked AS boolean) THEN now() - interval '31 days' END)",
+                id=cid, rid=rid, client=_CLIENT_ID, revoked=revoked,
+            )
+        assert await _heap("oauth_connections", "id") == [_B, _C, _A]
+        return mine, theirs
+
+    async def test_the_mark_against_a_revocation(self) -> None:
+        """Mo16. The mark of the dead connections against the person's
+        revocation."""
+        mine, _ = await self._three(revoked=False)
+        async with get_session_factory()() as holder:
+            await _hold(holder, "oauth_connections", "id", _C)
+            purging = asyncio.create_task(purge_connections())
+            await _waiting_or_done([purging])
+            revoking = asyncio.create_task(_revoke_all(mine))
+            await _waiting_or_done([purging, revoking])
+            await holder.commit()
+        await asyncio.wait_for(asyncio.gather(purging, revoking), 20)
+        revoked = {row.id: row.revoked_at for row in await _rows("oauth_connections")}
+        assert revoked[_A] is not None and revoked[_B] is not None
+        assert revoked[_C] is None
+        await purge_connections()
+        assert all(row.revoked_at for row in await _rows("oauth_connections"))
+
+    async def test_the_deletion_against_a_forgetting(self) -> None:
+        """Mo17. The deletion of the long revoked connections against the
+        forgetting of the person, which erases theirs by id."""
+        mine, _ = await self._three(revoked=True)
+        version = await _version(mine) + 1
+        async with get_session_factory()() as holder:
+            await _hold(holder, "oauth_connections", "id", _C)
+            purging = asyncio.create_task(purge_connections())
+            await _waiting_or_done([purging])
+            forgetting = asyncio.create_task(_forget(mine, version))
+            await _waiting_or_done([purging, forgetting])
+            await holder.commit()
+        await asyncio.wait_for(asyncio.gather(purging, forgetting), 20)
+        assert [row.id for row in await _rows("oauth_connections")] == [_C]
+        await purge_connections()
+        assert await _rows("oauth_connections") == []
+
+    async def test_the_tokens_against_a_revocation(self) -> None:
+        """Mo18. The purge of the refresh tokens past their time against the
+        person's revocation, which deletes the tokens of their connections
+        by the index of connection_id -- the plan of a table of many rows,
+        set here and checked by EXPLAIN: A's token before B's, while the
+        heap and the time hold B's before A's."""
+        mine, _ = await self._three(revoked=False)
+        for days, cid in ((33, _B), (32, _C), (31, _A)):
+            await _sql(
+                "INSERT INTO oauth_refresh_tokens (key_hash, connection_id,"
+                " created_at, expires_at) VALUES (:key, :cid, now() -"
+                " make_interval(days => :days), now() - make_interval(days =>"
+                " :days) + interval '30 days')",
+                key=hashlib.sha256(cid.bytes).hexdigest(), cid=cid, days=days,
+            )
+        assert await _heap("oauth_refresh_tokens", "connection_id") == [_B, _C, _A]
+        async with get_session_factory()() as holder:
+            await _hold(
+                holder, "oauth_refresh_tokens", "connection_id", _C,
+            )
+            purging = asyncio.create_task(purge_refresh_tokens())
+            await _waiting_or_done([purging])
+            revoking = asyncio.create_task(_revoke_all_by_the_index(mine))
+            await _waiting_or_done([purging, revoking])
+            await holder.commit()
+        await asyncio.wait_for(asyncio.gather(purging, revoking), 20)
+        assert await revoking == 2
+        left = await _heap("oauth_refresh_tokens", "connection_id")
+        assert left == [_C]
+        await purge_refresh_tokens()
+        assert await _rows("oauth_refresh_tokens") == []
+
+
+async def _heap(table: str, column: str) -> list[UUID]:
+    """The column of the table's rows in the order of the heap."""
+    async with get_session_factory()() as session:
+        return list((await session.scalars(text(
+            f"SELECT {column} FROM {table} ORDER BY ctid",
+        ))).all())
+
+
+async def _hold(session: Any, table: str, column: str, value: UUID) -> None:
+    await session.execute(text(
+        f"SELECT 1 FROM {table} WHERE {column} = :value FOR UPDATE",
+    ), {"value": value})
+
+
+async def _waiting_or_done(started: list[asyncio.Task[Any]]) -> None:
+    """Until the last task started waits for a lock -- one more session
+    waiting than the tasks before it still running -- or has ended."""
+    async with get_session_factory()() as watcher:
+        for _ in range(200):
+            if started[-1].done():
+                return
+            waiting = await watcher.scalar(text(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname ="
+                " current_database() AND wait_event_type = 'Lock'"
+            ))
+            if waiting >= sum(not task.done() for task in started):
+                return
+            await watcher.rollback()
+            await asyncio.sleep(0.05)
+    pytest.fail("the task neither waited for a lock nor ended")
+
+
+async def _forget(rid: UUID, version: int) -> bool:
+    async with get_session_factory()() as session:
+        forgotten = await forget_recipient(session, recipient_id=rid, version=version)
+        await session.commit()
+    return forgotten
+
+
+async def _revoke_all_by_the_index(rid: UUID) -> int:
+    """The person's revocation, its tokens deleted by the index of
+    connection_id (the plan on a table of many rows; this transaction
+    only)."""
+    async with get_session_factory()() as session:
+        await session.execute(text("SET LOCAL enable_seqscan = off"))
+        await session.execute(text("SET LOCAL enable_bitmapscan = off"))
+        plan = "\n".join((await session.scalars(text(
+            "EXPLAIN DELETE FROM oauth_refresh_tokens"
+            " WHERE connection_id = ANY(ARRAY[CAST(:a AS uuid), CAST(:b AS uuid)])",
+        ), {"a": _A, "b": _B})).all())
+        assert "Index Scan" in plan and "connection_id" in plan, plan
+        revoked = await revoke_of_person(session, rid)
+        await session.commit()
+    return revoked

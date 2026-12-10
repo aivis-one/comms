@@ -25,6 +25,15 @@
 # transaction, holding nothing while the other runs. The mark cannot race
 # a refresh into a wrong state: a connection it marks has no live token,
 # so no refresh of it can succeed (app/oauth/tokens.py, the lock order).
+# NEITHER WAITS FOR A ROW: each takes its rows FOR ... SKIP LOCKED and
+# passes by one a refresh, a revocation or a forgetting holds -- taken by
+# the next pass. Those take a person's connections by id; a purge taking
+# its rows in the heap's order and waiting would close a cycle with them
+# (40P01). Waiting for nobody, it is in no cycle; they may wait for the
+# rows it holds, until its commit.
+# Its revoked_at = now() keeps ck_oauth_connections_revoked: a connection
+# made after the mark's transaction began has the live token its exchange
+# gave it, and the mark takes none such.
 #
 # The revocation and the erasure of a person's connections are
 # app/oauth/tokens.py's (revoke_of_person, erase_of_person): one
@@ -88,14 +97,19 @@ async def live_connections(
     return items, (rows[-1].created_at, rows[-1].id) if more else None
 
 
+# Both pass by a row another transaction holds (SKIP LOCKED, the header).
 _MARK_DEAD = text(
-    "UPDATE oauth_connections c SET revoked_at = now()"
+    "UPDATE oauth_connections SET revoked_at = now() WHERE id IN ("
+    " SELECT c.id FROM oauth_connections c"
     " WHERE c.revoked_at IS NULL AND NOT EXISTS ("
     "   SELECT 1 FROM oauth_refresh_tokens t WHERE t.connection_id = c.id"
     "   AND t.used_at IS NULL AND t.expires_at > now())"
+    " FOR NO KEY UPDATE OF c SKIP LOCKED)"
 )
 _DELETE_REVOKED = text(
-    "DELETE FROM oauth_connections WHERE revoked_at <= now() - :kept"
+    "DELETE FROM oauth_connections WHERE id IN ("
+    " SELECT id FROM oauth_connections WHERE revoked_at <= now() - :kept"
+    " FOR UPDATE SKIP LOCKED)"
 ).bindparams(bindparam("kept", REVOKED_KEPT, type_=Interval()))
 
 

@@ -14,8 +14,9 @@
 #      ever; a second exchange finds nothing;
 #   2. what it was given for is compared: the client, its redirect_uri,
 #      S256 of the verifier against the challenge, the resource when the
-#      client names one. A mismatch is a refusal AND THE CODE IS SPENT --
-#      the transaction commits its deletion;
+#      client names one (app/oauth/authorize.py same_resource: one
+#      trailing `/` taken off both). A mismatch is a refusal AND THE CODE
+#      IS SPENT -- the transaction commits its deletion;
 #   3. the person is read again, their row FOR SHARE: inactive (a
 #      forgotten one is: its tombstone is inactive by the database's
 #      CHECK) or no right left of the code's among the rights of their
@@ -51,7 +52,10 @@
 # right of the connection left among their roles -- a refusal, and the
 # connection revoked. The `aud` of a refreshed token is the resource of
 # the instance now (OAUTH_RESOURCE_URL): a connection keeps no resource
-# (the form, section 8).
+# (the form, section 8); the `resource` the client names is compared by
+# the rule of the exchange's. The `aud` of the exchange's token is the
+# code's resource, which /authorize kept as OAUTH_RESOURCE_URL is: one
+# aud for a connection, whichever form the client writes.
 #
 # THE REVOCATION (revoke) by a refresh token of the client's own, live or
 # used, revokes its connection: the chain is the connection. A token
@@ -96,6 +100,12 @@
 #                     the dead tokens; the connections without a live
 #                     token marked revoked, the ones revoked 30 days ago
 #                     deleted with their tokens (app/oauth/connections.py).
+#                     The tokens and the connections it takes FOR ...
+#                     SKIP LOCKED: it waits for no row, passing by one held
+#                     -- the next pass takes it. A purge in the heap's
+#                     order that waited would close a cycle with a
+#                     revocation deleting a person's tokens by the index
+#                     of connection_id, or taking their connections by id.
 # Nobody takes the person's row after a connection, nor a connection after
 # a token; the connections of a person are taken in the order of their
 # ids. ensure_keys takes the signing keys alone (app/oauth/keys.py). No
@@ -130,6 +140,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audience.sync import recipient_roles
 from app.core.database import get_session_factory
+from app.oauth.authorize import same_resource
 from app.oauth.keys import ACCESS_TOKEN_LIFETIME, sign_access_token
 from app.oauth.signin import fingerprint
 from app.profile.oauth import OAuthDoor, rights_of
@@ -287,7 +298,7 @@ def _mismatch(
         or not _holds(given.code_challenge, verifier)
     ):
         return INVALID_GRANT
-    if resource is not None and resource != given.resource:
+    if resource is not None and not same_resource(resource, given.resource):
         return INVALID_TARGET
     return None
 
@@ -315,8 +326,12 @@ _USE = text(
     "UPDATE oauth_refresh_tokens SET used_at = now() WHERE key_hash = :key_hash"
 )
 _IDS = bindparam("ids", type_=ARRAY(Uuid()))
+# Never before created_at (ck_oauth_connections_revoked): a transaction
+# begun before an exchange -- a snapshot waiting for the person's row, the
+# product's revocation -- has a now() earlier than the connection the
+# exchange committed in the meantime; that one is revoked at its making.
 _REVOKE = text(
-    "UPDATE oauth_connections SET revoked_at = now()"
+    "UPDATE oauth_connections SET revoked_at = greatest(now(), created_at)"
     " WHERE id = ANY(:ids) AND revoked_at IS NULL"
 ).bindparams(_IDS)
 _FORGET_TOKENS = text(
@@ -451,7 +466,7 @@ def _beyond(
     resource, or None."""
     if scope is not None and not set(scope) <= set(granted):
         return INVALID_SCOPE
-    if resource is not None and resource != resource_url:
+    if resource is not None and not same_resource(resource, resource_url):
         return INVALID_TARGET
     return None
 
@@ -475,12 +490,18 @@ async def revoke(*, token: str, client_id: str) -> bool:
     return True
 
 
-_PURGE = text("DELETE FROM oauth_refresh_tokens WHERE expires_at <= now()")
+_PURGE = text(
+    "DELETE FROM oauth_refresh_tokens WHERE key_hash IN ("
+    " SELECT key_hash FROM oauth_refresh_tokens WHERE expires_at <= now()"
+    " FOR UPDATE SKIP LOCKED)"
+)
 
 
 async def purge_refresh_tokens() -> int:
     """The worker's purge (app/worker.py): the refresh tokens past their
-    time, used or not, in one statement, committed; how many."""
+    time, used or not, in one statement, committed; how many. It passes by
+    a token another transaction holds -- the next pass takes it (the
+    header's order)."""
     async with get_session_factory()() as session:
         result = await session.execute(_PURGE)
         await session.commit()

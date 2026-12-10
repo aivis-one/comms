@@ -17,8 +17,12 @@
 # `code_challenge` of 43 characters (RFC 7636 4.2); `resource` the
 # product's MCP, OAUTH_RESOURCE_URL, one trailing `/` taken off both (the
 # seam comes with one, a client may add one to an address without a path:
-# the MCP specification's canonical address has none); `scope` only
-# rights of the profile, each once -- none asked, every right of the
+# the MCP specification's canonical address has none) -- same_resource,
+# THE ONE RULE of the three steps, here, at the exchange and at the
+# refresh (app/oauth/tokens.py) -- and KEPT AS OAUTH_RESOURCE_URL IS, not
+# as the client wrote it: the code carries it and the exchange signs it as
+# the access token's aud, which the product's MCP checks exactly; `scope`
+# only rights of the profile, each once -- none asked, every right of the
 # profile: the consent page shows what of them the person may give (the
 # form, section 4); `state` at most MAX_STATE_LEN printable ASCII
 # characters. A refusal here is a REDIRECT to the redirect_uri with
@@ -137,9 +141,11 @@ def _one(params: Sequence[tuple[str, str]], name: str) -> str | None:
     return values[0] if len(values) == 1 else None
 
 
-def _bare(address: str) -> str:
-    """An address without one trailing `/` (the header)."""
-    return address.removesuffix("/")
+def same_resource(given: str, ours: str) -> bool:
+    """Whether `given` names the resource `ours`: equal with one trailing
+    `/` taken off both -- the one rule of /authorize, the exchange and the
+    refresh (the header)."""
+    return given.removesuffix("/") == ours.removesuffix("/")
 
 
 def with_query(uri: str, extra: Sequence[tuple[str, str]]) -> str:
@@ -209,7 +215,7 @@ async def _after_the_client(
             "code_challenge must be given once, 43 characters of base64url",
         )
     resource = _one(params, "resource")
-    if resource is None or _bare(resource) != _bare(door.resource):
+    if resource is None or not same_resource(resource, door.resource):
         return refuse(
             INVALID_TARGET, "resource must be this server's MCP, given once",
         )
@@ -233,7 +239,7 @@ async def _after_the_client(
             client_id=client.client_id, redirect_uri=redirect_uri,
             code_challenge=challenge,
             scopes=sorted(asked) if asked else sorted(door.scopes),
-            resource=resource, state=good_state,
+            resource=door.resource, state=good_state,
         )
     except Exception as exc:
         raise RequestNotKept(

@@ -22,6 +22,9 @@ Mutations (one run, each red here; Mt14b by hand):
   Mt10 an inactive person given a token    Mt21 the revocation's locks reversed
   Mt11 a refresh token kept as itself      Mt22 the signature in a session of
                                                 its own
+  Mt23 the current key read once           Mt24 the exchange's resource compared
+  Mt25 the refresh's resource compared          as written
+       as written
 """
 
 import asyncio
@@ -36,7 +39,7 @@ import jwt
 import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient, Response
-from sqlalchemy import text
+from sqlalchemy import Interval, bindparam, text
 from sqlalchemy.exc import IntegrityError
 
 import app.auth as auth
@@ -45,7 +48,7 @@ from app.core import database
 from app.core.config import settings
 from app.core.database import ProcessRole, dispose_engine, get_session_factory
 from app.oauth import tokens
-from app.oauth.keys import ensure_keys
+from app.oauth.keys import KEY_LIFETIME, ensure_keys, keep_keys
 from app.oauth.limits import AddressLimit
 from app.oauth.tokens import purge_refresh_tokens
 from app.profile.oauth import OAuthDoor, OAuthGrants
@@ -118,7 +121,7 @@ async def _person(roles: tuple[str, ...] = ("user",), *, active: bool = True,
 
 async def _code(
     rid: UUID, *, scopes: tuple[str, ...] = ("diary:write", "read"),
-    age: int = 0,
+    age: int = 0, resource: str = _RESOURCE,
 ) -> str:
     """A code of the consent's form, given `age` seconds ago."""
     code = uuid4().hex + uuid4().hex
@@ -133,7 +136,7 @@ async def _code(
         ), {
             "key": hashlib.sha256(code.encode()).hexdigest(), "client": _CLIENT_ID,
             "callback": _CALLBACK, "challenge": _CHALLENGE, "scopes": list(scopes),
-            "resource": _RESOURCE, "rid": rid, "age": age,
+            "resource": resource, "rid": rid, "age": age,
         })
         await session.commit()
     return code
@@ -187,14 +190,16 @@ async def _refreshed(http: AsyncClient, token: str, **changes: str) -> Response:
     return await _post(http, "/token", _refresh_fields(token, **changes))
 
 
-async def _verified(http: AsyncClient, token: str) -> dict[str, Any]:
+async def _verified(
+    http: AsyncClient, token: str, audience: str = _RESOURCE,
+) -> dict[str, Any]:
     """The access token verified as the product's MCP verifies it: by the
     key of its kid in the published set, its audience, its issuer."""
     published = (await http.get("/.well-known/jwks.json")).json()
     kid = jwt.get_unverified_header(token)["kid"]
     (key,) = [key for key in published["keys"] if key["kid"] == kid]
     claims: dict[str, Any] = jwt.decode(
-        token, jwt.PyJWK(key).key, algorithms=["ES256"], audience=_RESOURCE,
+        token, jwt.PyJWK(key).key, algorithms=["ES256"], audience=audience,
         issuer=_ISSUER,
     )
     return claims
@@ -360,6 +365,40 @@ class TestTheExchange:
         assert await _rows("oauth_refresh_tokens") == []
         await ensure_keys()
         await _exchanged(client, code)
+
+    @pytest.mark.parametrize("grant", ["authorization_code", "refresh_token"])
+    async def test_during_a_change_of_the_key(
+        self, client: AsyncClient, grant: str,
+    ) -> None:
+        """Mt23, on real sessions. The change of the signing key holds the
+        current row; the signature waits for it, and after its commit that
+        row is previous -- the signature reads the current key once more
+        and signs by the new one: 200, not the one handler's 500."""
+        rid = await _person()
+        if grant == "authorization_code":
+            fields = _exchange_fields(await _code(rid))
+        else:
+            fields = _refresh_fields((await _exchanged(
+                client, await _code(rid),
+            ))["refresh_token"])
+        async with get_session_factory()() as session:
+            await session.execute(text(
+                "UPDATE oauth_signing_keys SET activated_at = clock_timestamp()"
+                " - :age WHERE state = 'current'",
+            ).bindparams(bindparam("age", KEY_LIFETIME, type_=Interval())))
+            await session.commit()
+        async with get_session_factory()() as changing:
+            await keep_keys(changing)
+            asked = asyncio.create_task(_post(client, "/token", fields))
+            await _until_waiting(1)
+            await changing.commit()
+        answer = await asyncio.wait_for(asked, 20)
+        assert answer.status_code == 200, answer.text
+        (current,) = [row for row in await _rows("oauth_signing_keys")
+                      if row.state == "current"]
+        access_token = answer.json()["access_token"]
+        assert jwt.get_unverified_header(access_token)["kid"] == current.kid
+        assert (await _verified(client, access_token))["sub"] == str(rid)
 
     async def test_two_exchanges_at_once(self) -> None:
         """Mt1 on real sessions: the second exchange waits on the code's row
@@ -740,6 +779,81 @@ class TestTheRefresh:
         assert await _refresh(refreshed.refresh_token) == tokens.Refused(
             "invalid_grant",
         )
+
+
+# ---------------------------------------------------------------------------
+# the resource: one rule of comparison, one aud
+# ---------------------------------------------------------------------------
+
+
+def _other_form(address: str) -> str:
+    """The address with its one trailing `/` taken off, or one added."""
+    return address[:-1] if address.endswith("/") else address + "/"
+
+
+class TestTheResource:
+    @pytest.mark.parametrize("configured", [_RESOURCE, _RESOURCE.rstrip("/")])
+    @pytest.mark.parametrize("form", ["absent", "as configured", "other"])
+    async def test_with_or_without_its_slash(
+        self, client: AsyncClient, monkeypatch: pytest.MonkeyPatch,
+        configured: str, form: str,
+    ) -> None:
+        """Mt24, Mt25. OAUTH_RESOURCE_URL with its `/` or without it, the
+        client naming the resource as configured, in the other form or not
+        at all, at the exchange and at every refresh: one connection, every
+        refresh passes, and every access token's aud is OAUTH_RESOURCE_URL
+        as it is -- the code keeps it so (app/oauth/authorize.py) -- one
+        trailing `/` taken off both sides of every comparison."""
+        monkeypatch.setattr(settings, "oauth_resource_url", configured)
+        named = {
+            "absent": None, "as configured": configured,
+            "other": _other_form(configured),
+        }[form]
+        rid = await _person()
+        answer = await _post(client, "/token", _exchange_fields(
+            await _code(rid, resource=configured), resource=named,
+        ))
+        assert answer.status_code == 200, answer.text
+        given = answer.json()
+        audiences = [(await _verified(
+            client, given["access_token"], configured,
+        ))["aud"]]
+        for again in (named, configured, _other_form(configured), None):
+            answer = await _refreshed(
+                client, given["refresh_token"],
+                **({} if again is None else {"resource": again}),
+            )
+            assert answer.status_code == 200, answer.text
+            given = answer.json()
+            audiences.append((await _verified(
+                client, given["access_token"], configured,
+            ))["aud"])
+        assert audiences == [configured] * 5
+        (connection,) = await _rows("oauth_connections")
+        assert connection.revoked_at is None
+
+    @pytest.mark.parametrize("named", [
+        "https://api.unit.example", "https://api.unit.example/mcp//",
+        "https://api.unit.example/mc", "", "/",
+    ])
+    async def test_another_resource(self, client: AsyncClient, named: str) -> None:
+        """Mt24, Mt25. Not the resource, by one `/` taken off or not: the
+        exchange refuses it, the code spent; the refresh refuses it, the
+        token not spent."""
+        rid = await _person()
+        await _refused(
+            await _post(client, "/token", _exchange_fields(
+                await _code(rid), resource=named,
+            )),
+            "invalid_target",
+        )
+        assert await _rows("oauth_authorization_codes") == []
+        given = await _exchanged(client, await _code(rid))
+        await _refused(
+            await _refreshed(client, given["refresh_token"], resource=named),
+            "invalid_target",
+        )
+        assert (await _refreshed(client, given["refresh_token"])).status_code == 200
 
 
 async def _refresh(token: str) -> tokens.Issued | tokens.Refused:

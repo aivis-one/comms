@@ -29,6 +29,10 @@
 # signature by a key comes before its retired_at, and a token's exp is at
 # most ACCESS_TOKEN_LIFETIME after its signature (sign_access_token
 # refuses a later one): no token outlives the key that verifies it.
+# A signature that waited for that lock finds, after the change's commit,
+# the row previous, and the new current was `next` in its statement's
+# snapshot: it reads the current key once more, in a new snapshot, and
+# signs by the new one. None at the second read -- no current key at all.
 #
 # THE ORDER OF LOCKS (this table's): ensure_keys takes the transaction's
 # advisory lock (_LOCK) first -- two of them, from two processes or a
@@ -210,7 +214,14 @@ async def sign_access_token(
             "an access token lives at most ACCESS_TOKEN_LIFETIME: exp must be "
             "an integer no later than that from now"
         )
+    # Read once more when the first read finds none: a signature that
+    # waited for the change's lock finds the row it waited for previous,
+    # and the new current was `next` in its statement's snapshot (the
+    # header). A second read, a new snapshot, sees it; none then -- there
+    # is no current key.
     row = (await session.execute(_SIGNER)).one_or_none()
+    if row is None:
+        row = (await session.execute(_SIGNER)).one_or_none()
     if row is None:
         raise NoSigningKeyError
     key = serialization.load_der_private_key(bytes(row.private_key), None)

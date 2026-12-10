@@ -15,8 +15,9 @@ a redirect_uri not the client's redirected (Mq2), `plain` taken (Mq3), a
 foreign resource taken (Mq4), a right not of the profile taken (Mq5), the
 state lost in a refusal (Mq6), `iss` declared in the metadata (Mq7),
 the issuer with its `/` (Mq9), the resource compared as written (Mq10),
-no scope refused (Mq11), an exception's text in an answer (Mq12), the
-first language of the header whatever its weight (Mq13), a brand's text
+the resource kept as the client wrote it (Mq10b), no scope refused
+(Mq11), an exception's text in an answer (Mq12), the first language of
+the header whatever its weight (Mq13), a brand's text
 not escaped (Mq14), the purge of a request not past its time (Mq17), the
 CHECK of the times out of the migration (Mq18), the limit of an IPv6
 address by the whole address (Mq20).
@@ -376,13 +377,17 @@ class TestTheRequestKept:
     async def test_the_resource_with_or_without_its_slash(
         self, browser: AsyncClient, resource: str,
     ) -> None:
-        """Mq10. The seam comes with a `/`, a client may send it or not:
-        one taken off both. Kept as it came."""
+        """Mq10, Mq10b. The seam comes with a `/`, a client may send it or
+        not: one taken off both. Kept as OAUTH_RESOURCE_URL is, whatever
+        the client's form -- the code carries it and the exchange signs it
+        as the access token's aud. Until R-B the request kept the client's
+        form, and a token for the address without the `/` was given an aud
+        the product's MCP, checking OAUTH_RESOURCE_URL exactly, refused."""
         answer = await browser.get("/authorize", params=_query(resource=resource))
         assert answer.status_code == 302
         assert "/signin?" in answer.headers["location"]
         (row,) = await _rows()
-        assert row.resource == resource
+        assert row.resource == _RESOURCE
 
     @pytest.mark.parametrize("scope", [None, "", "  "])
     async def test_no_scope_is_every_right(
