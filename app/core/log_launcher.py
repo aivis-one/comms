@@ -25,9 +25,27 @@
 # (release_from_environment): SystemExit is no Exception, so logging's
 # handleError does not swallow it, and the process exits naming the
 # variable -- a red start, as every other entry point.
+#
+# THE ACCESS LINE CARRIES NO QUERY (R-C): QueryDropped, on the logger
+# uvicorn.access of both processes (app/core/log_config.json), takes the
+# query off the target of the line -- method, path and status stay. A
+# query of comms-auth carries what must never be written: the token of a
+# request (/signin?request=), a provider's code and state
+# (/signin/telegram/return), and the sanitizer knows none of these names;
+# the API's carries ids of persons and cursors, which a line of access
+# needs no more. The line is laid out (getMessage) and the query cut from
+# it: whatever the place uvicorn gives the target among its arguments, the
+# target is the only part of the line with a `?` -- the path comes quoted
+# (a `?` of it is %3F), a query carries no whitespace, and the client's
+# address, the method and the version carry no `?`. The line then goes to
+# SanitizingFormatter as any other: escaped, sanitized.
 # =============================================================================
 
 import logging
+import re
+
+# A query: from its `?` to the whitespace after the target.
+_QUERY = re.compile(r"\?\S*")
 
 
 class LauncherFormatter(logging.Formatter):
@@ -43,3 +61,12 @@ class LauncherFormatter(logging.Formatter):
 
             self._formatter = SanitizingFormatter()
         return self._formatter.format(record)
+
+
+class QueryDropped(logging.Filter):
+    """The line of access without the query of its target (the header)."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        record.msg = _QUERY.sub("", record.getMessage())
+        record.args = None
+        return True

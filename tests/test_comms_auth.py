@@ -30,7 +30,9 @@ the role removed (Mb3b); O-6: a route of the door with the option off
 --no-proxy-headers -- uvicorn takes the header by default, the flag is
 written so that it is said; --forwarded-allow-ips '*' is held by the
 command as written, Mq21b: from the suite's loopback uvicorn trusts the
-header by default, so the live probe cannot tell '*' from its default).
+header by default, so the live probe cannot tell '*' from its default);
+R-C: the query in its access line (Mr1), a body of a POST read before its
+limit (Mr2), its Content-Length not looked at (Mr2b).
 
 O-6: with the option on it installs the profile at its start -- its pages
 are drawn from its texts -- and answers its metadata and /authorize; the
@@ -38,8 +40,10 @@ live run gives it a profile with the door, as the machine gives it the
 kind of data (`accepts`), and its languages.
 """
 
+import asyncio
 import json
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -47,18 +51,24 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlencode
 
 import pytest
 import yaml
+from fastapi import FastAPI
 from sqlalchemy import text
 
-from app.core.config import AUTH_PROCESS
+import app.auth as auth
+from app.core.config import AUTH_PROCESS, settings
 from app.core.database import get_session_factory
 from app.core.logging import LOG_CTX, LOG_FIELDS, RELEASE_VARIABLE
 from app.oauth.limits import REQUESTS
+from app.profile.registry import registry
 from tests.conftest import FIXTURE_PROFILE_DIR, REPO_ROOT
+from tests.test_oauth_consent import _DOOR
 from tests.test_oauth_profile import VELO, make_profile, page_texts
 
 _COMPOSE: dict[str, Any] = yaml.safe_load(
@@ -472,6 +482,49 @@ class TestTheProcess:
         (started,) = [line for line in lines if line["msg"] == "comms_auth_started"]
         assert started[LOG_CTX] == {"oauth": _OPTIONS[option]["OAUTH_ENABLED"]}
 
+    def test_the_access_line_without_the_query(self, tmp_path: Path) -> None:
+        """Mr1. The access line of uvicorn names the method, the path and
+        the status -- never the query: the token of a request, a provider's
+        code, a state, a verifier ride in it (GET /signin?request=...,
+        /signin/telegram/return?code=...&state=...), and the sanitizer
+        knows none of these names. The process is the compose command, its
+        log config the one of both processes (app/core/log_config.json)."""
+        secrets = {
+            name: f"{name}-Zq" + "Xw" * 20
+            for name in ("request", "code", "state", "code_verifier")
+        }
+        path = "/signin/telegram/return"
+        command = list(_AUTH["command"])
+        port = _free_port()
+        command[command.index("--host") + 1] = "127.0.0.1"
+        command[command.index("--port") + 1] = str(port)
+        out = tmp_path / "out"
+        with out.open("w") as sink:
+            process = subprocess.Popen(
+                [sys.executable, "-m", *command], cwd=REPO_ROOT, env=_env("off"),
+                stdout=sink, stderr=subprocess.STDOUT, text=True,
+            )
+            try:
+                _wait_until_it_answers(port, process)
+                status = _status(port, "GET", f"{path}?{urlencode(secrets)}")
+                process.send_signal(signal.SIGTERM)
+                process.wait(timeout=30)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
+        assert status == 404
+        output = out.read_text()
+        access = [
+            json.loads(line)["msg"] for line in output.splitlines()
+            if line.strip() and json.loads(line)["event"] == "uvicorn.access"
+        ]
+        (line,) = access
+        assert re.fullmatch(
+            rf'127\.0\.0\.1:[0-9]+ - "GET {path} HTTP/1\.1" 404', line,
+        ), line
+        assert not [value for value in secrets.values() if value in output]
+
     def test_without_its_role_it_refuses(self) -> None:
         """Mb3. Its keys without COMMS_PROCESS: the shared rule, which asks
         for what comms-auth is not given -- refused at its start."""
@@ -512,3 +565,106 @@ def _start(env: dict[str, str]) -> subprocess.CompletedProcess[str]:
         [sys.executable, "-m", *command], cwd=REPO_ROOT, env=env,
         capture_output=True, text=True, timeout=60, check=False,
     )
+
+
+# ---------------------------------------------------------------------------
+# the bodies of its POSTs (R-C)
+# ---------------------------------------------------------------------------
+
+# Every POST of comms-auth and the most of its body it reads: the forms of
+# the sign-in 4096, of the tokens 16384, the consent's from the profile --
+# the door of the test has 3 rights: 512 + 3 x 199.
+_POSTS = {
+    "/consent": 512 + 3 * 199, "/signin/telegram": 4096, "/signin/email": 4096,
+    "/signin/email/code": 4096, "/token": 16384, "/revoke": 16384,
+}
+_CHUNK = 1024
+_SENT = 1024 * 1024
+
+
+@pytest.fixture
+def door(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """The door of the consent's tests installed, its settings set."""
+    for name, value in {
+        "oauth_issuer": "https://auth.unit.example/", "languages": "en,ru",
+        "default_language": "en",
+    }.items():
+        monkeypatch.setattr(settings, name, value)
+    registry.register_oauth(_DOOR)
+    yield
+    registry.register_oauth(None)
+
+
+def _posts() -> FastAPI:
+    application = FastAPI()
+    application.middleware("http")(auth.one_handler_of_errors)
+    for path, route in (
+        ("/consent", auth.consent_decided_route),
+        ("/signin/telegram", auth.signin_telegram_route),
+        ("/signin/email", auth.signin_email_route),
+        ("/signin/email/code", auth.signin_code_route),
+        ("/token", auth.token_route), ("/revoke", auth.revoke_route),
+    ):
+        application.add_api_route(path, route, methods=["POST"])
+    return application
+
+
+async def _posted(path: str, *, declared: bool) -> tuple[int, int]:
+    """A POST of _SENT bytes in chunks of _CHUNK -- its Content-Length
+    declared or not (chunked) -- straight to the application: its status,
+    and how many chunks it took."""
+    taken = 0
+    count = _SENT // _CHUNK
+
+    async def receive() -> dict[str, Any]:
+        nonlocal taken
+        taken += 1
+        if taken > count:
+            return {"type": "http.disconnect"}
+        return {
+            "type": "http.request", "body": b"a" * _CHUNK,
+            "more_body": taken < count,
+        }
+
+    started: list[int] = []
+
+    async def send(message: dict[str, Any]) -> None:
+        if message["type"] == "http.response.start":
+            started.append(message["status"])
+
+    headers = [
+        (b"host", b"auth.unit.example"),
+        (b"content-type", b"application/x-www-form-urlencoded"),
+    ]
+    if declared:
+        headers.append((b"content-length", str(_SENT).encode()))
+    scope = {
+        "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
+        "method": "POST", "scheme": "https", "path": path,
+        "raw_path": path.encode(), "query_string": b"", "root_path": "",
+        "headers": headers, "client": ("203.0.113.7", 1),
+        "server": ("auth.unit.example", 443),
+    }
+    await asyncio.wait_for(_posts()(scope, receive, send), 20)
+    return started[0], min(taken, count)
+
+
+@pytest.mark.usefixtures("door")
+class TestTheBodies:
+    @pytest.mark.parametrize("path", sorted(_POSTS))
+    async def test_past_the_limit_never_read_whole(self, path: str) -> None:
+        """Mr2. A body of a megabyte, chunked: refused as before (400), its
+        reading stopped at the first chunk past the route's limit -- a
+        body was read whole before its size was looked at (30 MB on
+        /consent held in memory)."""
+        status, taken = await _posted(path, declared=False)
+        assert status == 400
+        assert taken == _POSTS[path] // _CHUNK + 1
+
+    @pytest.mark.parametrize("path", sorted(_POSTS))
+    async def test_declared_past_the_limit_never_read(self, path: str) -> None:
+        """Mr2b. Its Content-Length past the limit: refused, not a byte of
+        it read."""
+        status, taken = await _posted(path, declared=True)
+        assert status == 400
+        assert taken == 0

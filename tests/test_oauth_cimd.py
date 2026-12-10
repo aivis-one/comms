@@ -22,6 +22,8 @@ Mutations of the gate, each red here:
   M9  the certificate not checked by the name  -> TestTheRequest tls
   M13 the per-phase timeouts alone             -> TestTheRequest timeout
   M14 a loopback's port freedom given to https -> TestTheRedirectUri
+  Mr3 a NUL in the name taken, Mr3b a mark of bidi taken, Mr3c a name of
+      any length, Mr3d a logo of any length   -> TestTheDocument
 """
 
 import asyncio
@@ -46,6 +48,8 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from app.oauth import cimd
 from app.oauth.cimd import (
     BODY_MAX_BYTES,
+    CLIENT_ID_MAX,
+    CLIENT_NAME_MAX,
     Client,
     NotAClient,
     address_allowed,
@@ -310,11 +314,51 @@ class TestTheDocument:
     @pytest.mark.parametrize("value", [
         None, "", 5, "http://client.test/l.png", "client.test/l.png",
         "https://client.test/l.png#x", "data:image/png;base64,AAAA",
+        "https://client.test/" + "l" * (CLIENT_ID_MAX - 19),
     ])
     def test_the_logo_if_any_is_https(self, value: Any) -> None:
+        """Mr3d. And at most CLIENT_ID_MAX characters, as an address of
+        comms' -- bounded until R-C by the document's 64 KB alone."""
         assert read_document(
             CLIENT_ID, _document(logo_uri=value),
         ) is NotAClient.LOGO_URI
+
+    def test_the_longest_logo(self) -> None:
+        """The pair of the bound: a logo of CLIENT_ID_MAX characters."""
+        logo = "https://client.test/" + "l" * (CLIENT_ID_MAX - 20)
+        assert len(logo) == CLIENT_ID_MAX
+        client = read_document(CLIENT_ID, _document(logo_uri=logo))
+        assert isinstance(client, Client) and client.logo_uri == logo
+
+    @pytest.mark.parametrize("value", [
+        "Unit\x00Client", "Unit\x07", "Unit\x1bClient", "Unit\x7f",
+        "Unit\x85Client", "Unit\u200eClient", "Unit\u202eClient",
+        "\u2066Unit\u2069", "Unit\u061c", "Unit\u200bClient", "\ufeffUnit",
+        "Unit\U000e0041", "Unit\u2028Client", "Unit\u2029", "Unit\ud800",
+        "Unit\nClient", "x" * (CLIENT_NAME_MAX + 1),
+    ], ids=repr)
+    def test_the_name_is_text_to_show(self, value: str) -> None:
+        """Mr3, Mr3b, Mr3c. The name is shown on comms' page and in the
+        product's listing: no control (Cc: NUL among them, which the
+        database refuses -- a 500 of every /authorize), no format character
+        (Cf: the marks, embeddings and isolates of bidi, the zero-width
+        ones, the BOM, the tags), no surrogate (Cs: the database refuses it
+        too), no line or paragraph separator; at most CLIENT_NAME_MAX code
+        points -- bounded until R-C by the document's 64 KB alone. The
+        client is refused, as for a name that is no string."""
+        assert read_document(
+            CLIENT_ID, _document(client_name=value),
+        ) is NotAClient.CLIENT_NAME
+
+    @pytest.mark.parametrize("value", [
+        "Claude", "ChatGPT", "Test client", "Клиент «Юнит»", "客户端",
+        "Unit Client 🤖", "Unit\u00a0Client", "x" * CLIENT_NAME_MAX, "x",
+    ], ids=repr)
+    def test_a_name_to_show(self, value: str) -> None:
+        """The pair: a name of any script, a space of its own, an emoji, 1
+        and CLIENT_NAME_MAX code points -- read as it is."""
+        client = read_document(CLIENT_ID, _document(client_name=value))
+        assert isinstance(client, Client) and client.client_name == value
 
 
 _LOOPBACK = (

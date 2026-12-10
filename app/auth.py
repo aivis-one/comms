@@ -72,6 +72,16 @@
 # many is 429 with Retry-After. An exception is the one handler's 500 (the
 # next paragraph), as everywhere here.
 #
+# THE BODIES OF ITS POSTS (R-C, _body_within): each is read to its limit
+# and no further -- a Content-Length past it is refused before a byte is
+# taken, a body without one is taken as it streams and the first chunk
+# past the limit ends the reading; the refusal is the route's own
+# (invalid_request). The limits: a form of the sign-in _FORM_MAX_BYTES, of
+# the tokens _TOKEN_FORM_MAX_BYTES, the consent's from the profile -- n + 2
+# fields and _CONSENT_FIXED_BYTES + n x _CONSENT_RIGHT_BYTES for its n
+# rights, what its page can draw. What a client sends past the limit
+# uvicorn reads and discards, holding at most its own high-water mark.
+#
 # ONE HANDLER OF ITS ERRORS (O-6b): every exception of any address is
 # logged by its class and place and answered by FALLBACK_PAGE, 500 -- a
 # constant, no text of the brand's, nothing that can fail to be drawn.
@@ -120,7 +130,7 @@ from fastapi.responses import (
 )
 
 from app.core.config import AUTH_PROCESS, settings
-from app.core.constants import MAX_EMAIL_LEN
+from app.core.constants import MAX_EMAIL_LEN, MAX_OAUTH_NAME_LEN
 from app.core.database import (
     ProcessRole,
     dispose_engine,
@@ -405,8 +415,16 @@ async def authorize_route(request: Request) -> Response:
 # ---------------------------------------------------------------------------
 
 # The body of a form of the sign-in, at most: a form token, an address, a
-# code.
+# code -- and its fields.
 _FORM_MAX_BYTES = 4096
+_FORM_MAX_FIELDS = 8
+# The form of the consent holds what its page draws for the profile's n
+# rights, at most: the form token and the decision -- n + 2 fields -- in
+# _CONSENT_FIXED_BYTES and a field `right` for each right, the longest
+# name of one (MAX_OAUTH_NAME_LEN) every character percent-encoded (`:`
+# is), with its `&right=`: 512 + n x 199 bytes.
+_CONSENT_FIXED_BYTES = 512
+_CONSENT_RIGHT_BYTES = len(f"&{RIGHT_FIELD}=") + 3 * MAX_OAUTH_NAME_LEN
 _CODE = re.compile(r"[0-9]{6}")
 # The word of OAuth of the sign-in's refusals on comms' page.
 _REFUSED = "invalid_request"
@@ -446,17 +464,39 @@ def _single(values: list[tuple[str, str]], name: str) -> str | None:
     return found[0] if len(found) == 1 else None
 
 
-async def _form_fields(request: Request) -> list[tuple[str, str]] | None:
-    """A form's fields: urlencoded, UTF-8, at most _FORM_MAX_BYTES -- else
-    None (a refusal)."""
+async def _body_within(request: Request, limit: int) -> bytes | None:
+    """The body of a POST, at most `limit` bytes -- else None, and the
+    rest never read: a Content-Length past it refuses before a byte is
+    taken; else the body is taken as it streams, and the first chunk past
+    the limit ends the reading. What the client still sends, uvicorn
+    discards (the header)."""
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > limit:
+        return None
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > limit:
+            return None
+    return bytes(body)
+
+
+async def _form_fields(
+    request: Request, *, max_bytes: int = _FORM_MAX_BYTES,
+    max_fields: int = _FORM_MAX_FIELDS,
+) -> list[tuple[str, str]] | None:
+    """A form's fields: urlencoded, UTF-8, at most `max_bytes` and
+    `max_fields` -- else None (a refusal)."""
     kind = request.headers.get("content-type", "").split(";")[0].strip()
     if kind != "application/x-www-form-urlencoded":
         return None
-    body = await request.body()
-    if len(body) > _FORM_MAX_BYTES:
+    body = await _body_within(request, max_bytes)
+    if body is None:
         return None
     try:
-        return parse_qsl(body.decode("utf-8"), keep_blank_values=True, max_num_fields=8)
+        return parse_qsl(
+            body.decode("utf-8"), keep_blank_values=True, max_num_fields=max_fields,
+        )
     except (UnicodeDecodeError, ValueError):
         return None
 
@@ -720,7 +760,11 @@ async def consent_decided_route(request: Request) -> Response:
     if held is not None:
         return held
     token = request.cookies.get(SESSION_COOKIE)
-    fields = await _form_fields(request)
+    rights = len(door.grants.scopes)
+    fields = await _form_fields(
+        request, max_bytes=_CONSENT_FIXED_BYTES + rights * _CONSENT_RIGHT_BYTES,
+        max_fields=rights + 2,
+    )
     decision = None if fields is None else _single(fields, DECISION_FIELD)
     live = await live_session(token)
     if (
@@ -776,8 +820,10 @@ async def _token_form(request: Request) -> dict[str, str] | Response:
             429, {"error": "temporarily_unavailable"}, **{"Retry-After": str(wait)},
         )
     kind = request.headers.get("content-type", "").split(";")[0].strip()
-    body = await request.body()
-    if kind != "application/x-www-form-urlencoded" or len(body) > _TOKEN_FORM_MAX_BYTES:
+    if kind != "application/x-www-form-urlencoded":
+        return _refusal("invalid_request")
+    body = await _body_within(request, _TOKEN_FORM_MAX_BYTES)
+    if body is None:
         return _refusal("invalid_request")
     try:
         pairs = parse_qsl(

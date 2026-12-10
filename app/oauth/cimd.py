@@ -19,7 +19,15 @@
 #                    byte, its redirect_uris, the two optional fields --
 #                    an address of them of RFC 3986's characters and an
 #                    https address with a query lawful (a redirect_uri
-#                    http too, on a loopback host).
+#                    http too, on a loopback host), a logo at most
+#                    CLIENT_ID_MAX characters; a name of 1..CLIENT_NAME_MAX
+#                    code points, none of them a control, a format
+#                    character (bidi's marks, embeddings and isolates, the
+#                    zero-width ones), a surrogate or a line or paragraph
+#                    separator (R-C): it is shown on comms' page and in the
+#                    product's listing, and a NUL or a surrogate the
+#                    database would refuse to keep. Either breached, the
+#                    client is refused, as for a name that is no string.
 #                    What it says of its way into /token
 #                    (token_endpoint_auth_method) is no reason to refuse
 #                    it, and comms does not read it (the form of 4.6, ed.
@@ -72,6 +80,7 @@ import json
 import re
 import socket
 import ssl
+import unicodedata
 from collections.abc import Collection
 from dataclasses import dataclass
 from enum import StrEnum
@@ -84,6 +93,8 @@ from app.core.addresses import AddressFlaw, https_address
 
 # The address, at most (the form, section 3).
 CLIENT_ID_MAX = 2048
+# A client's name, at most: code points (read_document).
+CLIENT_NAME_MAX = 128
 # The whole request, at most, and its answer, at most (the form, section 3).
 FETCH_TIMEOUT_SECONDS = 5.0
 BODY_MAX_BYTES = 64 * 1024
@@ -310,11 +321,12 @@ def read_document(client_id: str, document: dict[str, Any]) -> Client | NotAClie
     ):
         return NotAClient.REDIRECT_URIS
     name = document.get("client_name")
-    if "client_name" in document and not (isinstance(name, str) and name):
+    if "client_name" in document and not (isinstance(name, str) and _shown(name)):
         return NotAClient.CLIENT_NAME
     logo = document.get("logo_uri")
     if "logo_uri" in document and not (
-        isinstance(logo, str) and _address(logo, loopback_http=False) is not None
+        isinstance(logo, str) and len(logo) <= CLIENT_ID_MAX
+        and _address(logo, loopback_http=False) is not None
     ):
         return NotAClient.LOGO_URI
     return Client(
@@ -322,6 +334,19 @@ def read_document(client_id: str, document: dict[str, Any]) -> Client | NotAClie
         redirect_uris=tuple(uris),
         client_name=name,
         logo_uri=logo,
+    )
+
+
+# What a name never holds (the header): controls, format characters --
+# the marks, embeddings and isolates of bidi, the zero-width ones, the
+# BOM, the tags --, surrogates, line and paragraph separators.
+_NOT_SHOWN = frozenset({"Cc", "Cf", "Cs", "Zl", "Zp"})
+
+
+def _shown(name: str) -> bool:
+    """Whether `name` is a client's name to show (the header)."""
+    return 0 < len(name) <= CLIENT_NAME_MAX and not any(
+        unicodedata.category(character) in _NOT_SHOWN for character in name
     )
 
 

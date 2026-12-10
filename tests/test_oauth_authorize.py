@@ -255,6 +255,36 @@ class TestBeforeTheClient:
         assert f"<p>en client_error {_HOST}</p>" in answer.text
         assert no_fetch == [_CLIENT_ID]
 
+    @pytest.mark.parametrize("name", ["Unit\x00Client", "Unit\ud800", "\u202eUnit"])
+    async def test_a_name_not_to_show(
+        self, browser: AsyncClient, monkeypatch: pytest.MonkeyPatch, name: str,
+    ) -> None:
+        """Mr3, on the route. A document whose name the database cannot
+        keep (a NUL, a lone surrogate) was a 500 on every /authorize -- its
+        copy failed and the next call fetched it again; one with a mark of
+        bidi was kept and shown on the consent and in the product's
+        listing. Now each is a client refused: invalid_client, comms' page
+        naming the client by its host, nothing kept -- no copy for the
+        page or the listing to show, no request."""
+
+        async def fetch(url: Any) -> dict[str, Any]:
+            return {
+                "client_id": _CLIENT_ID, "client_name": name,
+                "redirect_uris": [_CALLBACK],
+            }
+
+        monkeypatch.setattr(copies, "fetch_document", fetch)
+        answer = await browser.get("/authorize", params=_query())
+        assert answer.status_code == 400, answer.text
+        assert "<code>invalid_client</code>" in answer.text
+        assert f"<p>en client_error {_HOST}</p>" in answer.text
+        async with get_session_factory()() as session:
+            kept = await session.scalar(text(
+                "SELECT count(*) FROM oauth_client_documents",
+            ))
+        assert kept == 0
+        assert await _rows() == []
+
     async def test_a_loopback_callback_on_any_port(
         self, browser: AsyncClient, known: Client,
     ) -> None:

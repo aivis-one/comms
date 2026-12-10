@@ -13,7 +13,8 @@ right not shown on the page in the code (Mc2b), a code of 61 seconds (Mc3),
 a code kept as itself (Mc4), a second POST that gives a second code (Mc5),
 an inactive person given a code (Mc6), the state not given back (Mc7), a
 denial that gives a code (Mc8), the session kept after the decision (Mc9),
-the purge of a code alive (Mc10).
+the purge of a code alive (Mc10), the form held to 8 fields whatever the
+profile (Mc11), to 4096 bytes whatever the profile (Mc11b).
 """
 
 import asyncio
@@ -41,7 +42,7 @@ from app.oauth.consent import LiveSession, decide, form_token, purge_codes
 from app.oauth.copies import store_copy
 from app.oauth.limits import AddressLimit
 from app.oauth.signin import SESSION_COOKIE, open_session
-from app.profile.oauth import OAuthDoor, OAuthGrants
+from app.profile.oauth import OAuthDoor, OAuthGrants, OAuthTexts
 from app.profile.registry import registry
 from tests.helpers import upsert_snapshot
 from tests.test_oauth_authorize import _CHALLENGE, _texts
@@ -468,6 +469,66 @@ class TestTheDecision:
             await holder.commit()
         assert await second is None
         assert await _codes() == []
+
+
+def _many(count: int) -> OAuthDoor:
+    """A door of `count` rights of the longest form -- 64 characters, 61 of
+    them `:`, which a form carries as %3A: 193 bytes a field --, all given
+    by the role `user`, each with its text."""
+    rights = tuple(f"r{index:02d}" + ":" * 61 for index in range(count))
+    texts = {
+        language: OAuthTexts(
+            page=_DOOR.texts[language].page,
+            scopes={right: f"right {index}" for index, right in enumerate(rights)},
+        )
+        for language in ("en", "ru")
+    }
+    return OAuthDoor(
+        grants=OAuthGrants(scopes=rights, roles={"user": rights}),
+        texts=texts, page=None,
+    )
+
+
+class TestManyRights:
+    @pytest.mark.parametrize("count", [10, 30])
+    @pytest.mark.parametrize("decision", ["allow", "deny"])
+    async def test_every_right_shown_and_decided(
+        self, browser: AsyncClient, count: int, decision: str,
+    ) -> None:
+        """Mc11, Mc11b. A profile of 10 rights, and of 30 -- the longest
+        names, 30 x 193 bytes past 4096: the page shows every one, and its
+        form -- a field of each right, the form token, the decision -- is
+        taken, allowed or denied. The form was held to 8 fields and 4096
+        bytes whatever the profile: from 7 rights on no decision at all,
+        not even a denial; the bounds are now the profile's, n + 2 fields
+        and 512 + n x 199 bytes."""
+        door = _many(count)
+        registry.register_oauth(door)
+        await _client()
+        _, token = await _signed_in(browser, scopes=door.grants.scopes)
+        shown = _shown(await browser.get("/consent"))
+        assert shown == sorted(door.grants.scopes)
+        answer = await _post(browser, token, decision, shown)
+        back = _back(answer)
+        if decision == "allow":
+            (row,) = await _codes()
+            assert sorted(row.scopes) == sorted(door.grants.scopes)
+            assert set(back) == {"code", "state"}
+        else:
+            assert back["error"] == ["access_denied"] and await _codes() == []
+
+    async def test_a_field_more_than_the_page_s(self, browser: AsyncClient) -> None:
+        """Mc11. One field more than a page of the profile can hold -- a
+        right repeated past n + 2 -- is refused, as a form past its bound."""
+        door = _many(10)
+        registry.register_oauth(door)
+        await _client()
+        _, token = await _signed_in(browser, scopes=door.grants.scopes)
+        rights = list(door.grants.scopes)
+        over = await _post(browser, token, "allow", [*rights, rights[0]])
+        assert over.status_code == 400
+        assert await _codes() == []
+        assert (await _post(browser, token, "allow", rights)).status_code == 302
 
 
 # ---------------------------------------------------------------------------

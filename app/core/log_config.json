@@ -4,6 +4,9 @@
   "formatters": {
     "machine": {"()": "app.core.log_launcher.LauncherFormatter"}
   },
+  "filters": {
+    "no_query": {"()": "app.core.log_launcher.QueryDropped"}
+  },
   "handlers": {
     "stdout": {
       "class": "logging.StreamHandler",
@@ -14,6 +17,9 @@
   "loggers": {
     "uvicorn": {"handlers": ["stdout"], "level": "INFO", "propagate": false},
     "uvicorn.error": {"level": "INFO"},
-    "uvicorn.access": {"handlers": ["stdout"], "level": "INFO", "propagate": false}
+    "uvicorn.access": {
+      "handlers": ["stdout"], "level": "INFO", "propagate": false,
+      "filters": ["no_query"]
+    }
   }
 }
