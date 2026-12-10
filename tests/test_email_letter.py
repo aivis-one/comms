@@ -174,7 +174,6 @@ class TestTheIntake:
         (_block(subject=_DROP), "subject"),
         (_block(text=_DROP), "text"),
         (_block(subject=None), "subject"),
-        (_block(extra="x"), "extra"),
         (_block(subject=""), "subject"),
         (_block(subject="   "), "subject"),
         (_block(subject=5), "subject"),
@@ -194,6 +193,19 @@ class TestTheIntake:
         reason = await _reason(db_session, data["idempotency_key"])
         assert field in reason
         assert _S not in reason  # the field, never the value
+
+    async def test_an_unknown_field_is_counted_never_named(
+        self, db_session: AsyncSession
+    ) -> None:
+        """An unknown key of the block is the product's (R-J): the
+        refusal says how many and the fields allowed -- never the key."""
+        data = _request(email=_block(extra="x"))
+        assert await _handle(db_session, data) is HandleResult.REJECTED
+        reason = await _reason(db_session, data["idempotency_key"])
+        assert "email has 1 unknown field(s); allowed: html, subject, text" in (
+            reason
+        )
+        assert "extra" not in reason
         assert await _count(db_session, data["idempotency_key"]) == 0
 
     @pytest.mark.parametrize("name", ["subject", "text", "html"])
@@ -515,12 +527,21 @@ class TestNumbers:
 
 class TestDepth:
     def test_the_border(self) -> None:
-        """MAX_JSON_DEPTH counts the data object as the first level."""
-        check_event_data({"f": _nested(MAX_JSON_DEPTH - 1)}, "e")
+        """MAX_JSON_DEPTH counts the data object as the first level --
+        under a field the contract declares, named; under any other
+        name, not (R-J: the name is the product's)."""
+        event = "notification_request"
+        check_event_data({"action_data": _nested(MAX_JSON_DEPTH - 1)}, event)
         with pytest.raises(ValidationError, match=(
-            f"field 'f' is nested deeper than {MAX_JSON_DEPTH} levels"
+            f"field 'action_data' is nested deeper than {MAX_JSON_DEPTH} levels"
         )):
-            check_event_data({"f": _nested(MAX_JSON_DEPTH)}, "e")
+            check_event_data({"action_data": _nested(MAX_JSON_DEPTH)}, event)
+        check_event_data({"f": _nested(MAX_JSON_DEPTH - 1)}, event)
+        with pytest.raises(ValidationError, match=(
+            f"an unknown field is nested deeper than {MAX_JSON_DEPTH} levels"
+        )) as caught:
+            check_event_data({"f": _nested(MAX_JSON_DEPTH)}, event)
+        assert "'f'" not in str(caught.value)
 
     @pytest.mark.parametrize("depth", [MAX_JSON_DEPTH, 500])
     async def test_a_request_with_a_readable_key(
