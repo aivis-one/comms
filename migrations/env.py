@@ -29,9 +29,12 @@
 # =============================================================================
 
 import asyncio
+import os
 from logging.config import fileConfig
 
 from alembic import context
+from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import create_async_engine
 
 # ---------------------------------------------------------------------------
@@ -44,6 +47,7 @@ from app.audience.models import (  # noqa: F401
     GroupMembership,
     Recipient,
 )
+from app.core.auth_role import PASSWORD_KEY, ROLE, login_statement
 from app.core.config import settings
 from app.core.database import Base
 from app.core.schema_objects import include_object
@@ -121,6 +125,30 @@ def do_run_migrations(connection) -> None:  # type: ignore[no-untyped-def]
 
     with context.begin_transaction():
         context.run_migrations()
+        _set_auth_login(connection)
+
+
+def _set_auth_login(connection) -> None:  # type: ignore[no-untyped-def]
+    """comms-auth's login, at every run (app/core/auth_role.py, the
+    header): LOGIN with the key of `migrate` with the option `oauth` on,
+    NOLOGIN off -- when the role exists (a schema below 0058 has none).
+    The statement carries the password: a refusal is told without it."""
+    exists = connection.execute(
+        text("SELECT 1 FROM pg_roles WHERE rolname = :role"), {"role": ROLE},
+    ).scalar()
+    if exists is None:
+        return
+    statement = login_statement(
+        oauth_on=settings.oauth_enabled == "true",
+        password=os.environ.get(PASSWORD_KEY),
+    )
+    try:
+        connection.exec_driver_sql(statement)
+    except DBAPIError as refused:
+        raise RuntimeError(
+            f"setting the login of the role {ROLE} was refused by the "
+            f"database ({type(refused.orig).__name__})"
+        ) from None
 
 
 async def run_async_migrations() -> None:

@@ -33,7 +33,8 @@
 # VALUES (protocol 3.4, contract 3 rules 18, 33): no env_file; every
 # value is `${KEY:?}` of a key of primer.yaml `env`, or a constant here.
 # Two settings comms reads are built here from keys of `env`:
-# DATABASE_URL from POSTGRES_PASSWORD, REDIS_URL from
+# DATABASE_URL from POSTGRES_PASSWORD -- comms-auth's from
+# COMMS_AUTH_DB_PASSWORD, as its own role (R-F) --, REDIS_URL from
 # COMMS_EVENTS_PASSWORD (tests/test_primer_yaml.py COMPOSED). A key of a
 # switched-off option holds the machine's literal, which comms never
 # reads; `:?` refuses a key that is absent or empty -- a red start.
@@ -112,6 +113,11 @@ services:
     environment:
       <<: *comms-env
       PRODUCT_STORAGE_ADDRESS: ${PRODUCT_STORAGE_ADDRESS:?}
+      # Only for the machine's step `migrate`, run in a throwaway container
+      # of this service (primer.yaml): the password of comms-auth's own
+      # role, set by alembic at every run (R-F, app/core/auth_role.py).
+      # No process of comms reads it.
+      COMMS_AUTH_DB_PASSWORD: ${COMMS_AUTH_DB_PASSWORD:?}
       # Only for the `redis` check of /health and /ready (W3-1,
       # app/main.py): the API reads no stream.
       REDIS_URL: redis://:${COMMS_EVENTS_PASSWORD:?}@comms-redis:6379/0
@@ -202,7 +208,10 @@ services:
     # will reach holds no key it does not read -- no service token, no
     # provider's key, no Redis password, no seam of the product's storage.
     # The database (O-4): its signing keys live there, read with the
-    # option `oauth` on only -- DATABASE_URL built as the anchor builds it.
+    # option `oauth` on only -- as ITS OWN ROLE, comms_auth (R-F), not the
+    # database's owner: DATABASE_URL built from COMMS_AUTH_DB_PASSWORD,
+    # the role's rights only what the door does (migration 0058); off, the
+    # password is the machine's literal and the role logs in nowhere.
     # The languages (O-6): its pages are drawn in one of them, and the
     # brand's texts of the pages are held to them. The profile and its texts
     # (TEMPLATES_DIR, TEMPLATES_TEXTS_DIR) are not set here, as for no
@@ -224,7 +233,7 @@ services:
       OAUTH_RESOURCE_URL: ${OAUTH_RESOURCE_URL:?}
       LOGIN_ENABLED: ${LOGIN_ENABLED:?}
       LOGIN_EMAIL_ENABLED: ${LOGIN_EMAIL_ENABLED:?}
-      DATABASE_URL: postgresql+asyncpg://comms:${POSTGRES_PASSWORD:?}@comms-postgres:5432/comms
+      DATABASE_URL: postgresql+asyncpg://comms_auth:${COMMS_AUTH_DB_PASSWORD:?}@comms-postgres:5432/comms
       LANGUAGES: ${LANGUAGES:?}
       DEFAULT_LANGUAGE: ${DEFAULT_LANGUAGE:?}
       TELEGRAM_BOT_ID: ${TELEGRAM_BOT_ID:?}

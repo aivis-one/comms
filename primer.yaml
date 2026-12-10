@@ -117,6 +117,14 @@ env:
   OAUTH_CLIENT_HOSTS: { source: param, when: oauth }
   OAUTH_ISSUER: { source: seam, from: product, when: oauth }
   OAUTH_RESOURCE_URL: { source: seam, from: product, when: oauth }
+  # The password of comms-auth's own role of the database (R-F,
+  # app/core/auth_role.py): comms-auth, the process the internet reaches,
+  # is not the database's owner. The step `migrate` reads it (a container
+  # of comms-app, whose environment alone has it) and sets the role's
+  # login at every run; compose builds comms-auth's DATABASE_URL from it.
+  # Off -- the machine's literal, the role NOLOGIN, comms-auth opens no
+  # database.
+  COMMS_AUTH_DB_PASSWORD: { source: minted, when: oauth }
 
 # The data comms takes from the product (W4-1, form D of protocol 4.5):
 # the product's profile -- its directory named in the product's

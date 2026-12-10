@@ -136,10 +136,26 @@ PROCESSES = (SHARED_PROCESS, AUTH_PROCESS)
 # the services the kind names, comms-auth among them since O-6, and compose
 # sets for none. The sign-ins on its page (O-6b): the bot's id given alone
 # (TELEGRAM_BOT_ID -- comms-auth has no bot token) and the client's secret
-# with `login` on, the pepper of the codes with `login_email` on.
+# with `login` on, the pepper of the codes with `login_email` on. The
+# numbers a job takes at its intake and a profile is checked against
+# (R-F: app/profile/loader.py _deploy -- the letter of a code is a job
+# comms-auth writes): read as every process reads them, held by the same
+# bounds, so a letter has the same numbers and a profile the same verdict
+# in every process. None of the four is a key of primer.yaml `env`: on a
+# box each is its default, in every process alike; elsewhere one given to
+# all is read by all.
 # tests/test_process_keys.py holds this table to both and
 # to primer.yaml (DATABASE_URL by the key compose builds it from,
-# POSTGRES_PASSWORD).
+# comms-auth's role's password, COMMS_AUTH_DB_PASSWORD -- R-F).
+# The numbers of the deploy a job takes at its intake and a profile is
+# checked against (app/profile/loader.py ProfileDeploy): the keys of them.
+INTAKE_NUMBERS: tuple[str, ...] = (
+    "NOTIFICATION_MAX_DELIVERY_ATTEMPTS",
+    "NOTIFICATION_RETRY_BACKOFF_BASE_SECONDS",
+    "NOTIFICATION_RETRY_BACKOFF_MAX_SECONDS",
+    "NOTIFICATION_RETENTION_DAYS",
+)
+
 PROCESS_KEYS: dict[str, tuple[str, ...]] = {
     AUTH_PROCESS: (
         "OAUTH_ENABLED",
@@ -156,6 +172,7 @@ PROCESS_KEYS: dict[str, tuple[str, ...]] = {
         "TELEGRAM_BOT_ID",
         "TELEGRAM_LOGIN_CLIENT_SECRET",
         "LOGIN_CODE_PEPPER",
+        *INTAKE_NUMBERS,
     ),
 }
 
@@ -831,6 +848,11 @@ class Settings(BaseSettings):
                 f"is given keys of other processes too: {', '.join(foreign)}."
             )
         problems.extend(module_problems_of("oauth", module_values(self)))
+        # The numbers by the shared bounds (R-F): the same refusal as every
+        # process's, the same values a letter of a code takes.
+        problems.extend(numeric_problems(
+            {name: getattr(self, name) for name in NUMERIC_BOUNDS}
+        ))
         # The database only with the option on (O-4): off, comms-auth opens
         # none, and the value compose gives is not read.
         if self.oauth_enabled == "true" and not self.database_url:

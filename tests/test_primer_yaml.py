@@ -27,8 +27,15 @@ import pytest
 import yaml
 
 from app import cli
+from app.core.auth_role import MIGRATE_READS, PASSWORD_KEY
 from app.core.channels import CHANNEL_SPECS
-from app.core.config import AUTH_PROCESS, PROCESS_KEYS, SHARED_PROCESS, Settings
+from app.core.config import (
+    AUTH_PROCESS,
+    INTAKE_NUMBERS,
+    PROCESS_KEYS,
+    SHARED_PROCESS,
+    Settings,
+)
 from app.core.modules import MODULE_SPECS
 
 _REPO = Path(__file__).resolve().parents[1]
@@ -67,6 +74,9 @@ COMPOSED: dict[str, str] = {
     "DATABASE_URL": "POSTGRES_PASSWORD",
     "REDIS_URL": "COMMS_EVENTS_PASSWORD",
 }
+# comms-auth's database is its own role's (R-F, app/core/auth_role.py):
+# built from the role's password, not the owner's.
+AUTH_COMPOSED: dict[str, str] = {"DATABASE_URL": PASSWORD_KEY}
 
 # A setting with a default in code is the product's constant and not a key
 # of `env` (contract 3 rule 1) -- but for these, a fact of the instance.
@@ -85,9 +95,13 @@ def _unset_default(value: Any) -> bool:
 class TestEnvIsWhatCommsReads:
     def test_every_key_is_read_or_given(self) -> None:
         """A key of `env` is a setting, a variable of the `comms` command,
-        a seam comms gives, or what compose builds a setting from."""
+        a seam comms gives, what compose builds a setting from, or what the
+        step `migrate` reads (R-F: comms-auth's role's password, which
+        compose builds comms-auth's database from too) -- was without the
+        last until R-F."""
         known = (
             set(_DEFAULTS) | set(cli.READS) | set(_PROVIDES) | set(COMPOSED.values())
+            | set(MIGRATE_READS)
         )
         assert _ENV  # the pair: there are keys to read
         assert sorted(set(_ENV) - known) == []
@@ -127,9 +141,14 @@ class TestEnvIsWhatCommsReads:
             assert key in _DEFAULTS and not _unset_default(_DEFAULTS[key]), key
 
     def test_what_compose_builds_from_is_minted(self) -> None:
+        """And comms-auth's database from its role's password, minted with
+        the option `oauth` alone (R-F)."""
         for setting, key in COMPOSED.items():
             assert setting in NOT_IN_ENV
             assert _ENV[key] == {"source": "minted"}, key
+        for setting, key in AUTH_COMPOSED.items():
+            assert setting in COMPOSED
+            assert _ENV[key] == {"source": "minted", "when": "oauth"}, key
 
 
 _CHANNELS = [spec for spec in CHANNEL_SPECS if spec.flag is not None]
@@ -256,17 +275,22 @@ class TestChannels:
         machine's DM-122): not a key of the channel, which is live without
         it; its option is held by TestTheContract -- or a value the
         command derives (O-1c: TELEGRAM_BOT_ID, no key comms reads), its
-        option held by TestDerived. The pair: a module's key, the seam and
-        the derived id are among them (L-1, S-1, O-1c)."""
+        option held by TestDerived -- or what the step `migrate` reads for
+        the module (R-F: comms-auth's role's password under `when: oauth`,
+        held by TestEnvIsWhatCommsReads). The pair: a module's key, the
+        seam, the derived id and the role's password are among them (L-1,
+        S-1, O-1c, R-F)."""
         under = {key for key, source in _ENV.items() if source.get("when")}
         assert "TELEGRAM_LOGIN_CLIENT_SECRET" in under
         assert "PRODUCT_STORAGE_ADDRESS" in under
         assert "TELEGRAM_BOT_ID" in under
+        assert PASSWORD_KEY in under
         for key in sorted(under):
             when = _ENV[key]["when"]
             (spec,) = [spec for spec in _OPTIONS if spec.name == when]
             assert key in (
                 *_option_keys(spec), *cli.READS, *_REQUIRES, *_DERIVED,
+                *MIGRATE_READS,
             ), key
 
 
@@ -426,23 +450,38 @@ class TestTheHandOver:
             "comms-consumer": SHARED_PROCESS, "comms-auth": AUTH_PROCESS,
         }
         # A key of a role that compose builds (COMPOSED: comms-auth's
-        # database since O-4) is built as the shared processes have it --
-        # was "each key of a role as itself" until O-4.
+        # database since O-4) is built as the shared processes have it,
+        # but from its role's key (AUTH_COMPOSED, R-F) -- was "each key of
+        # a role as itself" until O-4, "as the shared processes have it"
+        # until R-F gave comms-auth its own role of the database.
         built = _PROCESSES["comms-app"]["environment"]
+        own_built = {
+            setting: built[setting].replace(
+                f"comms:${{{COMPOSED[setting]}:?}}", f"comms_auth:${{{key}:?}}",
+            )
+            for setting, key in AUTH_COMPOSED.items()
+        }
         for name, service in _PROCESSES.items():
             environment = service["environment"]
             # The variable of a kind of data is the machine's to give, to
             # the services of `accepts` -- compose sets it for none (O-6:
             # comms-auth's profile and texts; was "every key of its role"
             # until then).
+            # Nor the numbers of a job's intake (R-F): comms-auth's as every
+            # process's, a key of `env` of none -- compose gives them to no
+            # process.
             expected = (
                 settings if roles[name] == SHARED_PROCESS
-                else [k for k in PROCESS_KEYS[roles[name]] if k not in _ACCEPTED_ENV]
+                else [
+                    k for k in PROCESS_KEYS[roles[name]]
+                    if k not in _ACCEPTED_ENV and k not in INTAKE_NUMBERS
+                ]
             )
+            composed = own_built if roles[name] != SHARED_PROCESS else built
             missing = [
                 k for k in expected
                 if environment.get(k) != (
-                    built[k] if k in COMPOSED else f"${{{k}:?}}"
+                    composed[k] if k in COMPOSED else f"${{{k}:?}}"
                 )
             ]
             assert missing == [], name
@@ -454,11 +493,18 @@ class TestTheHandOver:
 
     def test_nothing_else_of_env_is_passed(self) -> None:
         """The other way: a key of `env` that is no setting (a seam comms
-        gives, a variable of `comms derive`) reaches no process."""
+        gives, a variable of `comms derive`) reaches no process -- but
+        what the step `migrate` reads, which reaches comms-app alone: the
+        machine runs `migrate` in a container of it (R-F; was "no process"
+        until then)."""
         others = [key for key in _ENV if key not in _DEFAULTS]
         assert "COMMS_API_URL" in others  # the pair
+        assert set(MIGRATE_READS) <= set(others)  # the pair of the exception
         for name, service in _PROCESSES.items():
-            assert [k for k in others if k in service["environment"]] == [], name
+            given = [k for k in others if k in service["environment"]]
+            assert given == (list(MIGRATE_READS) if name == "comms-app" else []), name
+            for key in given:
+                assert service["environment"][key] == f"${{{key}:?}}", key
 
     def test_what_compose_builds_is_built_from_its_key(self) -> None:
         assert set(_READS_COMPOSED) == set(COMPOSED)
@@ -469,4 +515,6 @@ class TestTheHandOver:
                     assert value is None, (name, setting)
                     continue
                 assert isinstance(value, str), (name, setting)
-                assert re.findall(r"\$\{([A-Z0-9_]+)", value) == [key], (name, value)
+                # comms-auth's database from its role's key (R-F).
+                own = AUTH_COMPOSED.get(setting, key) if name == "comms-auth" else key
+                assert re.findall(r"\$\{([A-Z0-9_]+)", value) == [own], (name, value)

@@ -26,13 +26,16 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
+from app.core.bounds import NUMERIC_BOUNDS
 from app.core.config import (
     AUTH_PROCESS,
+    INTAKE_NUMBERS,
     PROCESS_KEYS,
     PROCESSES,
     SHARED_PROCESS,
     Settings,
     format_startup_error,
+    numeric_problems,
 )
 from app.core.modules import module_spec
 
@@ -67,8 +70,9 @@ _PRIMER: dict[str, Any] = yaml.safe_load(
 )
 _OWN = PROCESS_KEYS[AUTH_PROCESS]
 # What compose builds from a key of `env` and comms-auth reads (O-4): the
-# database, from POSTGRES_PASSWORD (tests/test_primer_yaml.py COMPOSED).
-_OWN_COMPOSED = {"DATABASE_URL": "POSTGRES_PASSWORD"}
+# database, from its own role's password (R-F; was POSTGRES_PASSWORD, the
+# owner's, until then -- tests/test_primer_yaml.py AUTH_COMPOSED).
+_OWN_COMPOSED = {"DATABASE_URL": "COMMS_AUTH_DB_PASSWORD"}
 # What the machine itself gives the services of a kind of data (O-6):
 # the variable of each kind of primer.yaml `accepts` that names comms-auth
 # among its services -- no key of `env`, and set by no compose.
@@ -78,6 +82,9 @@ _OWN_ACCEPTED = {
 }
 # The languages its pages are drawn in (O-6): the shared processes' keys.
 _OWN_LANGUAGES = ("LANGUAGES", "DEFAULT_LANGUAGE")
+# The numbers of a job's intake (R-F): read as every process reads them,
+# a key of `env` of none (app/core/config.py INTAKE_NUMBERS).
+_OWN_NUMBERS = INTAKE_NUMBERS
 # The keys of the sign-ins on its page (O-6b): the bot's id given alone --
 # it has no bot token -- and each sign-in module's keys.
 _OWN_SIGN_INS = (
@@ -162,7 +169,9 @@ class TestTheTable:
         primer.yaml `env` the machine gives -- the database by the key
         compose builds it from -- or the variable of a kind of data the
         machine gives comms-auth itself (`accepts`, comms-auth among its
-        services). Was without the sign-ins' keys until O-6b; "and the
+        services) -- and the numbers of a job's intake, read as every
+        process reads them (R-F), a key of `env` of none. Was without the
+        numbers until R-F; without the sign-ins' keys until O-6b; "and the
         database, each a key of `env`" until O-6;
         before it "what module_problems_of reads, each a key of `env`"
         until O-4 gave it the database. The pair: the two kinds are given
@@ -172,14 +181,17 @@ class TestTheTable:
         needed = [module_spec(name).flag for name in oauth.modules_any]
         assert sorted(_OWN) == sorted([
             oauth.flag, *oauth.keys, *needed, *_OWN_COMPOSED, *_OWN_ACCEPTED,
-            *_OWN_LANGUAGES, *_OWN_SIGN_INS,
+            *_OWN_LANGUAGES, *_OWN_SIGN_INS, *_OWN_NUMBERS,
         ])
         assert len(_OWN) == len(set(_OWN))
         for key in _OWN:
-            assert (
+            # The numbers of the intake are a key of `env` of no process
+            # (R-F): the shared processes' defaults alike.
+            assert key in _OWN_NUMBERS or (
                 key in _OWN_ACCEPTED or _OWN_COMPOSED.get(key, key) in _PRIMER["env"]
             ), key
             assert key.lower() in Settings.model_fields, key
+        assert not set(_OWN_NUMBERS) & set(_PRIMER["env"])
 
     def test_the_foreign_keys_are_the_secrets_of_the_others(self) -> None:
         """The pair of the parametrized refusals below: the keys comms-auth
@@ -225,6 +237,11 @@ class TestTheStartOfAuth:
         given = {name: value for name, value in keys.items() if name != key.lower()}
         if key in _OWN_ACCEPTED:
             assert _auth(**given)
+        elif key in _OWN_NUMBERS:
+            # R-F: absent, the default -- as in every process (on a box,
+            # always: no key of `env`).
+            default = Settings.model_fields[key.lower()].default
+            assert getattr(_auth(**given), key.lower()) == default
         elif key in _OWN_SIGN_INS:
             # O-6b: read with the option and its sign-in on -- both are in
             # _AUTH_ON.
@@ -351,3 +368,71 @@ class TestTheStartOfAuth:
 
     def test_unset_is_shared(self) -> None:
         assert Settings(**_SHARED_BASE).comms_process == SHARED_PROCESS
+
+
+# ---------------------------------------------------------------------------
+# the numbers of a letter of a code (R-F)
+# ---------------------------------------------------------------------------
+
+# A value in the bounds of each number, other than its default.
+_NUMBERS_GIVEN = {
+    "NOTIFICATION_MAX_DELIVERY_ATTEMPTS": 5,
+    "NOTIFICATION_RETRY_BACKOFF_BASE_SECONDS": 7,
+    "NOTIFICATION_RETRY_BACKOFF_MAX_SECONDS": 7200,
+    "NOTIFICATION_RETENTION_DAYS": 60,
+}
+
+
+@pytest.mark.usefixtures("no_environment")
+class TestTheNumbersOfTheLetter:
+    """comms-auth writes the job of a code's letter (O-6b): it takes the
+    numbers of the intake as every process takes them -- the values given,
+    the same bounds -- so the letter has the same numbers from comms-auth
+    as from comms-app, and the profile the same verdict."""
+
+    def test_the_pair_of_the_table(self) -> None:
+        assert set(_NUMBERS_GIVEN) == set(INTAKE_NUMBERS)
+        for key, value in _NUMBERS_GIVEN.items():
+            assert Settings.model_fields[key.lower()].default != value, key
+
+    @pytest.mark.parametrize("keys", [_AUTH_OFF, _AUTH_ON], ids=["off", "on"])
+    def test_read_as_given(self, keys: dict[str, Any]) -> None:
+        """Mn1. Was a refusal of the start, "keys of other processes"."""
+        given = {key.lower(): value for key, value in _NUMBERS_GIVEN.items()}
+        started = _auth(**keys, **given)
+        for name, value in given.items():
+            assert getattr(started, name) == value, name
+
+    def test_the_deploy_the_profile_is_checked_against(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The numbers comms-auth checks a profile with, and a job takes
+        at its intake, are the ones it was given (app/profile/loader.py
+        _deploy reads the process's settings)."""
+        from app.core import config
+        from app.profile.loader import _deploy
+
+        given = {key.lower(): value for key, value in _NUMBERS_GIVEN.items()}
+        monkeypatch.setattr(config, "settings", _auth(**_AUTH_ON, **given))
+        deploy = _deploy()
+        assert (
+            deploy.max_delivery_attempts, deploy.backoff_base_seconds,
+            deploy.backoff_max_seconds, deploy.retention_days,
+        ) == (5, 7, 7200, 60)
+
+    @pytest.mark.parametrize("key", INTAKE_NUMBERS)
+    def test_out_of_bounds_as_everywhere(self, key: str) -> None:
+        """Mn2. A number out of its bounds is the shared refusal, word for
+        word -- one verdict on every process."""
+        bound = NUMERIC_BOUNDS[key.lower()]
+        value = bound.hi + 1
+        shared = numeric_problems({
+            name: value if name == key.lower() else field.default
+            for name, field in Settings.model_fields.items()
+            if name in NUMERIC_BOUNDS
+        })
+        assert shared
+        refusal = _auth_refusal(**_AUTH_ON, **{key.lower(): value})
+        for line in shared:
+            assert line in refusal
+

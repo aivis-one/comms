@@ -108,6 +108,9 @@
 # it, naming it. And it refuses to serve in another role (the lifespan
 # below): with the shared keys it would hold every secret of the instance.
 # Its pool is its role's (app/core/database.py POOLS, ProcessRole.AUTH).
+# Its role of the DATABASE is its own too (R-F, app/core/auth_role.py):
+# comms_auth, not the database's owner -- the rights of what the door
+# does, and no letter's text, no journal, no DDL (migration 0058).
 # =============================================================================
 
 import asyncio
