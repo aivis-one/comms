@@ -18,9 +18,31 @@
 #     channel already accepted them), their jobs folded; error_message
 #     cleared on every delivery of theirs, and provider_text on every
 #     journal row of theirs (the journal's one edit);
-#   - the connections of the AI clients, revoked or not, and their refresh
-#     tokens -- ERASED (O-9, app/oauth/tokens.py erase_of_person), after
-#     the tombstone took the row, whatever the option `oauth`.
+#   - the codes of authorization and the sessions of the door's page
+#     (O-10, app/oauth/consent.py erase_codes_of, app/oauth/signin.py
+#     erase_sessions_of), then the connections of the AI clients, revoked
+#     or not, and their refresh tokens (O-9, app/oauth/tokens.py
+#     erase_of_person) -- ERASED, after the tombstone took the row,
+#     whatever the option `oauth`. The codes and the sessions are taken
+#     FOR UPDATE SKIP LOCKED: an exchange holds its code, a consent its
+#     session, while it waits for the person's row the tombstone holds --
+#     waiting for their rows here would close a cycle (40P01). Each of them
+#     deletes the row it holds itself, after the tombstone: the exchange
+#     reads the person forgotten (FOR SHARE, app/oauth/tokens.py) and
+#     refuses, its code spent; the consent's decision deletes its session
+#     whatever it decides.
+#
+# KNOWN CEILING: a code or a session may be WRITTEN for the person right
+# after the forgetting -- by a consent (its code) or a sign-in (its
+# session) that read the person active before the tombstone, and inserts
+# its row when the tombstone commits (their foreign key waits for it, then
+# passes). The row lives its time -- a code 60 seconds, a session 30
+# minutes -- and is good for nothing: the exchange reads the person FOR
+# SHARE and refuses one not active, the consent and the sign-in check
+# `active`. When to mend: if such a row ever becomes good for something.
+# How: those two writers read the person FOR SHARE before their insert, as
+# the exchange does. Not done now: it changes two writers of the door for
+# a row nobody can use (the dispatcher's gate of O-10).
 #
 # A SNAPSHOT OF `active: false` (O-9): both write paths of a snapshot --
 # PUT /api/v1/recipients/{id} and user_upserted -- call take_snapshot
@@ -96,6 +118,8 @@ from app.audience.models import (
 from app.audience.sync import apply_snapshot, tombstone
 from app.engine.service import withdraw_recipient
 from app.messaging.models import SectionMember, ThreadReadState
+from app.oauth.consent import erase_codes_of
+from app.oauth.signin import erase_sessions_of
 from app.oauth.tokens import erase_of_person, revoke_of_person
 
 logger = structlog.get_logger()
@@ -129,6 +153,8 @@ async def forget_recipient(
     ):
         await session.execute(statement)
     closed = await withdraw_recipient(session, recipient_id)
+    await erase_codes_of(session, recipient_id)
+    await erase_sessions_of(session, recipient_id)
     await erase_of_person(session, recipient_id)
     await session.flush()
     logger.info(

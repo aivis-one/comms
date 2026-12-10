@@ -422,6 +422,10 @@ class TestTheForm:
     async def test_a_public_client_only(
         self, client: AsyncClient, given: str, path: str,
     ) -> None:
+        """Mw1, Mw2. A client that tries another authentication is refused,
+        nothing taken; to the Authorization header with WWW-Authenticate,
+        to the others without (RFC 6749 section 5.2 -- was without it to
+        every one until O-10)."""
         code = await _code(await _person())
         fields = [*_exchange_fields(code), ("token", "t")]
         headers: dict[str, str] = {}
@@ -437,10 +441,30 @@ class TestTheForm:
             fields = [
                 (key, "" if key == "client_id" else value) for key, value in fields
             ]
-        await _refused(
-            await _post(client, path, fields, headers), "invalid_client", 401,
-        )
+        answer = await _post(client, path, fields, headers)
+        await _refused(answer, "invalid_client", 401)
         assert len(await _rows("oauth_authorization_codes")) == 1
+        if given == "authorization":
+            assert answer.headers["www-authenticate"] == f'Basic realm="{_ISSUER}"'
+        else:
+            assert "www-authenticate" not in answer.headers
+
+    @pytest.mark.parametrize(("sent", "scheme"), [
+        ("Bearer abc", "Bearer"), ("basic Zm9vOg==", "basic"), ("", "Basic"),
+        ("(x) y", "Basic"),
+    ], ids=["bearer", "its-case", "empty", "no-token"])
+    @pytest.mark.parametrize("path", ["/token", "/revoke"])
+    async def test_the_scheme_it_used(
+        self, client: AsyncClient, path: str, sent: str, scheme: str,
+    ) -> None:
+        """Mw1, Mw3. RFC 6749 section 5.2: the scheme the client used,
+        comms' issuer the realm; Basic when what it sent names none."""
+        answer = await _post(
+            client, path, [("client_id", _CLIENT_ID), ("token", "t")],
+            {"Authorization": sent},
+        )
+        await _refused(answer, "invalid_client", 401)
+        assert answer.headers["www-authenticate"] == f'{scheme} realm="{_ISSUER}"'
 
     @pytest.mark.parametrize("path", ["/token", "/revoke"])
     async def test_not_a_form(self, client: AsyncClient, path: str) -> None:

@@ -69,6 +69,7 @@ from app.core.database import (
 )
 from app.core.logging import setup_logging
 from app.core.schema import code_head, read_revision
+from app.core.version import VERSION
 from app.engine.formatters import channel_map, close_formatters, llm_set_map
 from app.engine.service import longest_attempt_hold
 from app.profile.loader import install_profile_from_settings
@@ -141,6 +142,9 @@ def create_app(options: frozenset[str]) -> FastAPI:
     option for the contract's schema (scripts/openapi.py)."""
     application = FastAPI(
         title=API_TITLE,
+        # The version of comms, from its one place (app/core/version.py):
+        # the contract's info.version.
+        version=VERSION,
         description=API_DESCRIPTION,
         lifespan=lifespan,
         openapi_url=None,

@@ -61,7 +61,9 @@
 # /revoke revokes a connection by its refresh token (RFC 7009). The client
 # is public: its client_id in the form, and no other authentication -- an
 # Authorization header, a client_secret or a client_assertion is
-# invalid_client, 401, as a form without a client_id. The forms are
+# invalid_client, 401, as a form without a client_id; to the Authorization
+# header with WWW-Authenticate of the scheme the client used and comms'
+# issuer as the realm (RFC 6749 section 5.2: MUST). The forms are
 # urlencoded, each field once (RFC 6749 section 3.2); the answers JSON,
 # never kept (no-store); the refusals the words of RFC 6749 section 5.2
 # and invalid_target (RFC 8707). Both are held to one limit by the
@@ -785,13 +787,28 @@ async def _token_form(request: Request) -> dict[str, str] | Response:
     fields = dict(pairs)
     if len(fields) != len(pairs):
         return _refusal("invalid_request")
-    if (
-        "authorization" in request.headers
-        or any(name in fields for name in _CLIENT_SECRETS)
-        or not fields.get("client_id")
-    ):
+    authorization = request.headers.get("authorization")
+    if authorization is not None:
+        return _answer(401, {"error": "invalid_client"}, **{
+            "WWW-Authenticate": _challenge(authorization),
+        })
+    if any(name in fields for name in _CLIENT_SECRETS) or not fields.get("client_id"):
         return _refusal("invalid_client", 401)
     return fields
+
+
+# A scheme of HTTP authentication (RFC 9110 section 11.1: a token).
+_SCHEME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
+
+
+def _challenge(authorization: str) -> str:
+    """The WWW-Authenticate of an invalid_client to a client that tried the
+    Authorization header: the scheme it used (RFC 6749 section 5.2) --
+    Basic when what it sent names none -- and comms' issuer as the realm."""
+    scheme = authorization.split(" ", 1)[0]
+    if not _SCHEME.fullmatch(scheme):
+        scheme = "Basic"
+    return f'{scheme} realm="{_issuer()}"'
 
 
 def _issued(issued: Issued) -> Response:

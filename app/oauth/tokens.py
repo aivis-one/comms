@@ -87,8 +87,11 @@
 #   active: false     sync.py), then their connections FOR NO KEY UPDATE,
 #                     by id, then their tokens;
 #   the forgetting    the person's row FOR UPDATE (the tombstone), then
-#                     their connections FOR UPDATE, by id, then their
-#                     tokens (the cascade of the DELETE);
+#                     their codes and sessions FOR UPDATE SKIP LOCKED --
+#                     never waiting for the code an exchange holds while
+#                     the exchange waits for the person (app/forgetting.py)
+#                     -- then their connections FOR UPDATE, by id, then
+#                     their tokens (the cascade of the DELETE);
 #   the worker        one statement, one table at a time: the dead codes,
 #                     the dead tokens; the connections without a live
 #                     token marked revoked, the ones revoked 30 days ago

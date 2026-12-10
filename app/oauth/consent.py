@@ -38,8 +38,11 @@
 # session -- it waits on the request's row, then finds it gone and touches
 # nothing more; the worker's purges -- one statement each, each of one table
 # (requests, sessions, codes), none holding a row of another while it waits;
-# a snapshot or the forgetting of the person -- FOR NO KEY UPDATE of its row,
-# which KEY SHARE neither waits for nor makes wait. No cycle.
+# a snapshot of the person -- FOR NO KEY UPDATE of its row, which KEY SHARE
+# neither waits for nor makes wait; the forgetting of the person -- FOR
+# UPDATE of its row, which the code's KEY SHARE waits for, but it never
+# waits for the session's row this decision holds: it takes the person's
+# sessions SKIP LOCKED (app/forgetting.py). No cycle.
 #
 # THE CODE: CODE_BYTES random bytes (base64url), kept as its SHA-256, for
 # CODE_LIFETIME -- held by the database's CHECK too; with what it was given
@@ -60,6 +63,7 @@ from datetime import timedelta
 from uuid import UUID
 
 from sqlalchemy import Interval, bindparam, text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audience.sync import recipient_roles
 from app.core.database import get_session_factory
@@ -227,6 +231,22 @@ async def decide(
 
 
 _PURGE = text("DELETE FROM oauth_authorization_codes WHERE expires_at <= now()")
+
+
+_ERASE = text(
+    "DELETE FROM oauth_authorization_codes WHERE key_hash IN ("
+    " SELECT key_hash FROM oauth_authorization_codes"
+    " WHERE recipient_id = :recipient_id FOR UPDATE SKIP LOCKED)"
+)
+
+
+async def erase_codes_of(session: AsyncSession, recipient_id: UUID) -> None:
+    """The forgetting's (app/forgetting.py): the person's codes deleted,
+    but a code an exchange holds in flight -- SKIP LOCKED: the exchange
+    holds it and waits for the person's row the forgetting holds; it reads
+    the person forgotten after, refuses, and deletes the code itself.
+    Uncommitted."""
+    await session.execute(_ERASE, {"recipient_id": recipient_id})
 
 
 async def purge_codes() -> int:

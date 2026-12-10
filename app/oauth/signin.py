@@ -67,6 +67,7 @@ from datetime import timedelta
 from uuid import UUID
 
 from sqlalchemy import Interval, bindparam, text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_session_factory
 from app.login.codes import normalized
@@ -231,6 +232,21 @@ async def open_session(
         await session.commit()
     made: int = getattr(result, "rowcount", 0) or 0
     return token if made == 1 else None
+
+
+_ERASE = text(
+    "DELETE FROM oauth_sessions WHERE key_hash IN ("
+    " SELECT key_hash FROM oauth_sessions"
+    " WHERE recipient_id = :recipient_id FOR UPDATE SKIP LOCKED)"
+)
+
+
+async def erase_sessions_of(session: AsyncSession, recipient_id: UUID) -> None:
+    """The forgetting's (app/forgetting.py): the person's sessions
+    deleted, but a session a consent holds in flight -- SKIP LOCKED: the
+    consent holds it and waits for the person's row the forgetting holds;
+    it deletes the session itself. Uncommitted."""
+    await session.execute(_ERASE, {"recipient_id": recipient_id})
 
 
 _PURGE = text("DELETE FROM oauth_sessions WHERE expires_at <= now()")
