@@ -33,6 +33,7 @@ import os
 from logging.config import fileConfig
 
 from alembic import context
+from alembic.script import ScriptDirectory
 from sqlalchemy.ext.asyncio import create_async_engine
 
 # ---------------------------------------------------------------------------
@@ -45,7 +46,7 @@ from app.audience.models import (  # noqa: F401
     GroupMembership,
     Recipient,
 )
-from app.core.auth_role import PASSWORD_KEY, set_login
+from app.core.auth_role import PASSWORD_KEY, converge
 from app.core.config import settings
 from app.core.database import Base
 from app.core.schema_objects import include_object
@@ -123,12 +124,16 @@ def do_run_migrations(connection) -> None:  # type: ignore[no-untyped-def]
 
     with context.begin_transaction():
         context.run_migrations()
-        # comms-auth's login, at every run (app/core/auth_role.py).
-        set_login(
-            connection,
-            oauth_on=settings.oauth_enabled == "true",
-            password=os.environ.get(PASSWORD_KEY),
-        )
+        # comms-auth's role brought to its form, at every run on a schema
+        # at the code's head (app/core/auth_role.py) -- not below it: a
+        # downgrade leaves the role to the migrations.
+        heads = set(ScriptDirectory.from_config(config).get_heads())
+        if set(context.get_context().get_current_heads()) == heads:
+            converge(
+                connection,
+                oauth_on=settings.oauth_enabled == "true",
+                password=os.environ.get(PASSWORD_KEY),
+            )
 
 
 async def run_async_migrations() -> None:

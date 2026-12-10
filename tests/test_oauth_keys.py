@@ -38,7 +38,6 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
 from app.api import oauth as oauth_api
-from app.core.database import get_session_factory
 from app.main import app
 from app.oauth import keys
 from app.oauth.keys import (
@@ -50,13 +49,14 @@ from app.oauth.keys import (
     public_jwks,
     sign_access_token,
 )
+from tests.helpers import owner_session_factory
 
 _ISSUER = "https://auth.unit.example"
 _AUDIENCE = "https://api.unit.example/mcp"
 
 
 async def _rows() -> dict[str, dict[str, Any]]:
-    async with get_session_factory()() as session:
+    async with owner_session_factory()() as session:
         found = (await session.execute(text(
             "SELECT kid, state, activated_at, retired_at,"
             " clock_timestamp() - activated_at AS age"
@@ -73,7 +73,7 @@ def _by_state(rows: dict[str, dict[str, Any]]) -> dict[str, list[str]]:
 
 
 async def _sql(statement: str, **params: Any) -> None:
-    async with get_session_factory()() as session:
+    async with owner_session_factory()() as session:
         await session.execute(text(statement), params)
         await session.commit()
 
@@ -111,14 +111,14 @@ def _claims(**changes: Any) -> dict[str, Any]:
 async def _signed(claims: dict[str, Any]) -> str:
     """A token signed as comms-auth signs one: in the session of the
     request, committed after (app/oauth/keys.py sign_access_token)."""
-    async with get_session_factory()() as session:
+    async with owner_session_factory()() as session:
         token = await sign_access_token(session, claims)
         await session.commit()
     return token
 
 
 async def _published() -> dict[str, Any]:
-    async with get_session_factory()() as session:
+    async with owner_session_factory()() as session:
         found = await public_jwks(session)
         await session.rollback()
     return found
@@ -445,6 +445,7 @@ def keys_route() -> Iterator[None]:
 
 @pytest.mark.usefixtures("keys_route")
 class TestTheApi:
+    @pytest.mark.other_process("comms-app")
     async def test_with_the_token_the_keys(self, client: AsyncClient) -> None:
         await ensure_keys()
         answer = await client.get("/api/v1/oauth/keys")
@@ -452,6 +453,7 @@ class TestTheApi:
         assert answer.json() == await _published()
         assert len(answer.json()["keys"]) == 2
 
+    @pytest.mark.other_process("comms-app")
     async def test_without_the_token_401(self, anonymous_client: AsyncClient) -> None:
         """K6: behind the service token like the whole API."""
         await ensure_keys()
@@ -460,6 +462,7 @@ class TestTheApi:
         assert "keys" not in answer.text
 
 
+@pytest.mark.other_process("comms-app")
 async def test_off_the_api_has_no_such_route(client: AsyncClient) -> None:
     """The suite's application, built with the option off: no route
     (tests/test_options_off.py holds every route of the option)."""
@@ -477,7 +480,7 @@ _WAITING = text(
 
 
 async def _until_one_waits() -> None:
-    async with get_session_factory()() as watcher:
+    async with owner_session_factory()() as watcher:
         for _ in range(100):
             if (await watcher.execute(_WAITING)).scalar_one() >= 1:
                 return
@@ -492,7 +495,7 @@ class TestTheRace:
         for the advisory lock, then finds the keys -- one current, one
         next. Without the lock the second would make its own and the
         index would refuse it."""
-        factory = get_session_factory()
+        factory = owner_session_factory()
         async with factory() as first, factory() as second:
             await keep_keys(first)
 
@@ -517,7 +520,7 @@ class TestTheRace:
         caller's session: now the signature itself."""
         await ensure_keys()
         await _age_current(KEY_LIFETIME + timedelta(minutes=1))
-        factory = get_session_factory()
+        factory = owner_session_factory()
         async with factory() as signer:
             await sign_access_token(signer, _claims())
             changing = asyncio.create_task(ensure_keys())

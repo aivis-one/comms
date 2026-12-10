@@ -35,7 +35,12 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import httpx
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import (
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
+from sqlalchemy.pool import NullPool
 
 from app.audience.models import GroupMembership, Recipient
 from app.audience.sync import apply_snapshot, snapshot_fingerprint
@@ -1123,3 +1128,31 @@ class StreamingMockTransport(httpx.MockTransport):
             "build an encoded answer with tests.helpers.streamed"
         )
         return streamed(response.status_code, response.content, dict(response.headers))
+
+
+# ---------------------------------------------------------------------------
+# The database's owner, for what a test does itself (R-G)
+# ---------------------------------------------------------------------------
+#
+# The door's tests run their code as comms-auth's role (tests/conftest.py
+# door_role): the engine of the code under test logs in as comms_auth.
+# What the TEST does -- the rows it builds, the rows it reads to check,
+# a holder of a lock, the cleanup -- is the owner's, as the suite's
+# DATABASE_URL gives it: a person in the address book is no right of the
+# door, and a check of a letter's row is none either. One engine of its
+# own, no pool to outlive a test's loop.
+
+OWNER_URL = settings.database_url
+_owner: async_sessionmaker[AsyncSession] | None = None
+
+
+def owner_session_factory() -> async_sessionmaker[AsyncSession]:
+    """Sessions as the database's owner (the paragraph above)."""
+    global _owner
+    if _owner is None:
+        _owner = async_sessionmaker(
+            create_async_engine(OWNER_URL, poolclass=NullPool, hide_parameters=True),
+            expire_on_commit=False,
+        )
+    return _owner
+

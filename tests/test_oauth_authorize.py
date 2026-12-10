@@ -41,7 +41,6 @@ import app.auth as auth
 from app import worker
 from app.core.addresses import client_address_key
 from app.core.config import settings
-from app.core.database import get_session_factory
 from app.oauth import authorize as authorize_module
 from app.oauth import copies
 from app.oauth.authorize import (
@@ -55,6 +54,7 @@ from app.oauth.limits import REQUESTS, WINDOW_SECONDS, AddressLimit
 from app.oauth.page import page_language
 from app.profile.oauth import OAuthDoor, OAuthGrants, OAuthTexts
 from app.profile.registry import registry
+from tests.helpers import owner_session_factory
 from tests.test_oauth_profile import VELO_SCOPES, page_texts
 
 _ISSUER = "https://auth.unit.example/"
@@ -127,7 +127,7 @@ async def browser(door: OAuthDoor) -> AsyncIterator[AsyncClient]:
 async def known() -> Client:
     """The client known: its document's copy, fresh."""
     client = Client(_CLIENT_ID, (_CALLBACK, "http://127.0.0.1/cb"), _NAME, None)
-    async with get_session_factory()() as session:
+    async with owner_session_factory()() as session:
         await store_copy(session, client)
         await session.commit()
     return client
@@ -171,7 +171,7 @@ def _back(location: str) -> dict[str, list[str]]:
 
 
 async def _rows() -> list[Any]:
-    async with get_session_factory()() as session:
+    async with owner_session_factory()() as session:
         return list((await session.execute(text(
             "SELECT key_hash, client_id, redirect_uri, code_challenge, scopes,"
             " resource, state, expires_at - created_at AS life"
@@ -278,7 +278,37 @@ class TestBeforeTheClient:
         assert answer.status_code == 400, answer.text
         assert "<code>invalid_client</code>" in answer.text
         assert f"<p>en client_error {_HOST}</p>" in answer.text
-        async with get_session_factory()() as session:
+        async with owner_session_factory()() as session:
+            kept = await session.scalar(text(
+                "SELECT count(*) FROM oauth_client_documents",
+            ))
+        assert kept == 0
+        assert await _rows() == []
+
+    async def test_a_stale_copy_and_a_crooked_document(
+        self, browser: AsyncClient, known: Client,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """N1 (R-G). The copy past its day, the document fetched again come
+        crooked: the copy goes and the client is refused -- invalid_client,
+        not the one handler's 500 (the role had no DELETE on the copies:
+        every /authorize of the client was a 500 until the worker's purge).
+        As comms-auth's role, as every test of the door."""
+
+        async def fetch(url: Any) -> dict[str, Any]:
+            return {"client_id": _CLIENT_ID, "redirect_uris": "not a list"}
+
+        monkeypatch.setattr(copies, "fetch_document", fetch)
+        async with owner_session_factory()() as session:
+            await session.execute(text(
+                "UPDATE oauth_client_documents"
+                " SET fetched_at = fetched_at - interval '25 hours'",
+            ))
+            await session.commit()
+        answer = await browser.get("/authorize", params=_query())
+        assert answer.status_code == 400, answer.text
+        assert "<code>invalid_client</code>" in answer.text
+        async with owner_session_factory()() as session:
             kept = await session.scalar(text(
                 "SELECT count(*) FROM oauth_client_documents",
             ))
@@ -640,7 +670,7 @@ class TestTheLimit:
 
 
 async def _keep(key: str, age: timedelta = timedelta(0)) -> None:
-    async with get_session_factory()() as session:
+    async with owner_session_factory()() as session:
         await session.execute(text(
             "INSERT INTO oauth_authorization_requests (key_hash, client_id,"
             " redirect_uri, code_challenge, scopes, resource, state,"
@@ -653,7 +683,7 @@ async def _keep(key: str, age: timedelta = timedelta(0)) -> None:
 
 
 async def _keys() -> set[str]:
-    async with get_session_factory()() as session:
+    async with owner_session_factory()() as session:
         return set((await session.scalars(text(
             "SELECT key_hash FROM oauth_authorization_requests",
         ))).all())
@@ -663,6 +693,7 @@ _OLD, _LIVE = "a" * 64, "b" * 64
 
 
 class TestThePurge:
+    @pytest.mark.other_process("comms-worker")
     async def test_past_their_time_go(self) -> None:
         """Mq17."""
         await _keep(_OLD, REQUEST_LIFETIME + timedelta(seconds=1))
@@ -670,6 +701,7 @@ class TestThePurge:
         assert await purge_authorization_requests() == 1
         assert await _keys() == {_LIVE}
 
+    @pytest.mark.other_process("comms-worker")
     async def test_the_worker_runs_it_whatever_the_option(self) -> None:
         worker.reset_request_purge_gate()
         try:
@@ -679,12 +711,13 @@ class TestThePurge:
         finally:
             worker.reset_request_purge_gate()
 
+    @pytest.mark.other_process("comms-worker")
     async def test_a_purge_never_waits_for_a_request_kept(self) -> None:
         """The writers (app/oauth/authorize.py header): a purge that holds
         the row it deletes, not committed, and a request kept at the same
         moment -- neither waits; each does its own."""
         await _keep(_OLD, REQUEST_LIFETIME + timedelta(seconds=1))
-        factory = get_session_factory()
+        factory = owner_session_factory()
         async with factory() as purge:
             await purge.execute(text(
                 "DELETE FROM oauth_authorization_requests WHERE expires_at <= now()",
@@ -710,7 +743,7 @@ class TestTheDatabaseHoldsTheForm:
             "created_at": "now()", "expires_at": "now() + interval '30 minutes'",
             column: value,
         }
-        async with get_session_factory()() as session:
+        async with owner_session_factory()() as session:
             refused = f"ck_oauth_authorization_requests_{check}"
             with pytest.raises(IntegrityError, match=refused):
                 await session.execute(text(

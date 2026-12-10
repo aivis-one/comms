@@ -134,7 +134,7 @@ from app.messaging.models import Message, Section, Thread, ThreadReadState
 from app.oauth.models import AuthorizationRequest, ClientDocument, SigningKey
 from app.profile.loader import FileProfileSource, install_profile, load_profile
 from app.profile.registry import registry
-from tests.helpers import sql_shape
+from tests.helpers import owner_session_factory, sql_shape
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -283,8 +283,10 @@ def worker_process_role() -> None:
 async def clean_db(
     worker_process_role: None, apply_migrations: None,
 ) -> AsyncGenerator[None, None]:
-    """Delete all comms rows before each test (ORM delete, FK order)."""
-    factory = get_session_factory()
+    """Delete all comms rows before each test (ORM delete, FK order) --
+    as the database's owner, whichever role the test's code runs as
+    (door_role below)."""
+    factory = owner_session_factory()
     async with factory() as session:
         # Messaging (Phase 4a) -- child-first, and ALL before Recipient:
         # the client / sender / participant FKs are RESTRICT, so a
@@ -317,6 +319,96 @@ async def clean_db(
         await session.execute(delete(AuthorizationRequest))
         await session.commit()
     yield
+
+
+# -----------------------------------------------------------------------------
+# The door's tests run as comms-auth's role (R-G)
+# -----------------------------------------------------------------------------
+#
+# Every test of a module of the door -- tests/test_oauth_*.py and
+# tests/test_auth_role.py -- runs the code under test as comms_auth, the
+# role comms-auth logs in as on a box (app/core/auth_role.py): the
+# engine of the code (app/core/database.py) logs in as it, so a right the
+# door needs and the role lacks is a refusal of the database, red here --
+# a new test of the door needs no line for it. What the test does itself
+# is the owner's (tests/helpers.py owner_session_factory). The role's
+# login is brought to its form once per session, as `migrate` brings it
+# (converge), with a password of the suite.
+#
+# A test of a module of the door that runs ANOTHER process's code -- the
+# API of comms-app, the consumer, the worker, which log in as the owner
+# on a box -- says so: @pytest.mark.other_process("<the process>"), on the
+# test, or on the module when no test of it runs the door's code.
+
+_DOOR_MODULES = ("test_oauth_", "test_auth_role")
+# A value of the machine's alphabet, assembled at run time (§0 §10).
+SUITE_ROLE_PASSWORD = "suiteAuthRole" + "q" * 24
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    config.addinivalue_line(
+        "markers",
+        "other_process(name): a test of a module of the door that runs the "
+        "code of another process, as the database's owner (R-G)",
+    )
+
+
+def runs_as_the_door(node: pytest.Item) -> bool:
+    """A test of a module of the door, not marked as another process's."""
+    module = node.module.__name__.rsplit(".", 1)[-1] if node.module else ""
+    return module.startswith(_DOOR_MODULES) and (
+        node.get_closest_marker("other_process") is None
+    )
+
+
+def role_url() -> str:
+    """The suite's database as comms_auth logs in to it."""
+    from sqlalchemy.engine import make_url
+
+    from app.core.auth_role import ROLE
+
+    return make_url(settings.database_url).set(
+        username=ROLE, password=SUITE_ROLE_PASSWORD,
+    ).render_as_string(hide_password=False)
+
+
+async def bring_the_role_to_its_form() -> None:
+    """The role as `migrate` leaves it, the option on, with the suite's
+    password (app/core/auth_role.py converge), committed."""
+    from app.core.auth_role import converge
+
+    async with owner_session_factory()() as session:
+        connection = await session.connection()
+        await connection.run_sync(
+            lambda sync: converge(
+                sync, oauth_on=True, password=SUITE_ROLE_PASSWORD,
+            ),
+        )
+        await session.commit()
+
+
+@pytest.fixture(scope="session")
+async def the_role_in_its_form(apply_migrations: None) -> None:
+    await bring_the_role_to_its_form()
+
+
+@pytest.fixture(autouse=True)
+async def door_role(
+    request: pytest.FixtureRequest, clean_db: None, the_role_in_its_form: None,
+) -> AsyncGenerator[None, None]:
+    """The code under test logs in as comms_auth, for a test of the door
+    (the paragraph above); the owner's engine again after it."""
+    if not runs_as_the_door(request.node):
+        yield
+        return
+    owner = settings.database_url
+    await dispose_engine()
+    settings.database_url = role_url()
+    try:
+        yield
+    finally:
+        await dispose_engine()
+        settings.database_url = owner
 
 
 # -----------------------------------------------------------------------------

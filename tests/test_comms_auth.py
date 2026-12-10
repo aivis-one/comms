@@ -68,7 +68,7 @@ from app.core.database import get_session_factory
 from app.core.logging import LOG_CTX, LOG_FIELDS, RELEASE_VARIABLE
 from app.oauth.limits import REQUESTS
 from app.profile.registry import registry
-from tests.conftest import FIXTURE_PROFILE_DIR, REPO_ROOT
+from tests.conftest import FIXTURE_PROFILE_DIR, REPO_ROOT, role_url
 from tests.test_oauth_consent import _DOOR
 from tests.test_oauth_profile import VELO, make_profile, page_texts
 
@@ -251,7 +251,8 @@ print(json.dumps({
 
 def _env(option: str, profile: Path = FIXTURE_PROFILE_DIR) -> dict[str, str]:
     """What compose gives comms-auth (O-1b), and what the image does: its
-    role, its keys -- the database the suite's (O-4), the languages (O-6),
+    role, its keys -- the database the suite's (O-4), logged in to as
+    comms_auth's role (R-G), as on a box --, the languages (O-6),
     given whatever the option, as compose gives them --, the release, and
     what the machine gives it of the kinds of data (O-6): the profile at
     `profile`, no set of texts; nothing else of the suite's environment.
@@ -270,7 +271,7 @@ def _env(option: str, profile: Path = FIXTURE_PROFILE_DIR) -> dict[str, str]:
     return {
         "PATH": os.environ["PATH"], "PYTHONPATH": str(REPO_ROOT),
         RELEASE_VARIABLE: _RELEASE, "COMMS_PROCESS": AUTH_PROCESS,
-        "DATABASE_URL": os.environ["DATABASE_URL"],
+        "DATABASE_URL": role_url(),
         "LANGUAGES": "en,ru", "DEFAULT_LANGUAGE": "en",
         "TEMPLATES_DIR": str(profile), "TEMPLATES_TEXTS_DIR": "",
         "TELEGRAM_BOT_ID": _LITERAL, "TELEGRAM_LOGIN_CLIENT_SECRET": _LITERAL,

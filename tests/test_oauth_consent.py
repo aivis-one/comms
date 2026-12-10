@@ -34,7 +34,6 @@ from sqlalchemy.exc import IntegrityError
 import app.auth as auth
 from app import worker
 from app.core.config import settings
-from app.core.database import get_session_factory
 from app.oauth import copies
 from app.oauth.authorize import keep_request
 from app.oauth.cimd import Client, NotAClient
@@ -44,7 +43,7 @@ from app.oauth.limits import AddressLimit
 from app.oauth.signin import SESSION_COOKIE, open_session
 from app.profile.oauth import OAuthDoor, OAuthGrants, OAuthTexts
 from app.profile.registry import registry
-from tests.helpers import upsert_snapshot
+from tests.helpers import owner_session_factory, upsert_snapshot
 from tests.test_oauth_authorize import _CHALLENGE, _texts
 
 _ISSUER = "https://auth.unit.example/"
@@ -97,14 +96,14 @@ async def browser() -> AsyncIterator[AsyncClient]:
 
 
 async def _client(name: str | None = "Unit Client", logo: str | None = _LOGO) -> None:
-    async with get_session_factory()() as session:
+    async with owner_session_factory()() as session:
         await store_copy(session, Client(_CLIENT_ID, (_CALLBACK,), name, logo))
         await session.commit()
 
 
 async def _person(roles: tuple[str, ...] = ("user",), **fields: Any) -> UUID:
     rid = uuid4()
-    async with get_session_factory()() as session:
+    async with owner_session_factory()() as session:
         await upsert_snapshot(session, **{
             "recipient_id": rid, "telegram_id": None, "email": None,
             "locale": "ru", "timezone": None, "active": True, "roles": roles,
@@ -139,12 +138,12 @@ async def _signed_in(
 
 
 async def _rows(table: str) -> list[Any]:
-    async with get_session_factory()() as session:
+    async with owner_session_factory()() as session:
         return list((await session.execute(text(f"SELECT * FROM {table}"))).all())
 
 
 async def _codes() -> list[Any]:
-    async with get_session_factory()() as session:
+    async with owner_session_factory()() as session:
         return list((await session.execute(text(
             "SELECT key_hash, client_id, redirect_uri, code_challenge, scopes,"
             " resource, recipient_id, expires_at - created_at AS life"
@@ -242,7 +241,7 @@ class TestThePage:
         elif given == "unknown":
             browser.cookies.set(SESSION_COOKIE, "x" * 43, domain="auth.unit.example")
         else:
-            async with get_session_factory()() as session:
+            async with owner_session_factory()() as session:
                 await session.execute(text(
                     "UPDATE oauth_sessions SET created_at = now() - interval"
                     " '31 minutes', expires_at = now() - interval '1 minute'",
@@ -255,7 +254,7 @@ class TestThePage:
     async def test_a_dead_request(self, browser: AsyncClient) -> None:
         await _client()
         await _signed_in(browser)
-        async with get_session_factory()() as session:
+        async with owner_session_factory()() as session:
             await session.execute(text(
                 "UPDATE oauth_authorization_requests SET created_at = now() -"
                 " interval '31 minutes', expires_at = now() - interval '1 minute'",
@@ -266,7 +265,7 @@ class TestThePage:
     async def test_a_person_no_longer_active(self, browser: AsyncClient) -> None:
         await _client()
         rid, _ = await _signed_in(browser)
-        async with get_session_factory()() as session:
+        async with owner_session_factory()() as session:
             await upsert_snapshot(session, **{
                 "recipient_id": rid, "telegram_id": None, "email": None,
                 "locale": "ru", "timezone": None, "active": False,
@@ -354,7 +353,7 @@ class TestTheDecision:
         page = await browser.get("/consent")
         shown = _shown(page)
         assert shown == ["read"]
-        async with get_session_factory()() as session:
+        async with owner_session_factory()() as session:
             await upsert_snapshot(session, **{
                 "recipient_id": rid, "telegram_id": None, "email": None,
                 "locale": "ru", "timezone": None, "active": True,
@@ -369,7 +368,7 @@ class TestTheDecision:
         """A role lost after the page was shown: what is left is granted;
         nothing left -- access_denied, no code."""
         rid, token = await _signed_in(browser, scopes=("diary:write",))
-        async with get_session_factory()() as session:
+        async with owner_session_factory()() as session:
             await upsert_snapshot(session, **{
                 "recipient_id": rid, "telegram_id": None, "email": None,
                 "locale": "ru", "timezone": None, "active": True,
@@ -384,7 +383,7 @@ class TestTheDecision:
         """Mc6: inactive at the decision -- access_denied to the client,
         no code."""
         rid, token = await _signed_in(browser)
-        async with get_session_factory()() as session:
+        async with owner_session_factory()() as session:
             await upsert_snapshot(session, **{
                 "recipient_id": rid, "telegram_id": None, "email": None,
                 "locale": "ru", "timezone": None, "active": False,
@@ -445,7 +444,7 @@ class TestTheDecision:
             key_hash=hashlib.sha256(token.encode()).hexdigest(),
             recipient_id=rid, request_key_hash=request_key, language="en",
         )
-        factory = get_session_factory()
+        factory = owner_session_factory()
         async with factory() as holder:
             await holder.execute(text(
                 "DELETE FROM oauth_authorization_requests WHERE key_hash = :k",
@@ -538,7 +537,7 @@ class TestManyRights:
 
 class TestTheRow:
     async def _row(self, rid: UUID, key: str, seconds: int) -> None:
-        async with get_session_factory()() as session:
+        async with owner_session_factory()() as session:
             await session.execute(text(
                 "INSERT INTO oauth_authorization_codes (key_hash, client_id,"
                 " redirect_uri, code_challenge, scopes, resource, recipient_id,"
@@ -560,6 +559,7 @@ class TestTheRow:
             await self._row(rid, "a" * 64, 61)
         await self._row(rid, "c" * 64, 60)
 
+    @pytest.mark.other_process("comms-worker")
     async def test_the_purge(self) -> None:
         """Mc10. The worker deletes the dead codes, the live one stays."""
         rid = await _person()

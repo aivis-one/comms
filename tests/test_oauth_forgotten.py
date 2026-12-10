@@ -21,7 +21,6 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy import text
 
-from app.core.database import get_session_factory
 from app.forgetting import forget_recipient
 from app.oauth import tokens
 from app.oauth.authorize import keep_request
@@ -30,6 +29,7 @@ from app.oauth.keys import ensure_keys
 from app.oauth.signin import open_session
 from app.profile.registry import registry
 from app.transport.events import UserDeleted
+from tests.helpers import owner_session_factory
 from tests.test_oauth_connections import (
     _code,
     _event,
@@ -78,6 +78,7 @@ def _of(rows: list[Any]) -> set[UUID]:
     return {row.recipient_id for row in rows}
 
 
+@pytest.mark.other_process("comms-app")
 @pytest.mark.parametrize("path", ["event", "delete"])
 async def test_codes_and_sessions_erased(client: AsyncClient, path: str) -> None:
     """Mf1, Mf2. Live and dead, the person's codes and sessions are gone;
@@ -116,7 +117,7 @@ async def test_against_an_exchange_holding_its_code() -> None:
     connection left."""
     rid = await _person()
     code = await _code(rid, _CLIENT_ID)
-    async with get_session_factory()() as forgetting:
+    async with owner_session_factory()() as forgetting:
         await forgetting.execute(text(
             "SELECT id FROM recipients WHERE id = :id FOR UPDATE",
         ), {"id": rid})
@@ -145,7 +146,7 @@ async def test_against_a_consent_holding_its_session() -> None:
         key_hash=hashlib.sha256(token.encode()).hexdigest(), recipient_id=rid,
         request_key_hash=request_key, language="en",
     )
-    async with get_session_factory()() as forgetting:
+    async with owner_session_factory()() as forgetting:
         await forgetting.execute(text(
             "SELECT id FROM recipients WHERE id = :id FOR UPDATE",
         ), {"id": rid})

@@ -41,7 +41,6 @@ from sqlalchemy import text
 
 from app import worker
 from app.api import oauth as oauth_api
-from app.core.database import get_session_factory
 from app.core.exceptions import StaleSnapshotError
 from app.forgetting import forget_recipient, take_snapshot
 from app.main import app
@@ -54,7 +53,7 @@ from app.oauth.tokens import purge_refresh_tokens, revoke_of_person
 from app.profile.registry import registry
 from app.transport.events import UserDeleted, UserUpserted
 from app.transport.handlers import handle_event
-from tests.helpers import next_snapshot_version, upsert_snapshot
+from tests.helpers import next_snapshot_version, owner_session_factory, upsert_snapshot
 from tests.test_oauth_tokens import (
     _CALLBACK,
     _CHALLENGE,
@@ -85,7 +84,7 @@ async def door() -> AsyncIterator[None]:
 
 async def _person(roles: tuple[str, ...] = ("user",)) -> UUID:
     rid = uuid4()
-    async with get_session_factory()() as session:
+    async with owner_session_factory()() as session:
         await upsert_snapshot(session, **{
             "recipient_id": rid, "telegram_id": None, "email": None,
             "locale": "en", "timezone": None, "active": True, "roles": roles,
@@ -96,7 +95,7 @@ async def _person(roles: tuple[str, ...] = ("user",)) -> UUID:
 
 async def _code(rid: UUID, client: str) -> str:
     code = uuid4().hex + uuid4().hex
-    async with get_session_factory()() as session:
+    async with owner_session_factory()() as session:
         await session.execute(text(
             "INSERT INTO oauth_authorization_codes (key_hash, client_id,"
             " redirect_uri, code_challenge, scopes, resource, recipient_id,"
@@ -136,20 +135,20 @@ _REFUSED = tokens.Refused("invalid_grant")
 
 
 async def _rows(table: str) -> list[Any]:
-    async with get_session_factory()() as session:
+    async with owner_session_factory()() as session:
         return list((await session.execute(text(
             f"SELECT * FROM {table} ORDER BY created_at",
         ))).all())
 
 
 async def _sql(statement: str, **values: Any) -> None:
-    async with get_session_factory()() as session:
+    async with owner_session_factory()() as session:
         await session.execute(text(statement), values)
         await session.commit()
 
 
 async def _version(rid: UUID) -> int:
-    async with get_session_factory()() as session:
+    async with owner_session_factory()() as session:
         found: int = await session.scalar(
             text("SELECT version FROM recipients WHERE id = :id"), {"id": rid},
         )
@@ -157,7 +156,7 @@ async def _version(rid: UUID) -> int:
 
 
 async def _event(event: Any) -> None:
-    async with get_session_factory()() as session:
+    async with owner_session_factory()() as session:
         await handle_event(session, event)
         await session.commit()
 
@@ -187,7 +186,7 @@ def _instant(value: str) -> datetime:
 
 
 async def _until_waiting(count: int) -> None:
-    async with get_session_factory()() as watcher:
+    async with owner_session_factory()() as watcher:
         for _ in range(200):
             waiting = await watcher.scalar(text(
                 "SELECT count(*) FROM pg_stat_activity WHERE datname ="
@@ -206,12 +205,13 @@ async def _until_waiting(count: int) -> None:
 
 
 class TestTheListing:
+    @pytest.mark.other_process("comms-app")
     async def test_the_live_ones(self, client: AsyncClient) -> None:
         """Mo1, Mo1b, Mo11, Mo12, Mo13. Live: not revoked and a live
         refresh token -- newest first, the client by its copy (none --
         null), the rights, the grant's time, the last refresh's."""
         rid, stranger = await _person(), await _person()
-        async with get_session_factory()() as session:
+        async with owner_session_factory()() as session:
             await store_copy(session, Client(_CLIENT_ID, (_CALLBACK,), "Unit", _LOGO))
             await session.commit()
         first = await _connect(rid)
@@ -248,6 +248,7 @@ class TestTheListing:
         assert _instant(oldest["refreshed_at"]) == live.created_at
         assert oldest["refreshed_at"] != oldest["created_at"]
 
+    @pytest.mark.other_process("comms-app")
     @pytest.mark.parametrize("who", ["unknown", "forgotten"])
     async def test_none(self, client: AsyncClient, who: str) -> None:
         """A person comms does not know, or one forgotten: none -- beside a
@@ -262,6 +263,7 @@ class TestTheListing:
         assert await _listed(client, rid) == {"items": [], "next_cursor": None}
         assert len((await _listed(client, keeper))["items"]) == 1
 
+    @pytest.mark.other_process("comms-app")
     async def test_by_pages(self, client: AsyncClient) -> None:
         rid = await _person()
         for _ in range(3):
@@ -275,6 +277,7 @@ class TestTheListing:
     @pytest.mark.parametrize("query", [
         {"limit": 0}, {"cursor": "not-a-cursor"}, {"recipient_id": "x"}, {},
     ], ids=["limit", "cursor", "id", "no-id"])
+    @pytest.mark.other_process("comms-app")
     async def test_refused(self, client: AsyncClient, query: dict[str, Any]) -> None:
         params = {"recipient_id": str(uuid4()), **query}
         if not query:
@@ -290,6 +293,7 @@ class TestTheListing:
 
 
 class TestTheRevocation:
+    @pytest.mark.other_process("comms-app")
     async def test_of_one_client(self, client: AsyncClient) -> None:
         """Mo2, Mo3. The client's connections revoked, their tokens
         refused; the other client's alive -- it refreshes; a repeat is 0."""
@@ -305,6 +309,7 @@ class TestTheRevocation:
         listed = await _listed(client, rid)
         assert [item["client_id"] for item in listed["items"]] == [_OTHER]
 
+    @pytest.mark.other_process("comms-app")
     async def test_of_every_client(self, client: AsyncClient) -> None:
         rid, keeper = await _person(), await _person()
         given = [await _connect(rid), await _connect(rid, _OTHER)]
@@ -322,6 +327,7 @@ class TestTheRevocation:
         {"recipient_id": "R", "client_id": "c" * 2049},
         {"recipient_id": "R", "extra": 1},
     ], ids=["id", "no-id", "empty-client", "long-client", "extra"])
+    @pytest.mark.other_process("comms-app")
     async def test_refused(self, client: AsyncClient, body: dict[str, Any]) -> None:
         rid = await _person()
         await _connect(rid)
@@ -336,7 +342,7 @@ class TestTheRevocation:
         gave refused."""
         rid = await _person()
         given = await _connect(rid)
-        async with get_session_factory()() as holder:
+        async with owner_session_factory()() as holder:
             await holder.execute(text(
                 "SELECT id FROM oauth_connections FOR NO KEY UPDATE",
             ))
@@ -357,7 +363,7 @@ class TestTheRevocation:
         rid = await _person()
         await _connect(rid)
         await _connect(rid, _OTHER)
-        async with get_session_factory()() as holder:
+        async with owner_session_factory()() as holder:
             await holder.execute(text(
                 "SELECT id FROM oauth_connections ORDER BY id DESC LIMIT 1"
                 " FOR NO KEY UPDATE",
@@ -371,7 +377,7 @@ class TestTheRevocation:
 
 
 async def _revoke_all(rid: UUID) -> int:
-    async with get_session_factory()() as session:
+    async with owner_session_factory()() as session:
         revoked = await revoke_of_person(session, rid)
         await session.commit()
     return revoked
@@ -383,6 +389,7 @@ async def _revoke_all(rid: UUID) -> int:
 
 
 class TestThePersonGone:
+    @pytest.mark.other_process("comms-app")
     async def test_inactive_by_the_event(self, client: AsyncClient) -> None:
         """Mo4, Mo6. user_upserted with active: false revokes every
         connection of the person in the event's transaction -- rolled back,
@@ -392,7 +399,7 @@ class TestThePersonGone:
         given = await _connect(rid)
         kept = await _connect(keeper)
         version = await _version(rid) + 1
-        async with get_session_factory()() as session:
+        async with owner_session_factory()() as session:
             await handle_event(session, _upserted(rid, version, active=False))
             await session.rollback()
         assert len((await _listed(client, rid))["items"]) == 1
@@ -411,6 +418,7 @@ class TestThePersonGone:
         await _event(_upserted(rid, version + 1, active=True))
         assert (await _listed(client, rid))["items"] == []
 
+    @pytest.mark.other_process("comms-app")
     async def test_active_revokes_nothing(self, client: AsyncClient) -> None:
         """The pair: a snapshot of an active person keeps their
         connections."""
@@ -427,6 +435,7 @@ class TestThePersonGone:
             await _event(_upserted(rid, 1, active=False))
         assert isinstance(await _refresh(given.refresh_token), tokens.Issued)
 
+    @pytest.mark.other_process("comms-app")
     async def test_inactive_by_put(self, client: AsyncClient) -> None:
         """Mo14. PUT /api/v1/recipients/{id}: the same rule."""
         rid = await _person()
@@ -440,6 +449,7 @@ class TestThePersonGone:
         assert (await _listed(client, rid))["items"] == []
         assert await _refresh(given.refresh_token) == _REFUSED
 
+    @pytest.mark.other_process("comms-app")
     @pytest.mark.parametrize("path", ["event", "delete"])
     async def test_forgotten(self, client: AsyncClient, path: str) -> None:
         """Mo5, Mo8. user_deleted and DELETE /api/v1/recipients/{id}: the
@@ -471,7 +481,7 @@ class TestThePersonGone:
         nothing -- no live connection of a person no longer active."""
         rid = await _person()
         code = await _code(rid, _CLIENT_ID)
-        async with get_session_factory()() as holder:
+        async with owner_session_factory()() as holder:
             await take_snapshot(
                 holder, recipient_id=rid, version=await _version(rid) + 1,
                 telegram_id=None, email=None, locale="en", timezone=None,
@@ -491,7 +501,7 @@ class TestThePersonGone:
         gives nothing."""
         rid = await _person()
         code = await _code(rid, _CLIENT_ID)
-        async with get_session_factory()() as holder:
+        async with owner_session_factory()() as holder:
             await forget_recipient(
                 holder, recipient_id=rid, version=await _version(rid) + 1,
             )
@@ -510,7 +520,7 @@ class TestThePersonGone:
         refused."""
         rid = await _person()
         given = await _connect(rid)
-        async with get_session_factory()() as holder:
+        async with owner_session_factory()() as holder:
             await holder.execute(text(
                 "SELECT id FROM oauth_connections FOR NO KEY UPDATE",
             ))
@@ -539,7 +549,7 @@ class TestThePersonGone:
         revocation."""
         rid = await _person()
         version = await _version(rid) + 1
-        async with get_session_factory()() as holder:
+        async with owner_session_factory()() as holder:
             begun = await holder.scalar(text("SELECT now()"))
             given = await _connect(rid)
             (made,) = await _rows("oauth_connections")
@@ -564,6 +574,7 @@ class TestThePersonGone:
 
 
 class TestThePurge:
+    @pytest.mark.other_process("comms-worker")
     async def test_marked_and_deleted(self, client: AsyncClient) -> None:
         """Mo7, Mo9. A dead connection is marked revoked; one revoked 30
         days ago and more is deleted with its tokens; one revoked less than
@@ -640,11 +651,12 @@ class TestThePurgeAgainstTheWriters:
         assert await _heap("oauth_connections", "id") == [_B, _C, _A]
         return mine, theirs
 
+    @pytest.mark.other_process("comms-worker")
     async def test_the_mark_against_a_revocation(self) -> None:
         """Mo16. The mark of the dead connections against the person's
         revocation."""
         mine, _ = await self._three(revoked=False)
-        async with get_session_factory()() as holder:
+        async with owner_session_factory()() as holder:
             await _hold(holder, "oauth_connections", "id", _C)
             purging = asyncio.create_task(purge_connections())
             await _waiting_or_done([purging])
@@ -658,12 +670,13 @@ class TestThePurgeAgainstTheWriters:
         await purge_connections()
         assert all(row.revoked_at for row in await _rows("oauth_connections"))
 
+    @pytest.mark.other_process("comms-worker")
     async def test_the_deletion_against_a_forgetting(self) -> None:
         """Mo17. The deletion of the long revoked connections against the
         forgetting of the person, which erases theirs by id."""
         mine, _ = await self._three(revoked=True)
         version = await _version(mine) + 1
-        async with get_session_factory()() as holder:
+        async with owner_session_factory()() as holder:
             await _hold(holder, "oauth_connections", "id", _C)
             purging = asyncio.create_task(purge_connections())
             await _waiting_or_done([purging])
@@ -675,6 +688,7 @@ class TestThePurgeAgainstTheWriters:
         await purge_connections()
         assert await _rows("oauth_connections") == []
 
+    @pytest.mark.other_process("comms-worker")
     async def test_the_tokens_against_a_revocation(self) -> None:
         """Mo18. The purge of the refresh tokens past their time against the
         person's revocation, which deletes the tokens of their connections
@@ -691,7 +705,7 @@ class TestThePurgeAgainstTheWriters:
                 key=hashlib.sha256(cid.bytes).hexdigest(), cid=cid, days=days,
             )
         assert await _heap("oauth_refresh_tokens", "connection_id") == [_B, _C, _A]
-        async with get_session_factory()() as holder:
+        async with owner_session_factory()() as holder:
             await _hold(
                 holder, "oauth_refresh_tokens", "connection_id", _C,
             )
@@ -710,7 +724,7 @@ class TestThePurgeAgainstTheWriters:
 
 async def _heap(table: str, column: str) -> list[UUID]:
     """The column of the table's rows in the order of the heap."""
-    async with get_session_factory()() as session:
+    async with owner_session_factory()() as session:
         return list((await session.scalars(text(
             f"SELECT {column} FROM {table} ORDER BY ctid",
         ))).all())
@@ -725,7 +739,7 @@ async def _hold(session: Any, table: str, column: str, value: UUID) -> None:
 async def _waiting_or_done(started: list[asyncio.Task[Any]]) -> None:
     """Until the last task started waits for a lock -- one more session
     waiting than the tasks before it still running -- or has ended."""
-    async with get_session_factory()() as watcher:
+    async with owner_session_factory()() as watcher:
         for _ in range(200):
             if started[-1].done():
                 return
@@ -741,7 +755,7 @@ async def _waiting_or_done(started: list[asyncio.Task[Any]]) -> None:
 
 
 async def _forget(rid: UUID, version: int) -> bool:
-    async with get_session_factory()() as session:
+    async with owner_session_factory()() as session:
         forgotten = await forget_recipient(session, recipient_id=rid, version=version)
         await session.commit()
     return forgotten
@@ -751,7 +765,7 @@ async def _revoke_all_by_the_index(rid: UUID) -> int:
     """The person's revocation, its tokens deleted by the index of
     connection_id (the plan on a table of many rows; this transaction
     only)."""
-    async with get_session_factory()() as session:
+    async with owner_session_factory()() as session:
         await session.execute(text("SET LOCAL enable_seqscan = off"))
         await session.execute(text("SET LOCAL enable_bitmapscan = off"))
         plan = "\n".join((await session.scalars(text(

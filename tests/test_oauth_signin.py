@@ -41,7 +41,6 @@ import app.auth as auth
 from app import worker
 from app.core.config import settings
 from app.core.constants import LOGIN_LETTER_TYPE
-from app.core.database import get_session_factory
 from app.engine.login_letter import start_code_with_letter
 from app.engine.models import Notification
 from app.forgetting import forget_recipient
@@ -58,7 +57,7 @@ from app.oauth.signin import (
 )
 from app.profile.loader import FileProfileSource, install_profile, load_profile
 from app.profile.registry import registry
-from tests.helpers import upsert_snapshot
+from tests.helpers import owner_session_factory, upsert_snapshot
 from tests.test_login_letter import _profile_dir
 from tests.test_oauth_authorize import _CHALLENGE, _door
 
@@ -137,7 +136,7 @@ async def _request() -> str:
 
 async def _person(**fields: Any) -> UUID:
     rid = uuid4()
-    async with get_session_factory()() as session:
+    async with owner_session_factory()() as session:
         await upsert_snapshot(session, **{
             "recipient_id": rid, "telegram_id": None, "email": None,
             "locale": "ru", "timezone": None, "active": True, **fields,
@@ -161,7 +160,7 @@ async def _signin(browser: AsyncClient) -> tuple[str, str]:
 
 
 async def _sessions() -> list[Any]:
-    async with get_session_factory()() as session:
+    async with owner_session_factory()() as session:
         return list((await session.execute(text(
             "SELECT recipient_id, request_key_hash, language,"
             " expires_at - created_at AS life FROM oauth_sessions",
@@ -223,7 +222,7 @@ class TestTheFirstPage:
     async def test_a_dead_request_is_not_read(self, browser: AsyncClient) -> None:
         """Ms4: the request past its time, not yet purged."""
         request = await _request()
-        async with get_session_factory()() as session:
+        async with owner_session_factory()() as session:
             await session.execute(text(
                 "UPDATE oauth_authorization_requests SET"
                 " created_at = now() - interval '31 minutes',"
@@ -292,7 +291,7 @@ class TestTheFormToken:
         assert answer.status_code == 400
         assert "<code>invalid_request</code>" in answer.text
         assert _CODES == []
-        async with get_session_factory()() as session:
+        async with owner_session_factory()() as session:
             started = await session.scalar(text(
                 "SELECT count(*) FROM login_attempts",
             ))
@@ -324,7 +323,7 @@ class TestTheCode:
         assert page.status_code == 200
         assert "en signin_code_sent" in page.text
         assert '<form method="post" action="/signin/email/code">' in page.text
-        async with get_session_factory()() as session:
+        async with owner_session_factory()() as session:
             letters = (await session.scalars(select(Notification).where(
                 Notification.type == LOGIN_LETTER_TYPE,
             ))).all()
@@ -344,7 +343,7 @@ class TestTheCode:
             "httponly", "max-age=1800", "path=/", "samesite=lax", "secure",
         }
         token = cookie.split(";")[0].split("=", 1)[1]
-        async with get_session_factory()() as session:
+        async with owner_session_factory()() as session:
             kept = await session.scalar(text(
                 "SELECT key_hash FROM oauth_sessions",
             ))
@@ -408,7 +407,7 @@ class TestTheCode:
         await _person(email=_ADDRESS)
         _, form = await _signin(browser)
         await browser.post("/signin/email", data={"form": form, "address": _ADDRESS})
-        async with get_session_factory()() as session:
+        async with owner_session_factory()() as session:
             await session.execute(text(
                 "UPDATE oauth_authorization_requests SET"
                 " created_at = now() - interval '31 minutes',"
@@ -438,7 +437,7 @@ class TestThePerson:
             await _person(email=_ADDRESS, active=False)
         elif who == "forgotten":
             rid = await _person(email=_ADDRESS)
-            async with get_session_factory()() as session:
+            async with owner_session_factory()() as session:
                 assert await forget_recipient(session, recipient_id=rid, version=10**9)
                 await session.commit()
         answer = await _by_code(browser)
@@ -643,7 +642,7 @@ class TestTheOneHandler:
 
 
 async def _row(rid: UUID, key: str, minutes: int = 30) -> None:
-    async with get_session_factory()() as session:
+    async with owner_session_factory()() as session:
         await session.execute(text(
             "INSERT INTO oauth_sessions (key_hash, recipient_id,"
             " request_key_hash, language, created_at, expires_at)"
@@ -661,10 +660,11 @@ class TestTheRow:
             await _row(rid, "a" * 64, minutes=31)
         await _row(rid, "c" * 64)
 
+    @pytest.mark.other_process("comms-worker")
     async def test_the_purge(self) -> None:
         rid = await _person()
         await _row(rid, "c" * 64)
-        async with get_session_factory()() as session:
+        async with owner_session_factory()() as session:
             await session.execute(text(
                 "INSERT INTO oauth_sessions VALUES ('" + "d" * 64 + "', :rid,"
                 " '" + "b" * 64 + "', 'en', now() - interval '31 minutes',"
@@ -676,7 +676,7 @@ class TestTheRow:
             await worker.run_maintenance_pass()
         finally:
             worker.reset_session_purge_gate()
-        async with get_session_factory()() as session:
+        async with owner_session_factory()() as session:
             keys = set((await session.scalars(text(
                 "SELECT key_hash FROM oauth_sessions",
             ))).all())
@@ -689,7 +689,7 @@ class TestTheRow:
         person is made at once -- its foreign key's KEY SHARE does not
         wait."""
         rid = await _person()
-        factory = get_session_factory()
+        factory = owner_session_factory()
         async with factory() as holder:
             await holder.execute(text(
                 "SELECT id FROM recipients WHERE id = :rid FOR NO KEY UPDATE",
@@ -697,9 +697,10 @@ class TestTheRow:
             await asyncio.wait_for(_row(rid, "e" * 64), timeout=5)
             await holder.rollback()
 
+    @pytest.mark.other_process("comms-worker")
     async def test_a_purge_never_waits_for_a_session_kept(self) -> None:
         rid = await _person()
-        async with get_session_factory()() as purge:
+        async with owner_session_factory()() as purge:
             await purge.execute(text(
                 "DELETE FROM oauth_sessions WHERE expires_at <= now()",
             ))

@@ -26,8 +26,7 @@ import os
 import re
 import subprocess
 import sys
-from collections.abc import AsyncIterator, Iterator
-from contextlib import asynccontextmanager
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -44,14 +43,16 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 import app.auth as auth
 from app.core.auth_role import (
+    CONNECTION_LIMIT,
     PASSWORD_KEY,
+    RIGHTS,
     ROLE,
     RolePasswordError,
+    converge,
     login_statement,
-    set_login,
 )
 from app.core.config import settings
-from app.core.database import dispose_engine, get_session_factory
+from app.core.database import POOLS, ProcessRole, get_session_factory
 from app.core.sanitize import sanitize_text
 from app.core.schema import refuse_foreign_schema
 from app.login.attempts import TakenAttempt, take_attempt
@@ -62,7 +63,8 @@ from app.oauth.keys import ensure_keys
 from app.oauth.limits import AddressLimit
 from app.profile.loader import FileProfileSource, install_profile, load_profile
 from app.profile.registry import registry
-from tests.helpers import upsert_snapshot
+from tests.conftest import SUITE_ROLE_PASSWORD, bring_the_role_to_its_form
+from tests.helpers import owner_session_factory, upsert_snapshot
 from tests.test_login_letter import _profile_dir
 from tests.test_oauth_authorize import _CHALLENGE, _door
 
@@ -85,9 +87,10 @@ def _as(url: str, password: str) -> str:
     )
 
 
-async def _superuser(statement: str) -> None:
-    async with get_session_factory()() as session:
-        await session.execute(text(statement))
+async def _owner(*statements: str) -> None:
+    async with owner_session_factory()() as session:
+        for statement in statements:
+            await session.execute(text(statement))
         await session.commit()
 
 
@@ -119,29 +122,6 @@ def box(monkeypatch: pytest.MonkeyPatch, letter_profile: Path) -> Iterator[None]
     registry.reset()
 
 
-@pytest.fixture
-async def as_role(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
-    """A context in which the process's engine logs in as the role, as
-    comms-auth's does on a box; the role's login set as `migrate` sets it."""
-    owner = settings.database_url
-    await _superuser(f"ALTER ROLE {ROLE} LOGIN PASSWORD '{_PASSWORD}'")
-
-    @asynccontextmanager
-    async def role() -> AsyncIterator[None]:
-        await dispose_engine()
-        monkeypatch.setattr(settings, "database_url", _as(owner, _PASSWORD))
-        try:
-            yield
-        finally:
-            await dispose_engine()
-            monkeypatch.setattr(settings, "database_url", owner)
-
-    yield role
-    await dispose_engine()
-    monkeypatch.setattr(settings, "database_url", owner)
-    await _superuser(f"ALTER ROLE {ROLE} NOLOGIN PASSWORD NULL")
-
-
 def _application() -> FastAPI:
     """Every address of comms-auth with the option and the e-mail sign-in
     on (app/auth.py), with its one handler of errors."""
@@ -170,7 +150,7 @@ def _form(page_text: str) -> str:
 
 async def _person() -> UUID:
     rid = uuid4()
-    async with get_session_factory()() as session:
+    async with owner_session_factory()() as session:
         await upsert_snapshot(session, **{
             "recipient_id": rid, "telegram_id": None, "email": _ADDRESS,
             "locale": "en", "timezone": None, "active": True, "roles": ("user",),
@@ -180,13 +160,12 @@ async def _person() -> UUID:
 
 
 @pytest.mark.usefixtures("box")
-async def test_the_whole_door_as_the_role(
-    as_role: Any, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Mr3, Mr4. Every step of the door, as the role, from its start -- the
-    schema, the keys -- to
-    /revoke -- Telegram's sign-in to the take of its attempt (the call to
-    Telegram is no step of the database) -- the database refuses none."""
+async def test_the_whole_door_as_the_role(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mr3, Mr4. Every step of the door, as the role -- as every test of
+    the door (tests/conftest.py door_role) --, from its start -- the
+    schema, the keys -- to /revoke, Telegram's sign-in to the take of its
+    attempt (the call to Telegram is no step of the database), one walk:
+    the database refuses none."""
     rid = await _person()
     codes: list[str] = []
     start = auth.start_code_with_letter
@@ -198,64 +177,63 @@ async def test_the_whole_door_as_the_role(
         return started
 
     monkeypatch.setattr(auth, "start_code_with_letter", capture)
-    async with as_role():
-        # comms-auth's start (app/auth.py lifespan): the schema, the keys.
-        await refuse_foreign_schema()
-        await ensure_keys()
-        async with get_session_factory()() as session:
-            await store_copy(session, Client(_CLIENT_ID, (_CALLBACK,), "Unit", None))
-            await session.commit()
-        async with AsyncClient(
-            transport=ASGITransport(app=_application(), client=("203.0.113.7", 1)),
-            base_url="https://auth.unit.example",
-        ) as browser:
-            answer = await browser.get("/authorize", params={
-                "response_type": "code", "client_id": _CLIENT_ID,
-                "redirect_uri": _CALLBACK, "code_challenge": _CHALLENGE,
-                "code_challenge_method": "S256", "resource": _RESOURCE,
-                "scope": "read", "state": "s-1",
-            })
-            assert answer.status_code == 302, answer.text
-            page = await browser.get(answer.headers["location"])
-            assert page.status_code == 200, page.text
-            form = _form(page.text)
-            telegram = await browser.post("/signin/telegram", data={"form": form})
-            assert telegram.status_code in (302, 303), telegram.text
-            (state,) = parse_qs(urlsplit(telegram.headers["location"]).query)["state"]
-            assert isinstance(await take_attempt(state), TakenAttempt)
-            sent = await browser.post(
-                "/signin/email", data={"form": form, "address": _ADDRESS},
-            )
-            assert sent.status_code == 200, sent.text
-            signed = await browser.post(
-                "/signin/email/code", data={"form": form, "code": codes[-1]},
-            )
-            assert signed.status_code == 302, signed.text
-            consent = await browser.get("/consent")
-            assert consent.status_code == 200, consent.text
-            decided = await browser.post("/consent", data={
-                "form": _form(consent.text), "decision": "allow", "right": "read",
-            })
-            assert decided.status_code == 302, decided.text
-            (code,) = parse_qs(urlsplit(decided.headers["location"]).query)["code"]
-            given = await browser.post("/token", data={
-                "grant_type": "authorization_code", "code": code,
-                "code_verifier": _VERIFIER, "redirect_uri": _CALLBACK,
-                "client_id": _CLIENT_ID,
-            })
-            assert given.status_code == 200, given.text
-            again = await browser.post("/token", data={
-                "grant_type": "refresh_token", "client_id": _CLIENT_ID,
-                "refresh_token": given.json()["refresh_token"],
-            })
-            assert again.status_code == 200, again.text
-            revoked = await browser.post("/revoke", data={
-                "token": again.json()["refresh_token"], "client_id": _CLIENT_ID,
-            })
-            assert revoked.status_code == 200, revoked.text
-            keys = await browser.get("/.well-known/jwks.json")
-            assert keys.status_code == 200 and keys.json()["keys"]
+    # comms-auth's start (app/auth.py lifespan): the schema, the keys.
+    await refuse_foreign_schema()
+    await ensure_keys()
     async with get_session_factory()() as session:
+        await store_copy(session, Client(_CLIENT_ID, (_CALLBACK,), "Unit", None))
+        await session.commit()
+    async with AsyncClient(
+        transport=ASGITransport(app=_application(), client=("203.0.113.7", 1)),
+        base_url="https://auth.unit.example",
+    ) as browser:
+        answer = await browser.get("/authorize", params={
+            "response_type": "code", "client_id": _CLIENT_ID,
+            "redirect_uri": _CALLBACK, "code_challenge": _CHALLENGE,
+            "code_challenge_method": "S256", "resource": _RESOURCE,
+            "scope": "read", "state": "s-1",
+        })
+        assert answer.status_code == 302, answer.text
+        page = await browser.get(answer.headers["location"])
+        assert page.status_code == 200, page.text
+        form = _form(page.text)
+        telegram = await browser.post("/signin/telegram", data={"form": form})
+        assert telegram.status_code in (302, 303), telegram.text
+        (state,) = parse_qs(urlsplit(telegram.headers["location"]).query)["state"]
+        assert isinstance(await take_attempt(state), TakenAttempt)
+        sent = await browser.post(
+            "/signin/email", data={"form": form, "address": _ADDRESS},
+        )
+        assert sent.status_code == 200, sent.text
+        signed = await browser.post(
+            "/signin/email/code", data={"form": form, "code": codes[-1]},
+        )
+        assert signed.status_code == 302, signed.text
+        consent = await browser.get("/consent")
+        assert consent.status_code == 200, consent.text
+        decided = await browser.post("/consent", data={
+            "form": _form(consent.text), "decision": "allow", "right": "read",
+        })
+        assert decided.status_code == 302, decided.text
+        (code,) = parse_qs(urlsplit(decided.headers["location"]).query)["code"]
+        given = await browser.post("/token", data={
+            "grant_type": "authorization_code", "code": code,
+            "code_verifier": _VERIFIER, "redirect_uri": _CALLBACK,
+            "client_id": _CLIENT_ID,
+        })
+        assert given.status_code == 200, given.text
+        again = await browser.post("/token", data={
+            "grant_type": "refresh_token", "client_id": _CLIENT_ID,
+            "refresh_token": given.json()["refresh_token"],
+        })
+        assert again.status_code == 200, again.text
+        revoked = await browser.post("/revoke", data={
+            "token": again.json()["refresh_token"], "client_id": _CLIENT_ID,
+        })
+        assert revoked.status_code == 200, revoked.text
+        keys = await browser.get("/.well-known/jwks.json")
+        assert keys.status_code == 200 and keys.json()["keys"]
+    async with owner_session_factory()() as session:
         connection = (await session.execute(text(
             "SELECT recipient_id, revoked_at FROM oauth_connections",
         ))).one()
@@ -284,9 +262,9 @@ _REFUSED = {
 
 
 @pytest.mark.parametrize("statement", list(_REFUSED.values()), ids=list(_REFUSED))
-async def test_what_the_role_never_does(as_role: Any, statement: str) -> None:
+async def test_what_the_role_never_does(statement: str) -> None:
     """Mr1, Mr2. Refused by the database, as the role."""
-    async with as_role(), get_session_factory()() as session:
+    async with get_session_factory()() as session:
         with pytest.raises(DBAPIError) as refused:
             await session.execute(text(statement))
         await session.rollback()
@@ -296,11 +274,11 @@ async def test_what_the_role_never_does(as_role: Any, statement: str) -> None:
     )
 
 
-async def test_what_the_role_does(as_role: Any) -> None:
+async def test_what_the_role_does() -> None:
     """The pair: the role reads the people and their roles, holds a
     person FOR SHARE, writes the door's rows."""
     rid = await _person()
-    async with as_role(), get_session_factory()() as session:
+    async with get_session_factory()() as session:
         held = await session.scalar(text(
             "SELECT active FROM recipients WHERE id = :id FOR SHARE",
         ), {"id": rid})
@@ -366,18 +344,21 @@ async def test_the_login_at_every_run() -> None:
         assert ran.returncode == 0, ran.stderr[-2000:]
         assert not await _logs_in(_OTHER_PASSWORD)
     finally:
-        await _superuser(f"ALTER ROLE {ROLE} NOLOGIN PASSWORD NULL")
+        await bring_the_role_to_its_form()
 
 
 async def test_no_key_no_migrate() -> None:
     """The option on and no value of the machine's: `migrate` refuses,
     naming the key and never a value."""
-    for given in (None, "short", "x" * 31, "has space " + "x" * 30):
-        ran = _alembic(oauth="true", password=given)
-        assert ran.returncode != 0
-        assert PASSWORD_KEY in ran.stderr
-        if given:
-            assert given not in ran.stderr
+    try:
+        for given in (None, "short", "x" * 31, "has space " + "x" * 30):
+            ran = _alembic(oauth="true", password=given)
+            assert ran.returncode != 0
+            assert PASSWORD_KEY in ran.stderr
+            if given:
+                assert given not in ran.stderr
+    finally:
+        await bring_the_role_to_its_form()
 
 
 @pytest.mark.parametrize("password", [None, "", "x" * 31, "x" * 31 + "'"])
@@ -392,11 +373,16 @@ def test_the_statement_refuses_what_is_not_minted(password: str | None) -> None:
 
 
 def test_the_statement_of_a_minted_value() -> None:
+    """Mg4. The statement holds the verifier, never the password."""
     digest = hashlib.sha256(b"rf").digest()
     value = base64.urlsafe_b64encode(digest).decode().rstrip("=")
-    assert login_statement(oauth_on=True, password=value) == (
-        f"ALTER ROLE {ROLE} LOGIN PASSWORD '{value}'"
-    )
+    statement = login_statement(oauth_on=True, password=value)
+    assert value not in statement
+    assert re.fullmatch(
+        rf"ALTER ROLE {ROLE} LOGIN PASSWORD 'SCRAM-SHA-256\$4096:"
+        r"[A-Za-z0-9+/=]{24}\$[A-Za-z0-9+/=]{44}:[A-Za-z0-9+/=]{44}'",
+        statement,
+    ), statement
 
 
 class _Refusing:
@@ -407,29 +393,42 @@ class _Refusing:
     def __init__(self) -> None:
         self.sent: list[str] = []
 
-    def execute(self, statement: Any, values: Any) -> Any:
-        class _One:
+    def execute(self, statement: Any, values: Any = None) -> Any:
+        class _Result:
             def scalar(self) -> int:
                 return 1
 
-        return _One()
+            def scalar_one(self) -> str:
+                return "unit_db"
+
+            def scalars(self) -> Any:
+                class _All:
+                    def all(self) -> list[str]:
+                        return []
+
+                return _All()
+
+        return _Result()
 
     def exec_driver_sql(self, statement: str) -> None:
         self.sent.append(statement)
-        raise DBAPIError(statement, None, RuntimeError(f"refused: {statement}"))
+        if "PASSWORD" in statement:
+            raise DBAPIError(statement, None, RuntimeError(f"refused: {statement}"))
 
 
 def test_a_refusal_carries_no_password() -> None:
-    """The value of the key is in one statement of `migrate` (ALTER ROLE
-    takes no bound parameter): the database refusing it, the error says
-    the class, never the statement -- nor does the sanitizer have to
-    find it (the key by its name, the URL's password: R-F's FIX)."""
+    """The database refusing the login's statement: the error says the
+    class, never the statement -- which holds the verifier, never the
+    password (Mg4); nor does the sanitizer have to find it (the key by its
+    name, the URL's password)."""
     connection = _Refusing()
     with pytest.raises(RuntimeError) as refused:
-        set_login(connection, oauth_on=True, password=_PASSWORD)  # type: ignore[arg-type]
-    assert connection.sent and _PASSWORD in connection.sent[0]  # the pair
+        converge(connection, oauth_on=True, password=_PASSWORD)  # type: ignore[arg-type]
+    login = connection.sent[-1]
+    assert "SCRAM-SHA-256$" in login  # the pair: the login was sent
+    assert all(_PASSWORD not in sent for sent in connection.sent)
     told = str(refused.value)
-    assert _PASSWORD not in told and ROLE in told
+    assert "SCRAM" not in told and ROLE in told
     assert refused.value.__cause__ is None and refused.value.__suppress_context__
     for line in (
         f"{PASSWORD_KEY}={_PASSWORD}",
@@ -437,3 +436,91 @@ def test_a_refusal_carries_no_password() -> None:
     ):
         assert _PASSWORD not in sanitize_text(line), line
 
+
+# ---------------------------------------------------------------------------
+# every `migrate` brings the role to its form (R-G)
+# ---------------------------------------------------------------------------
+
+
+async def _one(statement: str, **values: Any) -> Any:
+    async with owner_session_factory()() as session:
+        return await session.scalar(text(statement), values)
+
+
+async def test_a_dump_without_the_role() -> None:
+    """N2, Mg3. A database restored from a dump on a new server: the
+    schema at the head, no role -- `migrate` makes it, its rights, its
+    login; comms-auth logs in. Was a silent exit: no role, no start."""
+    try:
+        await _owner(f"DROP OWNED BY {ROLE}", f"DROP ROLE {ROLE}")
+        assert await _one(
+            "SELECT count(*) FROM pg_roles WHERE rolname = :r", r=ROLE,
+        ) == 0  # the pair: no role
+        ran = _alembic(oauth="true", password=_PASSWORD)
+        assert ran.returncode == 0, ran.stderr[-2000:]
+        assert await _logs_in(_PASSWORD)
+        assert not await _logs_in(_OTHER_PASSWORD)
+        for table, _ in RIGHTS:
+            assert await _one(
+                "SELECT has_table_privilege(:r, :t, 'SELECT')"
+                " OR has_table_privilege(:r, :t, 'INSERT')", r=ROLE, t=table,
+            ), table
+    finally:
+        await bring_the_role_to_its_form()
+
+
+async def test_the_form_restored() -> None:
+    """N2, N4, Mg5, Mg6, Mg7. A role found otherwise -- its own settings,
+    a right too many and one missing, a membership, an attribute, no
+    limit -- is brought back: exactly RIGHTS, nothing set, the limit."""
+    database = await _one("SELECT current_database()")
+    try:
+        await _owner(
+            f"ALTER ROLE {ROLE} SET statement_timeout = '1h'",
+            f'ALTER ROLE {ROLE} IN DATABASE "{database}" SET work_mem = \'64MB\'',
+            f"ALTER ROLE {ROLE} CREATEDB CONNECTION LIMIT -1",
+            f"GRANT SELECT ON notifications TO {ROLE}",
+            f"GRANT CREATE ON SCHEMA public TO {ROLE}",
+            f"GRANT pg_read_all_data TO {ROLE}",
+            f"REVOKE DELETE ON oauth_client_documents FROM {ROLE}",
+        )
+        await bring_the_role_to_its_form()
+        assert await _one(
+            "SELECT count(*) FROM pg_db_role_setting s JOIN pg_roles r"
+            " ON r.oid = s.setrole WHERE r.rolname = :r", r=ROLE,
+        ) == 0
+        assert await _one(
+            "SELECT rolconnlimit FROM pg_roles WHERE rolname = :r", r=ROLE,
+        ) == CONNECTION_LIMIT
+        assert await _one(
+            "SELECT rolcreatedb OR rolsuper OR rolcreaterole OR rolinherit"
+            " FROM pg_roles WHERE rolname = :r", r=ROLE,
+        ) is False
+        assert await _one(
+            "SELECT count(*) FROM pg_auth_members m JOIN pg_roles r"
+            " ON r.oid = m.member WHERE r.rolname = :r", r=ROLE,
+        ) == 0
+        assert await _one(
+            "SELECT has_table_privilege(:r, 'notifications', 'SELECT')", r=ROLE,
+        ) is False
+        assert await _one(
+            "SELECT has_schema_privilege(:r, 'public', 'CREATE')", r=ROLE,
+        ) is False
+        assert await _one(
+            "SELECT has_table_privilege(:r, 'oauth_client_documents', 'DELETE')",
+            r=ROLE,
+        ) is True
+        stored = await _one(
+            "SELECT rolpassword FROM pg_authid WHERE rolname = :r", r=ROLE,
+        )
+        assert stored.startswith("SCRAM-SHA-256$4096:")
+        assert await _logs_in(SUITE_ROLE_PASSWORD)
+        assert not await _logs_in(_PASSWORD)
+    finally:
+        await bring_the_role_to_its_form()
+
+
+def test_the_limit_is_the_pools() -> None:
+    """Twice comms-auth's pool at full overflow (app/core/database.py)."""
+    pool = POOLS[ProcessRole.AUTH]
+    assert CONNECTION_LIMIT == 2 * (pool.size + pool.overflow) > 0

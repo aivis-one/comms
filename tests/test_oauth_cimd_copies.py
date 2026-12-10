@@ -29,7 +29,6 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 
 import app.worker as worker
-from app.core.database import get_session_factory
 from app.oauth import copies
 from app.oauth.cimd import OUTAGES, Client, NotAClient
 from app.oauth.copies import (
@@ -41,6 +40,7 @@ from app.oauth.copies import (
     store_copy,
 )
 from app.oauth.models import ClientDocument
+from tests.helpers import owner_session_factory
 
 CLIENT_ID = "https://client.test/oauth/client.json"
 HOSTS = ["client.test"]
@@ -90,7 +90,7 @@ def fetch(monkeypatch: pytest.MonkeyPatch) -> Any:
 
 
 async def _keep(client: Client, age: timedelta = timedelta(0)) -> None:
-    async with get_session_factory()() as session:
+    async with owner_session_factory()() as session:
         await store_copy(session, client)
         await session.commit()
     if age:
@@ -98,7 +98,7 @@ async def _keep(client: Client, age: timedelta = timedelta(0)) -> None:
 
 
 async def _age(client_id: str, age: timedelta) -> None:
-    async with get_session_factory()() as session:
+    async with owner_session_factory()() as session:
         await session.execute(
             text(
                 "UPDATE oauth_client_documents"
@@ -111,7 +111,7 @@ async def _age(client_id: str, age: timedelta) -> None:
 
 
 async def _rows() -> dict[str, tuple[Any, ...]]:
-    async with get_session_factory()() as session:
+    async with owner_session_factory()() as session:
         found = (await session.execute(
             text(
                 "SELECT client_id, client_name, logo_uri, redirect_uris,"
@@ -268,6 +268,7 @@ def _named(name: str) -> Client:
 
 @pytest.mark.usefixtures("gates")
 class TestThePurge:
+    @pytest.mark.other_process("comms-worker")
     async def test_past_serves_go_the_rest_stay(self) -> None:
         """M12: a copy past FRESH but short of SERVES still serves -- it
         stays."""
@@ -282,6 +283,7 @@ class TestThePurge:
             "https://client.test/fresh",
         }
 
+    @pytest.mark.other_process("comms-worker")
     async def test_the_worker_runs_it_behind_its_own_gate(self) -> None:
         """Whatever `oauth` (off in the suite): once an interval; the gate
         reset, it runs again."""
@@ -293,6 +295,7 @@ class TestThePurge:
         await worker.run_maintenance_pass()
         assert await _rows() == {}
 
+    @pytest.mark.other_process("comms-worker")
     async def test_a_failed_purge_runs_again_next_cycle(
         self, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
@@ -319,7 +322,7 @@ _WAITING = text(
 
 
 async def _until_one_waits() -> None:
-    async with get_session_factory()() as watcher:
+    async with owner_session_factory()() as watcher:
         for _ in range(100):
             if (await watcher.execute(_WAITING)).scalar_one() == 1:
                 return
@@ -329,11 +332,12 @@ async def _until_one_waits() -> None:
 
 
 class TestTheRace:
+    @pytest.mark.other_process("comms-worker")
     async def test_the_purge_waits_for_the_fetch_and_spares_it(self) -> None:
         """The fetch holds the row; the purge waits, then re-reads it as
         the fetch committed it -- fresh -- and deletes nothing."""
         await _keep(_OLD, SERVES + timedelta(minutes=1))
-        factory = get_session_factory()
+        factory = owner_session_factory()
         async with factory() as fetcher, factory() as purger:
             await store_copy(fetcher, _NEW)
 
@@ -349,11 +353,12 @@ class TestTheRace:
         row = (await _rows())[CLIENT_ID]
         assert row[1] == "New" and row[4] < timedelta(seconds=10)
 
+    @pytest.mark.other_process("comms-worker")
     async def test_the_fetch_waits_for_the_purge_and_writes_anew(self) -> None:
         """The purge holds the old row; the fetch waits, then inserts the
         copy anew once the row is gone."""
         await _keep(_OLD, SERVES + timedelta(minutes=1))
-        factory = get_session_factory()
+        factory = owner_session_factory()
         async with factory() as purger, factory() as fetcher:
             assert await purge_copies(purger) == 1
 
@@ -377,7 +382,7 @@ class TestTheRace:
 class TestTheTable:
     async def test_no_redirect_uri_is_refused(self) -> None:
         """M15: the CHECK, by its name in the catalog."""
-        async with get_session_factory()() as session:
+        async with owner_session_factory()() as session:
             with pytest.raises(IntegrityError, match="redirect_uris"):
                 await session.execute(text(
                     "INSERT INTO oauth_client_documents"
@@ -394,6 +399,6 @@ class TestTheTable:
 
     async def test_the_pair_one_is_enough(self) -> None:
         await _keep(_named("one"))
-        async with get_session_factory()() as session:
+        async with owner_session_factory()() as session:
             kept = (await session.execute(select(ClientDocument))).scalars().all()
         assert [row.redirect_uris for row in kept] == [["https://client.test/cb"]]

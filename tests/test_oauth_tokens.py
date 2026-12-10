@@ -46,14 +46,14 @@ import app.auth as auth
 from app import worker
 from app.core import database
 from app.core.config import settings
-from app.core.database import ProcessRole, dispose_engine, get_session_factory
+from app.core.database import ProcessRole, dispose_engine
 from app.oauth import tokens
 from app.oauth.keys import KEY_LIFETIME, ensure_keys, keep_keys
 from app.oauth.limits import AddressLimit
 from app.oauth.tokens import purge_refresh_tokens
 from app.profile.oauth import OAuthDoor, OAuthGrants
 from app.profile.registry import registry
-from tests.helpers import upsert_snapshot
+from tests.helpers import owner_session_factory, upsert_snapshot
 from tests.test_oauth_authorize import _texts
 
 _ISSUER = "https://auth.unit.example"
@@ -110,7 +110,7 @@ async def client() -> AsyncIterator[AsyncClient]:
 async def _person(roles: tuple[str, ...] = ("user",), *, active: bool = True,
                   rid: UUID | None = None) -> UUID:
     rid = rid or uuid4()
-    async with get_session_factory()() as session:
+    async with owner_session_factory()() as session:
         await upsert_snapshot(session, **{
             "recipient_id": rid, "telegram_id": None, "email": None,
             "locale": "en", "timezone": None, "active": active, "roles": roles,
@@ -125,7 +125,7 @@ async def _code(
 ) -> str:
     """A code of the consent's form, given `age` seconds ago."""
     code = uuid4().hex + uuid4().hex
-    async with get_session_factory()() as session:
+    async with owner_session_factory()() as session:
         await session.execute(text(
             "INSERT INTO oauth_authorization_codes (key_hash, client_id,"
             " redirect_uri, code_challenge, scopes, resource, recipient_id,"
@@ -206,7 +206,7 @@ async def _verified(
 
 
 async def _rows(table: str) -> list[Any]:
-    async with get_session_factory()() as session:
+    async with owner_session_factory()() as session:
         return list((await session.execute(text(
             f"SELECT * FROM {table} ORDER BY created_at",
         ))).all())
@@ -354,7 +354,7 @@ class TestTheExchange:
         """Mt20. The signature fails (no key): the one handler's 500, and
         everything rolled back -- the code alive, no connection, no token."""
         code = await _code(await _person())
-        async with get_session_factory()() as session:
+        async with owner_session_factory()() as session:
             await session.execute(text("DELETE FROM oauth_signing_keys"))
             await session.commit()
         answer = await _post(client, "/token", _exchange_fields(code))
@@ -381,13 +381,13 @@ class TestTheExchange:
             fields = _refresh_fields((await _exchanged(
                 client, await _code(rid),
             ))["refresh_token"])
-        async with get_session_factory()() as session:
+        async with owner_session_factory()() as session:
             await session.execute(text(
                 "UPDATE oauth_signing_keys SET activated_at = clock_timestamp()"
                 " - :age WHERE state = 'current'",
             ).bindparams(bindparam("age", KEY_LIFETIME, type_=Interval())))
             await session.commit()
-        async with get_session_factory()() as changing:
+        async with owner_session_factory()() as changing:
             await keep_keys(changing)
             asked = asyncio.create_task(_post(client, "/token", fields))
             await _until_waiting(1)
@@ -405,7 +405,7 @@ class TestTheExchange:
         the first holds, then finds it taken."""
         rid = await _person()
         code = await _code(rid)
-        factory = get_session_factory()
+        factory = owner_session_factory()
         async with factory() as holder:
             await holder.execute(text(
                 "DELETE FROM oauth_authorization_codes WHERE key_hash = :k",
@@ -685,7 +685,7 @@ class TestTheRefresh:
         """Mt17. A token left of a connection revoked (a refresh that raced
         the revocation leaves one) refreshes nothing."""
         _, given = await _connected(client)
-        async with get_session_factory()() as session:
+        async with owner_session_factory()() as session:
             await session.execute(text(
                 "UPDATE oauth_connections SET revoked_at = now()",
             ))
@@ -700,7 +700,7 @@ class TestTheRefresh:
         _, tokens_given = await _connected(client)
         token = tokens_given["refresh_token"]
         if given == "dead":
-            async with get_session_factory()() as session:
+            async with owner_session_factory()() as session:
                 await session.execute(text(
                     "UPDATE oauth_refresh_tokens SET created_at = created_at -"
                     " interval '31 days', expires_at = expires_at -"
@@ -728,7 +728,7 @@ class TestTheRefresh:
             redirect_uri=_CALLBACK, resource=None, door=_DOOR, issuer=_ISSUER,
         )
         assert isinstance(first, tokens.Issued)
-        async with get_session_factory()() as holder:
+        async with owner_session_factory()() as holder:
             await holder.execute(text(
                 "SELECT id FROM oauth_connections FOR NO KEY UPDATE",
             ))
@@ -759,7 +759,7 @@ class TestTheRefresh:
             redirect_uri=_CALLBACK, resource=None, door=_DOOR, issuer=_ISSUER,
         )
         assert isinstance(first, tokens.Issued)
-        async with get_session_factory()() as holder:
+        async with owner_session_factory()() as holder:
             await holder.execute(text(
                 "SELECT id FROM oauth_connections FOR NO KEY UPDATE",
             ))
@@ -865,7 +865,7 @@ async def _refresh(token: str) -> tokens.Issued | tokens.Refused:
 
 async def _until_waiting(count: int) -> None:
     """Until `count` sessions wait for a lock (pg_stat_activity)."""
-    async with get_session_factory()() as watcher:
+    async with owner_session_factory()() as watcher:
         for _ in range(200):
             waiting = await watcher.scalar(text(
                 "SELECT count(*) FROM pg_stat_activity WHERE datname ="
@@ -943,7 +943,7 @@ class TestTheRows:
     async def _connection(self, **fields: Any) -> UUID:
         cid = uuid4()
         values = {"scopes": ["read"], "revoked": None, **fields}
-        async with get_session_factory()() as session:
+        async with owner_session_factory()() as session:
             await session.execute(text(
                 "INSERT INTO oauth_connections (id, recipient_id, client_id,"
                 " scopes, created_at, revoked_at) VALUES (:id, :rid, 'c',"
@@ -956,7 +956,7 @@ class TestTheRows:
         self, cid: UUID, key: str, *, days: int = 30, age: int = 0,
         used: str | None = None,
     ) -> None:
-        async with get_session_factory()() as session:
+        async with owner_session_factory()() as session:
             await session.execute(text(
                 "INSERT INTO oauth_refresh_tokens (key_hash, connection_id,"
                 " created_at, expires_at, used_at) VALUES (:key, :cid,"
@@ -985,7 +985,7 @@ class TestTheRows:
         with pytest.raises(IntegrityError, match="ck_oauth_connections_scopes"):
             await self._connection(scopes=[])
         with pytest.raises(IntegrityError, match="ck_oauth_connections_revoked"):
-            async with get_session_factory()() as session:
+            async with owner_session_factory()() as session:
                 await session.execute(text(
                     "UPDATE oauth_connections SET revoked_at = created_at -"
                     " interval '1 second' WHERE id = :id",
@@ -993,6 +993,7 @@ class TestTheRows:
                 await session.commit()
         assert len(await _rows("oauth_connections")) == 1
 
+    @pytest.mark.other_process("comms-worker")
     async def test_the_purge(self) -> None:
         """Mt15. The worker deletes the tokens past their time, used or
         not; the live ones stay, used or not."""
