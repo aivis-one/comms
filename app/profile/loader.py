@@ -262,6 +262,7 @@ from app.profile.oauth import (
     OAuthGrants,
     OAuthTexts,
     grants_problems,
+    missing_texts,
     oauth_texts_problems,
     page_problems,
     texts_problems,
@@ -1241,10 +1242,12 @@ _FIELDS: dict[str, _Field] = {
         ),
         convert=_duration_value,
     ),
-    # Size limit, in characters of the body. The ceiling is the width
-    # the body already has (MAX_BODY_LEN): a type may tighten it, never
-    # widen it past the column. Applied (H1) at intake: a longer body
-    # is refused there (app/engine/service.py create_notification).
+    # Size limit, in characters of the body. The ceiling is the profile
+    # contract's own `maximum` (R-E2: the keyword a validator of the
+    # product applies), the same number as the width the body already
+    # has (MAX_BODY_LEN): a type may tighten it, never widen it past the
+    # column. Applied (H1) at intake: a longer body is refused there
+    # (app/engine/service.py create_notification).
     "max_body_chars": _Field(
         check=_int_in_range(
             number(_MAX_BODY, "minimum"), number(_MAX_BODY, "maximum"),
@@ -1376,6 +1379,23 @@ def parse_profile(
                         f"{OAUTH_KEY}.{SCOPES}.{right}: no right of "
                         f"{_TYPES_FILE} {OAUTH_KEY}.{SCOPES}",
                     ))
+        # The page in every language of the profile (R-E2), once it is in
+        # one: the rule of the sheets ("every language of the profile has
+        # every type"), so that `comms validate`, which knows no
+        # LANGUAGES, refuses what the start would refuse for whichever of
+        # them an instance holds. No text in any language asks nothing:
+        # a set of texts may bring them (TEMPLATES_TEXTS_DIR), held to
+        # LANGUAGES at the start (texts_coverage_problems).
+        if texts.oauth_texts:
+            for language, key in missing_texts(
+                texts.oauth_texts, sorted(raw.templates_by_locale),
+                grants.scopes,
+            ):
+                violations.append(Violation(
+                    f"{raw.templates_label}/{language}.yaml", OAUTH_KEY, key,
+                    f"{OAUTH_KEY}.{key} is missing -- the page of the AI "
+                    f"clients' door is in every language of the profile",
+                ))
     _raise_if_any(violations)
     return Profile(
         types=declared, templates=texts.templates,

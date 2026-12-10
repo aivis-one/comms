@@ -134,6 +134,36 @@ class TestTheCoverage:
             line.startswith("TEMPLATES_TEXTS_DIR/ru.yaml: oauth.") for line in found
         )
 
+    def test_a_language_of_the_profile_without_the_page(
+        self, tmp_path: Path,
+    ) -> None:
+        """R-E2. The page in en and not in ru of the profile itself: every
+        key and every right of ru named -- by `comms validate --profile`
+        as by the start, one rule of the loader. LANGUAGES is not asked:
+        the machine's container holds nothing of the instance; the
+        profile's own languages are."""
+        root = make_profile(tmp_path / "p", VELO, {"en": page_texts("en")})
+        keys = [*PAGE_TEXTS, *(f"scopes.{right}" for right in VELO_SCOPES)]
+        expected = {
+            f"templates/ru.yaml: oauth.{key} is missing -- the page of the "
+            f"AI clients' door is in every language of the profile"
+            for key in keys
+        }
+        found = _door(validate_profile(root))
+        assert set(found) == expected and len(found) == len(keys), found
+        with pytest.raises(ProfileError) as caught:
+            load_profile(FileProfileSource(root))
+        assert expected <= set(caught.value.findings)
+
+    def test_a_profile_whose_page_comes_apart_asks_nothing(
+        self, tmp_path: Path,
+    ) -> None:
+        """R-E2, the other side: the section and no text of the page in any
+        language of the profile -- a set of texts may bring them
+        (TEMPLATES_TEXTS_DIR), held to LANGUAGES at the start."""
+        root = make_profile(tmp_path / "p", VELO)
+        assert _door(validate_profile(root)) == ()
+
     def test_a_set_without_the_door_asks_nothing(self, tmp_path: Path) -> None:
         """A set may serve a product without the door."""
         assert _set_findings(tmp_path, {}, _LANGUAGES) == ()
@@ -149,10 +179,12 @@ class TestTheCoverage:
             {language: page_texts(language) for language in _LANGUAGES},
         )
         found = _door(validate_profile(root, texts, languages=_LANGUAGES))
+        # Since R-E2 the load names it, by the profile's rule over the
+        # set's languages, before the coverage of LANGUAGES is asked.
         assert found == tuple(
             f"TEMPLATES_TEXTS_DIR/{language}.yaml: oauth.scopes.export is "
             f"missing -- the page of the AI clients' door is in every language "
-            f"of LANGUAGES"
+            f"of the profile"
             for language in _LANGUAGES
         )
 
@@ -195,10 +227,33 @@ class TestTheCoverage:
                 install_profile_from_settings()
         finally:
             registry.reset()
+        # Since R-E2 the profile's own rule says it first, at its load --
+        # the one `comms validate` says too (was the LANGUAGES coverage's
+        # line, after the load).
         assert caught.value.findings == (
             "templates/ru.yaml: oauth.title is missing -- the page of the AI "
-            "clients' door is in every language of LANGUAGES",
+            "clients' door is in every language of the profile",
         )
+
+    def test_a_language_the_profile_has_not_is_the_starts_alone(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """R-E2, what `comms validate` cannot see: LANGUAGES holds ru, the
+        profile has no ru at all -- the start alone names it."""
+        root = make_profile(tmp_path / "p", VELO, {"en": page_texts("en")})
+        (root / "templates" / "ru.yaml").unlink()
+        assert _door(validate_profile(root)) == ()
+        monkeypatch.setattr(settings, "templates_dir", str(root))
+        monkeypatch.setattr(settings, "templates_texts_dir", "")
+        monkeypatch.setattr(settings, "languages", "en,ru")
+        monkeypatch.setattr(settings, "oauth_enabled", "true")
+        try:
+            with pytest.raises(ProfileError) as caught:
+                install_profile_from_settings()
+        finally:
+            registry.reset()
+        assert "templates/ru.yaml: oauth.title is missing -- the page of the AI " \
+            "clients' door is in every language of LANGUAGES" in caught.value.findings
 
 
 _PAGE = (

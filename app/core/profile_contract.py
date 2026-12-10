@@ -13,12 +13,17 @@
 # columns whose width is a field's bound (app/core/constants.py) take
 # them from here.
 #
-# A NUMBER THE EVENT CONTRACT ALREADY HOLDS is not written twice. A
-# length that is the same string's -- a type key is a request's `type` --
-# is a `$ref` into events.schema.json; a number of it in another role --
-# the ceiling of max_body_chars is a request's body length -- is named by
-# the profile's own key `x-boundFrom` {keyword: "<file>#<pointer>"}, and
-# read here through it (bound).
+# THE SCHEMA SAYS WHAT THE LOADER DOES (R-E2): a bound a keyword of JSON
+# Schema holds -- `maximum`, `maxLength`, `pattern`, `default` -- is the
+# node's own keyword, the one a validator of the product applies, and
+# the loader reads that very keyword (bound refuses to look it up
+# elsewhere). A length that is the same string's as one of the event
+# contract -- a type key is a request's `type` -- is a `$ref` into
+# events.schema.json; the ceiling of max_body_chars is written in the
+# profile itself, the same number as a request's body length. Only a
+# key of comms' own (`x-...`), which no validator applies, may be named
+# in another place by `x-boundFrom` {keyword: "<file>#<pointer>"}: the
+# ceiling of a duration, the bytes of a letter's HTML.
 #
 # READ AT IMPORT, ONCE, as the event contract is (app/core/contract.py):
 # a file that is missing or no JSON object refuses the import, so no
@@ -85,8 +90,11 @@ def record_field(name: str) -> dict[str, Any]:
 
 def bound(node: dict[str, Any], keyword: str) -> Any:
     """A keyword of a node -- `maximum`, `default`, `x-maxDays`, ... --:
-    its own value, or the one its x-boundFrom names in another place."""
-    if keyword in node:
+    its own value; a key of comms' own (`x-...`) the node does not hold,
+    the one its x-boundFrom names in another place. A keyword of JSON
+    Schema is the node's own or a KeyError: the loader holds no bound a
+    validator of the product would not apply."""
+    if keyword in node or not keyword.startswith("x-"):
         return node[keyword]
     return _target(node["x-boundFrom"][keyword])
 

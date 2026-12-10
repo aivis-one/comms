@@ -88,6 +88,42 @@ def _launch(profile: Path) -> subprocess.CompletedProcess[str]:
     )
 
 
+def _module(profile: Path) -> subprocess.CompletedProcess[str]:
+    """`python -m app.cli validate --profile <dir>` in the same container:
+    the module runs as the launcher does (R-E2)."""
+    return subprocess.run(
+        [sys.executable, "-m", "app.cli", "validate", "--profile", str(profile)],
+        env={
+            "PATH": os.environ.get("PATH", ""),
+            "PYTHONPATH": str(_REPO),
+            "TEMPLATES_DIR": str(profile),
+        },
+        cwd=_REPO, capture_output=True, text=True, timeout=60, check=False,
+    )
+
+
+class TestTheModule:
+    """R-E2: `python -m app.cli` is the command `bin/comms` is -- the same
+    exit and the same lines; a module that only imports says 0 of every
+    profile."""
+
+    def test_a_bad_profile_is_refused_as_by_the_launcher(
+        self, tmp_path: Path,
+    ) -> None:
+        root = _copy(tmp_path)
+        _rewrite(root, "ru", {"unit_presented": None})
+        by_module, by_launcher = _module(root), _launch(root)
+        assert by_module.returncode == 1, by_module.stderr
+        assert (by_module.stdout, by_module.stderr) == (
+            by_launcher.stdout, by_launcher.stderr,
+        )
+
+    def test_the_pair_a_good_one_is_good(self) -> None:
+        done = _module(FIXTURE_PROFILE_DIR)
+        assert (done.returncode, done.stderr) == (0, ""), done.stderr
+        assert done.stdout == _launch(FIXTURE_PROFILE_DIR).stdout
+
+
 class TestAsTheMachineRunsIt:
     """V2: a validator that built the settings would refuse every profile
     in the machine's container (`DATABASE_URL is required`)."""

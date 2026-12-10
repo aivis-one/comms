@@ -6,7 +6,7 @@
   "x-maxExpandedNodes": 100000,
   "$defs": {
     "typesFile": {
-      "description": "`types.yaml`: the schema version, the types, and the section `oauth` (optional). A key of the reserved x- namespace is tolerated and dropped; any other key refuses the start, named. comms' own types: every profile declares the chat types comms emits -- `msg.participant_message`, `msg.support_message`, `msg.thread_closed` -- each with a category, or chat notifications could not be muted; with the option `login_email` on, the type `login.email_code` -- the letter of a sign-in code -- is declared with `channels: [email]`, `lane: interactive`, no `address_target`, and an email `subject` and `body` in every language of the instance's LANGUAGES. No value of the profile and no template text holds a domain literal (`http://`, `https://`, `t.me`, `telegram.org`, `telegram.me`): addresses come from the deploy and are assembled at the send; the HTML of a letter's frame and its strings carry their own `https:` and `mailto:` addresses.",
+      "description": "`types.yaml`: the schema version, the types, and the section `oauth` (optional). Read as YAML: `version` is the integer 2 (not `2.0`), and a type key is a string (`5:` is no key). A key of the reserved x- namespace is tolerated and dropped; any other key refuses the start, named. comms' own types: every profile declares the chat types comms emits -- `msg.participant_message`, `msg.support_message`, `msg.thread_closed` -- each with a category, or chat notifications could not be muted; with the option `login_email` on, the type `login.email_code` -- the letter of a sign-in code -- is declared with `channels: [email]`, `lane: interactive`, no `address_target`, and an email `subject` and `body` in every language of the instance's LANGUAGES. No value of the profile and no template text holds a domain literal (`http://`, `https://`, `t.me`, `telegram.org`, `telegram.me`): addresses come from the deploy and are assembled at the send; the HTML of a letter's frame and its strings carry their own `https:` and `mailto:` addresses.",
       "x-fileName": "types.yaml",
       "type": "object",
       "required": ["version", "types"],
@@ -30,7 +30,7 @@
       "additionalProperties": false
     },
     "typeRecord": {
-      "description": "A type: a closed record -- the fields below and keys of the reserved x- namespace, nothing else; any other key refuses the start, named, with the list of the fields. Every field is optional; one not declared takes its `default` (or the deploy's setting the field names). A type whose `channels` is exactly [llm] is of the llm kind: a model, not a person -- the fields that concern a person are refused on it, `llm_sets` is required on it, and the llm fields are refused on any other type.",
+      "description": "A type: a closed record -- the fields below and keys of the reserved x- namespace, nothing else; any other key refuses the start, named, with the list of the fields. The record is read as YAML: an integer field takes an integer -- `2.0`, a float of YAML, is refused, though JSON counts it an integer; a field the deploy bounds -- `retry_backoff_seconds` by NOTIFICATION_RETRY_BACKOFF_MAX_SECONDS, `answer_keep` by NOTIFICATION_RETENTION_DAYS -- is held to it by `comms validate` and the start, not by this schema. Every field is optional; one not declared takes its `default` (or the deploy's setting the field names). A type whose `channels` is exactly [llm] is of the llm kind: a model, not a person -- the fields that concern a person are refused on it, `llm_sets` is required on it, and the llm fields are refused on any other type.",
       "type": ["object", "null"],
       "properties": {
         "category": {
@@ -89,13 +89,11 @@
           "maximum": 86400
         },
         "max_body_chars": {
-          "description": "The longest body a request of the type may carry, in characters; a longer one is refused at intake. At most the bound of a request's body (x-boundFrom), which is also the default. Not on an llm type.",
+          "description": "The longest body a request of the type may carry, in characters; a longer one is refused at intake. Its maximum, which is also the default, is the same number as the bound of a request's body (events.schema.json notification_request.body maxLength).",
           "type": "integer",
           "minimum": 1,
-          "x-boundFrom": {
-            "maximum": "events.schema.json#/$defs/events/notification_request/properties/body/maxLength",
-            "default": "events.schema.json#/$defs/events/notification_request/properties/body/maxLength"
-          }
+          "maximum": 5000,
+          "default": 5000
         },
         "llm_sets": {
           "description": "The llm kind only, required there: the names of the instance's key sets (LLM_KEY_SETS) the model call goes through, in order -- the next one on a transport failure only. A name the instance does not define refuses the start.",
@@ -156,18 +154,18 @@
       "enum": ["email", "in_app", "llm", "telegram"]
     },
     "duration": {
-      "description": "A duration literal: a positive whole number and one unit -- seconds, minutes, hours, days (x-durationUnits gives each in seconds): `30s`, `15m`, `24h`, `7d`; no fraction, no compound form, no bare number. At most x-maxDays days (x-boundFrom: the ceiling of a request's scheduled_at).",
+      "description": "A duration literal: a positive whole number and one unit -- seconds, minutes, hours, days (x-durationUnits gives each in seconds): `30s`, `15m`, `24h`, `7d`; no fraction, no compound form, no bare number, nothing after the unit. Not more than x-maxDays days (3650: the ceiling of a request's scheduled_at, x-boundFrom) in any unit -- `87601h` is longer; the pattern does not hold the ceiling, `comms validate` refuses a longer one.",
       "type": "string",
-      "pattern": "^([1-9][0-9]*)([smhd])$",
+      "pattern": "^([1-9][0-9]*)([smhd])(?!\\n)$",
       "x-durationUnits": {"s": 1, "m": 60, "h": 3600, "d": 86400},
       "x-boundFrom": {
         "x-maxDays": "events.schema.json#/$defs/events/notification_request/properties/scheduled_at/x-maxDaysAhead"
       }
     },
     "templatesFile": {
-      "description": "`templates/<language>.yaml`, one file per language (a code of the instance's LANGUAGES): the sheets of the types by channel, and the sections `email_frame` and `oauth` of no type. Without `templates/` the letters come as the request writes them. A type with a sheet in one language of the profile has a sheet in each; at the start, the instance's default language must have templates. A field the sheet has wins over the request's `title`/`body`; one it does not have is the request's. A text that is blank is refused -- leave the field out. An entry of `templates/` that is not a `<language>.yaml` file is refused; a hidden one is skipped. The same form is the set of texts given apart (TEMPLATES_TEXTS_DIR), checked by `comms validate --texts <dir>`.",
+      "description": "`templates/<language>.yaml`, one file per language (a code of the instance's LANGUAGES): the sheets of the types by channel, and the sections `email_frame` and `oauth` of no type. Without `templates/` the letters come as the request writes them. A type with a sheet in one language of the profile has a sheet in each; at the start, the instance's default language must have templates. A field the sheet has wins over the request's `title`/`body`; one it does not have is the request's. A text that is blank is refused -- leave the field out. A sheet of a type `types.yaml` does not declare is refused. An empty file, or one of comments alone, is a language with no sheet. An entry of `templates/` that is not a `<language>.yaml` file is refused; a hidden one is skipped. The same form is the set of texts given apart (TEMPLATES_TEXTS_DIR), checked by `comms validate --texts <dir>`.",
       "x-directory": "templates",
-      "type": "object",
+      "type": ["object", "null"],
       "propertyNames": {"$ref": "events.schema.json#/$defs/events/notification_request/properties/type"},
       "properties": {
         "email_frame": {"$ref": "#/$defs/frameStrings"},
@@ -239,7 +237,7 @@
       "additionalProperties": false
     },
     "oauthTexts": {
-      "description": "The section `oauth` of a sheet: the texts of the AI clients' page in that language -- each one required with the option on, in every language -- and the text of each right under `scopes`. A text is not blank, takes no format, and may name only the names of x-placeholders.",
+      "description": "The section `oauth` of a sheet: the texts of the AI clients' page in that language -- each one required with the option on, in every language of the instance's LANGUAGES -- and the text of each right under `scopes`. Given in one language of the profile, the texts of the page and of every right are given in each of its languages (`comms validate` and the start refuse the others); a profile with none -- its texts given apart (TEMPLATES_TEXTS_DIR) -- is held to LANGUAGES at the start alone. A text is not blank, takes no format, and may name only the names of x-placeholders.",
       "type": "object",
       "properties": {
         "title": {"type": "string"},

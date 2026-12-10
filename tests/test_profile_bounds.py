@@ -46,6 +46,7 @@
 #      start refused (TestTheStart)
 # =============================================================================
 
+import re
 import shutil
 import subprocess
 import sys
@@ -426,6 +427,9 @@ _TAG_TEXT = {
 }
 
 
+_PAGE_KEYS = [key for key in profile_def("oauthTexts")["properties"] if key != "scopes"]
+
+
 def _frame(inner: str = "") -> str:
     return f"<html><body>{{content}}{inner}</body></html>"
 
@@ -565,13 +569,23 @@ class TestTheTextsAndTheFrames:
             "scopes": ["read"], "roles": {"user": ["read"]}, "not_a_key": 1,
         }}), "'not_a_key'")
 
-    @pytest.mark.parametrize("key", [
-        key for key in profile_def("oauthTexts")["properties"] if key != "scopes"
-    ])
+    @pytest.mark.parametrize("key", _PAGE_KEYS)
     def test_every_text_of_the_page_is_taken(self, tmp_path: Path, key: str) -> None:
+        """Every key of the file, its text naming what the file lets it --
+        the page whole, in every language of the profile (R-E2)."""
         client = profile_def("oauthTexts")["x-placeholders"][0]
+        texts: dict[str, Any] = {name: "x" for name in _PAGE_KEYS}
+        texts[key] = f"x {{{client}}}"
+        texts["scopes"] = {"read": "reads"}
         _taken(_profile(tmp_path / "p", top=_oauth(["read"], {"user": ["read"]}),
-                        oauth_texts={key: f"x {{{client}}}"}))
+                        oauth_texts=texts))
+
+    def test_a_text_missing_in_a_language_is_refused(self, tmp_path: Path) -> None:
+        """R-E2: the page given, one key short in every language -- named."""
+        texts: dict[str, Any] = {name: "x" for name in _PAGE_KEYS[1:]}
+        texts["scopes"] = {"read": "reads"}
+        _refused(_profile(tmp_path / "p", top=_oauth(["read"], {"user": ["read"]}),
+                          oauth_texts=texts), f"oauth.{_PAGE_KEYS[0]} is missing")
 
     def test_a_text_outside_the_page_is_refused(self, tmp_path: Path) -> None:
         _refused(_profile(tmp_path / "p", top=_oauth(["read"], {"user": ["read"]}),
@@ -591,6 +605,32 @@ class TestTheTextsAndTheFrames:
     def test_a_name_outside_the_page_is_refused(self, tmp_path: Path) -> None:
         _refused(_profile(tmp_path / "p", top=_oauth(["read"], {"user": ["read"]}),
                           page=_page("<p>{not_named}</p>")), "{not_named}")
+
+
+class TestWhatTheSchemaSays:
+    """R-E2: a validator of the product applies the schema's own keywords
+    -- `pattern` by a search, as JSON Schema says --, and they say what
+    the loader does."""
+
+    def test_a_trailing_newline_is_no_duration(self, tmp_path: Path) -> None:
+        pattern = profile_def("duration")["pattern"]
+        assert re.search(pattern, "15m") is not None
+        assert re.search(pattern, "15m\n") is None
+        _refused(_profile(tmp_path / "p", {**_PERSON_BASE, "expires_after": "15m\n"}),
+                 "`expires_after`")
+
+    def test_an_empty_file_of_sheets_is_taken(self, tmp_path: Path) -> None:
+        """A language file with nothing in it -- empty, or a comment -- is a
+        language with no sheet: the loader takes it, and the schema's form
+        of the file is an object or null."""
+        root = tmp_path / "p"
+        shutil.copytree(_FIXTURE, root)
+        for sheet in (root / "templates").glob("*.yaml"):
+            sheet.unlink()
+        (root / "templates" / "en.yaml").write_text("", encoding="utf-8")
+        (root / "templates" / "ru.yaml").write_text("# none yet\n", encoding="utf-8")
+        with checked_against(_DEPLOY):
+            load_profile(FileProfileSource(root))
 
 
 class TestTheNodesOfAFile:

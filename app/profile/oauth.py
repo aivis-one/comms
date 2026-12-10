@@ -265,37 +265,49 @@ def page_problems(frame: str) -> list[str]:
     return problems
 
 
-def oauth_texts_problems(
+def missing_texts(
     texts: Mapping[str, OAuthTexts],
     languages: Sequence[str],
     scopes: Sequence[str] | None,
-    label: str,
-) -> list[str]:
-    """What the texts of the page miss for `languages`: every key of the
-    page and the text of every right of `scopes` -- the profile's -- in
-    each language. `scopes` None: no profile (`comms validate --texts`):
-    the texts of the rights that any language has, in each; and texts
-    with no section anywhere ask nothing -- a set may serve a product
-    without the door. One problem per language and key. The one rule of
-    the start and of `comms validate --languages`."""
+) -> list[tuple[str, str]]:
+    """What the texts of the page miss for `languages`: (language, key) of
+    every key of the page and of the text of every right of `scopes` --
+    the profile's -- that a language lacks. `scopes` None: no profile
+    (`comms validate --texts`): the texts of the rights that any language
+    has, in each; and texts with no section anywhere ask nothing -- a set
+    may serve a product without the door."""
     if scopes is None and not texts:
         return []
     rights = sorted(
         set(scopes) if scopes is not None
         else {right for each in texts.values() for right in each.scopes}
     )
-    problems: list[str] = []
+    missing: list[tuple[str, str]] = []
     for language in languages:
         given = texts.get(language, OAuthTexts())
-        missing = [key for key in PAGE_TEXTS if key not in given.page] + [
-            f"{SCOPES}.{right}" for right in rights if right not in given.scopes
+        missing += [
+            (language, key) for key in PAGE_TEXTS if key not in given.page
+        ] + [
+            (language, f"{SCOPES}.{right}")
+            for right in rights if right not in given.scopes
         ]
-        problems += [
-            f"{label}/{language}.yaml: {OAUTH_KEY}.{key} is missing -- the "
-            f"page of the AI clients' door is in every language of LANGUAGES"
-            for key in missing
-        ]
-    return problems
+    return missing
+
+
+def oauth_texts_problems(
+    texts: Mapping[str, OAuthTexts],
+    languages: Sequence[str],
+    scopes: Sequence[str] | None,
+    label: str,
+) -> list[str]:
+    """What the texts of the page miss for `languages` (missing_texts),
+    one problem per language and key. The one rule of the start and of
+    `comms validate --languages`, for LANGUAGES."""
+    return [
+        f"{label}/{language}.yaml: {OAUTH_KEY}.{key} is missing -- the "
+        f"page of the AI clients' door is in every language of LANGUAGES"
+        for language, key in missing_texts(texts, languages, scopes)
+    ]
 
 
 def rights_of(roles: Iterable[str], door: OAuthDoor | None) -> frozenset[str]:

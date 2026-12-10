@@ -332,3 +332,9 @@ def main(
         return 1
     print(value)
     return 0
+
+
+# `python -m app.cli ...` is the command `comms ...` is (bin/comms): the
+# same exit, so a refusal is never a silent 0 (R-E2).
+if __name__ == "__main__":
+    raise SystemExit(main())
