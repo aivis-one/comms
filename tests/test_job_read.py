@@ -145,7 +145,9 @@ class TestGrid:
         assert body["job"] is None
         (item,) = body["intake"]
         assert item["outcome"] == IntakeOutcomeClass.REJECTED_AT_INTAKE
-        assert "no_such_type" in item["reason"]
+        # The refusal names the field, never the value sent (R-D).
+        assert "field 'type'" in item["reason"]
+        assert "no_such_type" not in item["reason"]
         assert item["notification_id"] is None
         for tail in ("/deliveries", "/path"):
             assert (await _read(bare_client, key, tail)).status_code == 404
