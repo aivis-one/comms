@@ -124,7 +124,11 @@ class TestResolveStage:
     async def test_resolve_is_idempotent(
         self, db_session: AsyncSession,
     ) -> None:
-        """Second resolve returns existing deliveries, creates nothing."""
+        """Second resolve creates nothing and returns nothing: the call
+        returns the deliveries IT created. It was right that a second
+        resolve creates nothing; its returning the job's existing
+        deliveries was a load of all of them on every attempt (R-D),
+        which nobody read -- so the rows are counted here instead."""
         await create_recipient(db_session)
         notification = await create_notification(
             db_session,
@@ -139,8 +143,13 @@ class TestResolveStage:
         second = await resolve_notification(db_session, notification)
 
         assert len(first) == 1
-        assert len(second) == 1
-        assert first[0].id == second[0].id
+        assert second == []
+        rows = list((await db_session.execute(
+            select(NotificationDelivery.id).where(
+                NotificationDelivery.notification_id == notification.id,
+            )
+        )).scalars())
+        assert rows == [first[0].id]
 
     async def test_no_targets_marks_no_recipients(
         self, db_session: AsyncSession,

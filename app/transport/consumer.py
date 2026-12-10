@@ -37,8 +37,9 @@
 #              _BACKOFF_DELAYS) -> ONE log line, event_dropped (_drop),
 #              and XACK. The line names the event's kind (a known kind,
 #              else "unknown"), the stage, the class and place of the
-#              refusal (pipeline_error_of -- never its text: a refusal
-#              quotes the values it refused) and the SHA-256 and length
+#              refusal (pipeline_error_of -- never its text: an
+#              exception met on the entry may quote the data it was
+#              reading) and the SHA-256 and length
 #              of the `data` bytes, by which the product finds the event
 #              in its outbox; nothing else of the entry.
 #   refused by class  a sync event late or repeated (ConflictError) ->
@@ -686,8 +687,10 @@ class StreamConsumer:
 
         The line holds the ADDRESS of the entry, never its letter nor a
         value of its fields: the kind (_kind_of), the stage, the class and
-        place of the refusal (pipeline_error_of -- a refusal's text quotes
-        the values it refused: an unknown event's name, a version), and
+        place of the refusal (pipeline_error_of -- not its text: a refusal
+        of comms names a field and never its value, but an exception met
+        on the entry, a defect of comms, may quote the data it was
+        reading), and
         the SHA-256 of the `data` bytes as the stream delivered them -- the
         digest a refusal at intake records (stream_fingerprint) -- with
         their length; both None when the entry has no `data`."""

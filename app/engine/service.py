@@ -446,9 +446,11 @@ async def record_intake_outcome(
 ) -> None:
     """Record a request that was not accepted, under its key.
 
-    The reason is redacted: it quotes the producer's input, and this
-    row outlives the event. A replay of the same bytes with the same
-    outcome records nothing new (unique index, migration 0012).
+    The reason names a field, never its value (a refusal's text) -- a
+    conflict's names the key, which the row carries anyway. It is
+    redacted all the same: this row outlives the event. A replay of the
+    same bytes with the same outcome records nothing new (unique index,
+    migration 0012).
     """
     statement = (
         pg_insert(IntakeOutcome)
@@ -906,8 +908,9 @@ async def create_notification(
     record = registry.record_of(type)
     if record is None:
         raise ValidationError(
-            f"Unregistered notification type: {type}. "
-            f"Registered: {', '.join(sorted(registry.registered_types()))}"
+            f"Unregistered notification type: field 'type' names none of "
+            f"them. Registered: "
+            f"{', '.join(sorted(registry.registered_types()))}"
         )
 
     _letter_by_kind(
@@ -1014,7 +1017,7 @@ async def create_notification(
         target_value = ""
     elif target_type is not None and target_type not in _VALID_TARGET_TYPES:
         raise ValidationError(
-            f"Invalid target_type: {target_type}. "
+            f"Invalid target_type: field 'target_type' names none of them. "
             f"Valid: {', '.join(sorted(_VALID_TARGET_TYPES))}"
         )
 
@@ -1029,24 +1032,22 @@ async def create_notification(
     # dead letter instead of a refusal under its key. --
     if scheduled_at > now + timedelta(days=MAX_DURATION_DAYS):
         raise ValidationError(
-            f"scheduled_at {scheduled_at.isoformat()} is more than "
-            f"{MAX_DURATION_DAYS} days ahead (now {now.isoformat()}): a job "
-            f"is scheduled at most {MAX_DURATION_DAYS} days ahead"
+            f"scheduled_at is more than {MAX_DURATION_DAYS} days ahead "
+            f"(now {now.isoformat()}): a job is scheduled at most "
+            f"{MAX_DURATION_DAYS} days ahead"
         )
 
     # -- Expiry: the envelope over the profile, the layer kept. --
     if expiry_at is not None:
         if expiry_at <= now:
             raise ValidationError(
-                f"expiry_at {expiry_at.isoformat()} has already passed "
-                f"(now {now.isoformat()}): the request could never be "
-                f"delivered in time"
+                f"expiry_at has already passed (now {now.isoformat()}): "
+                f"the request could never be delivered in time"
             )
         if expiry_at <= scheduled_at:
             raise ValidationError(
-                f"expiry_at {expiry_at.isoformat()} is not after "
-                f"scheduled_at {scheduled_at.isoformat()}: the request "
-                f"would expire before it becomes deliverable"
+                "expiry_at is not after scheduled_at: the request "
+                "would expire before it becomes deliverable"
             )
         expiry_layer = Layer.ENVELOPE
     else:
@@ -1168,8 +1169,12 @@ async def resolve_notification(
 ) -> list[NotificationDelivery]:
     """Expand notification targets into NotificationDelivery rows.
 
-    Idempotent: if deliveries already exist (PROCESSING retry),
-    skips resolve and returns existing deliveries.
+    Idempotent: if deliveries already exist (PROCESSING retry), skips
+    resolve and returns an empty list -- one EXISTS over the job's
+    deliveries, none of them loaded. Every attempt of a job calls this,
+    and a job in portions takes thousands of attempts: a load of all its
+    deliveries here cost each of them seconds at 50 000 recipients, the
+    job's row and a connection held meanwhile.
 
     MUTE GATING (Phase 2): recipients who muted the notification
     type's category are dropped HERE, before deliveries exist -- no
@@ -1193,22 +1198,20 @@ async def resolve_notification(
         notification: The notification to resolve.
 
     Returns:
-        List of NotificationDelivery objects (created or existing).
+        The NotificationDelivery objects this call created; none when the
+        job was resolved already.
     """
-    # -- Idempotency: check if already resolved --
-    existing_stmt = select(func.count()).where(
-        NotificationDelivery.notification_id == notification.id,
+    # -- Idempotency: resolved already? One probe of the job's deliveries
+    # (ix_notification_deliveries_notification_id), not a count of them. --
+    resolved = await session.scalar(
+        select(
+            exists().where(
+                NotificationDelivery.notification_id == notification.id,
+            ),
+        ),
     )
-    existing_result = await session.execute(existing_stmt)
-    existing_count = existing_result.scalar_one()
-
-    if existing_count > 0:
-        # Already resolved -- return existing deliveries.
-        stmt = select(NotificationDelivery).where(
-            NotificationDelivery.notification_id == notification.id,
-        )
-        result = await session.execute(stmt)
-        return list(result.scalars().all())
+    if resolved:
+        return []
 
     # -- A job of the llm kind (P5-1) has no audience: ONE delivery, on
     # its one channel, without a recipient -- no resolve over the sync

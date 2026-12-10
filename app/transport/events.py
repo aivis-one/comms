@@ -343,7 +343,7 @@ def _uuid(value: Any, field: str, event: str) -> UUID:
         return UUID(value)
     except ValueError as exc:
         raise ValidationError(
-            f"{event}: field {field!r} is not a valid uuid: {value!r}"
+            f"{event}: field {field!r} is not a valid uuid"
         ) from exc
 
 
@@ -358,7 +358,7 @@ def _datetime(value: Any, field: str, event: str) -> datetime:
         parsed = datetime.fromisoformat(value)
     except ValueError as exc:
         raise ValidationError(
-            f"{event}: field {field!r} is not valid iso8601: {value!r}"
+            f"{event}: field {field!r} is not valid iso8601"
         ) from exc
     if parsed.tzinfo is None:
         raise ValidationError(
@@ -883,7 +883,7 @@ def _validate_target(
         kinds = "user/group/all/address" if address else "user/group/all"
         raise ValidationError(
             f"{event}: target_type must be one of {kinds}, "
-            f"got {target_type!r}"
+            f"got a value of type {type(target_type).__name__}, none of them"
         )
     if isinstance(target_value, str) and len(target_value) > MAX_TARGET_VALUE_LEN:
         raise ValidationError(
@@ -905,7 +905,7 @@ def _validate_target(
     if target_value != "*":
         raise ValidationError(
             f'{event}: target_value must be "*" when target_type is '
-            f"all, got {target_value!r}"
+            f"all, got another value, of type {type(target_value).__name__}"
         )
     return str(target_type), "*"
 
@@ -988,7 +988,10 @@ def parse_event(fields: dict[Any, Any]) -> ParsedEvent:
 
     event = decoded[ENVELOPE_EVENT_FIELD]
     if event not in KNOWN_EVENTS:
-        raise ValidationError(f"envelope: unknown event {event!r}")
+        raise ValidationError(
+            f"envelope: unknown event: field {ENVELOPE_EVENT_FIELD!r} names "
+            f"none of {', '.join(sorted(KNOWN_EVENTS))}"
+        )
 
     data = load_event_data(decoded[ENVELOPE_DATA_FIELD], event)
     if event == EVENT_NOTIFICATION_REQUEST:
@@ -1043,8 +1046,8 @@ def _check_version(data: dict[str, Any], event: str) -> None:
         or version not in SUPPORTED_SCHEMA_VERSIONS
     ):
         raise ValidationError(
-            f"{event}: unsupported schema version {version!r} "
-            f"(supported: "
+            f"{event}: unsupported schema version: field 'v' holds a value "
+            f"of type {type(version).__name__}, none of the supported ("
             f"{sorted(SUPPORTED_SCHEMA_VERSIONS)}, strictly an "
             f"integer); a missing 'v' is a producer bug"
         )
