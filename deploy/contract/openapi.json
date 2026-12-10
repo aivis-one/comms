@@ -1227,7 +1227,7 @@
                 "type": "null"
               }
             ],
-            "description": "Why a request under the key was refused or conflicted, naming the field -- never its value; null on `accepted`.",
+            "description": "Why a request under the key was refused or conflicted, naming a field of the contract -- never a value nor a key of the product's; null on `accepted`.",
             "title": "Reason"
           },
           "received_at": {

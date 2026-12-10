@@ -104,7 +104,8 @@ class IntakeItem(BaseModel):
     outcome: IntakeOutcomeClass
     reason: str | None = Field(
         description="Why a request under the key was refused or conflicted, "
-        "naming the field -- never its value; null on `accepted`.",
+        "naming a field of the contract -- never a value nor a key of the "
+        "product's; null on `accepted`.",
     )
     received_at: str | None
     notification_id: str | None = Field(

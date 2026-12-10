@@ -56,7 +56,8 @@
 import json
 import math
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -85,7 +86,15 @@ from app.core.constants import (
     MAX_TYPE_KEY_LEN,
     MIN_TELEGRAM_ID,
 )
-from app.core.contract import EVENT_NAMES, ContractError, fields, number, prop, the
+from app.core.contract import (
+    EVENT_NAMES,
+    SCHEMA,
+    ContractError,
+    fields,
+    number,
+    prop,
+    the,
+)
 from app.core.email_address import EmailFlaw, email_address
 from app.core.exceptions import ValidationError
 from app.core.sanitize import exception_text
@@ -104,6 +113,9 @@ ENVELOPE_DATA_FIELD = "data"
 # The request id beside them (protocol 9.6): optional, read by the
 # consumer, never by the parser (THE FRAME, above).
 ENVELOPE_REQUEST_ID_FIELD = "request_id"
+# The fields of the entry the contract names (its root's properties): a
+# refusal names one of these, never another field of the entry (R-J).
+_ENVELOPE_FIELDS = frozenset(SCHEMA["properties"])
 
 EVENT_NOTIFICATION_REQUEST = "notification_request"
 EVENT_USER_UPSERTED = "user_upserted"
@@ -461,6 +473,24 @@ def load_event_data(text: str, event: str) -> dict[str, Any]:
     return data
 
 
+def _refuse_unknown(
+    where: str, given: Iterable[Any], allowed: AbstractSet[str],
+    hint: str = "",
+) -> None:
+    """Refuse the keys of a closed object that the contract does not
+    declare: how many, and the names allowed -- never the unknown names
+    themselves. A key the product sent is its data as much as a value
+    is ({"Ivan Petrov, HIV+": 1}), and a refusal under the key is written
+    down (R-J). `where` ends where the count goes: "<event>:" or
+    "<event>: email has"."""
+    count = sum(1 for key in given if key not in allowed)
+    if count:
+        raise ValidationError(
+            f"{where} {count} unknown field(s); allowed: "
+            f"{', '.join(sorted(allowed))}{hint}"
+        )
+
+
 def _defects(data: dict[str, Any]) -> Iterator[tuple[str, str]]:
     """Every thing in the data that comms cannot take, as (kind, the
     top-level field) -- kind "name", "string", "number" or "depth" -- in
@@ -498,21 +528,24 @@ def _first_defect(data: dict[str, Any]) -> tuple[str, str] | None:
 
 def check_event_data(data: dict[str, Any], event: str) -> None:
     """Refuse the first defect of the data (see above), naming the
-    top-level field, never the value. A field NAME that is itself a
-    string the database cannot store is not repeated: the reason is
-    written down too (a refusal under the key)."""
+    top-level field, never the value. A field the contract declares is
+    named; any other name is the product's data -- this runs before the
+    unknown fields are refused -- and is not repeated (R-J), nor is a
+    field NAME that is itself a string the database cannot store: the
+    reason is written down too (a refusal under the key)."""
     defect = _first_defect(data)
     if defect is None:
         return
     kind, name = defect
     if kind == "name":
         raise ValidationError(f"{event}: a field name is {UNSTORABLE}")
+    said = f"field {name!r}" if name in fields(event) else "an unknown field"
     if kind == "string":
-        raise ValidationError(f"{event}: field {name!r} is {UNSTORABLE}")
+        raise ValidationError(f"{event}: {said} is {UNSTORABLE}")
     if kind == "number":
-        raise ValidationError(f"{event}: field {name!r} holds {_NO_NUMBER}")
+        raise ValidationError(f"{event}: {said} holds {_NO_NUMBER}")
     raise ValidationError(
-        f"{event}: field {name!r} is nested deeper than {MAX_JSON_DEPTH} levels"
+        f"{event}: {said} is nested deeper than {MAX_JSON_DEPTH} levels"
     )
 
 
@@ -548,13 +581,7 @@ def validate_email_letter(
     """
     if not isinstance(letter, dict):
         raise ValidationError(f"{event}: email must be a JSON object")
-    unknown = sorted(str(k) for k in letter if k not in EMAIL_LETTER_LIMITS)
-    if unknown:
-        raise ValidationError(
-            f"{event}: email has unknown field(s) "
-            f"{', '.join(map(repr, unknown))}; allowed: "
-            f"{', '.join(sorted(EMAIL_LETTER_LIMITS))}"
-        )
+    _refuse_unknown(f"{event}: email has", letter, EMAIL_LETTER_LIMITS.keys())
     kept: dict[str, str] = {}
     for name, limit in EMAIL_LETTER_LIMITS.items():
         value = letter.get(name)
@@ -680,19 +707,21 @@ def validate_action_data(
                         f"non-empty strings"
                     )
                 if not _is_scalar(p_value):
+                    # The key is the product's, never said (R-J).
                     raise ValidationError(
-                        f"{event}: action_data.params[{p_key!r}] must "
-                        f"be a scalar (str/int/float/bool/null)"
+                        f"{event}: action_data.params: a parameter must "
+                        f"be a scalar (str/int/float/bool/null), got a "
+                        f"value of type {type(p_value).__name__}"
                     )
         else:
             # A template variable: must survive str.format_map into
             # user-facing text -- scalars only.
+            # The key is the product's, never said (R-J).
             if not _is_scalar(value):
                 raise ValidationError(
-                    f"{event}: action_data[{key!r}] is a template "
-                    f"variable and must be a scalar "
-                    f"(str/int/float/bool/null), got "
-                    f"{type(value).__name__}"
+                    f"{event}: action_data: a template variable must be "
+                    f"a scalar (str/int/float/bool/null), got a value of "
+                    f"type {type(value).__name__}"
                 )
     return action_data
 
@@ -728,13 +757,7 @@ def validate_llm_letter(
     """
     if not isinstance(letter, dict):
         raise ValidationError(f"{event}: llm must be a JSON object")
-    unknown = sorted(str(k) for k in letter if k not in LLM_LETTER_FIELDS)
-    if unknown:
-        raise ValidationError(
-            f"{event}: llm has unknown field(s) "
-            f"{', '.join(map(repr, unknown))}; allowed: "
-            f"{', '.join(sorted(LLM_LETTER_FIELDS))}"
-        )
+    _refuse_unknown(f"{event}: llm has", letter, LLM_LETTER_FIELDS)
     messages = _require(letter, "messages", f"{event}: llm")
     if not isinstance(messages, list) or not messages:
         raise ValidationError(
@@ -799,13 +822,7 @@ def validate_llm_audio(
     create_notification)."""
     if not isinstance(audio, dict):
         raise ValidationError(f"{event}: llm_audio must be a JSON object")
-    unknown = sorted(str(k) for k in audio if k not in LLM_AUDIO_FIELDS)
-    if unknown:
-        raise ValidationError(
-            f"{event}: llm_audio has unknown field(s) "
-            f"{', '.join(map(repr, unknown))}; allowed: "
-            f"{', '.join(sorted(LLM_AUDIO_FIELDS))}"
-        )
+    _refuse_unknown(f"{event}: llm_audio has", audio, LLM_AUDIO_FIELDS)
     url = _require(audio, "url", f"{event}: llm_audio")
     if not isinstance(url, str) or not url or len(url) > MAX_LLM_AUDIO_URL_LEN:
         raise ValidationError(
@@ -930,8 +947,9 @@ def _decode_entry(fields: dict[Any, Any]) -> dict[str, str]:
     request id's.
 
     The frame is UTF-8 (section 7); a byte that is not refuses the
-    ENTRY here, naming the field, so that it is dropped like any other
-    broken frame. A decode error left to escape would end the
+    ENTRY here, naming the field the contract names (any other field
+    of the entry is the product's, R-J), so that it is dropped like any
+    other broken frame. A decode error left to escape would end the
     consumer's process -- and the restart would replay the same entry
     from the pending list, forever (the poison-pill rule in
     app/transport/consumer.py).
@@ -946,10 +964,16 @@ def _decode_entry(fields: dict[Any, Any]) -> dict[str, str]:
         name = entry_field_name(key)
         if name == ENVELOPE_REQUEST_ID_FIELD:
             continue
+        # A field of the entry the contract does not name is the
+        # product's, never said (R-J); a name not UTF-8 is none of them.
         if not _is_utf8(key):
-            raise ValidationError(f"envelope: field name {name!r} is not UTF-8")
+            raise ValidationError("envelope: a field name is not UTF-8")
         if not _is_utf8(value):
-            raise ValidationError(f"envelope: field {name!r} is not UTF-8")
+            said = (
+                f"field {name!r}" if name in _ENVELOPE_FIELDS
+                else "an unknown field"
+            )
+            raise ValidationError(f"envelope: {said} is not UTF-8")
         decoded[name] = value.decode("utf-8") if isinstance(value, bytes) else value
     return decoded
 
@@ -1106,14 +1130,11 @@ def _parse_notification_request(
     # stack.
     check_event_data(data, event)
 
-    unknown = sorted(set(data) - _NOTIFICATION_REQUEST_FIELDS)
-    if unknown:
-        raise ValidationError(
-            f"{event}: unknown field(s) {', '.join(map(repr, unknown))}; "
-            f"allowed: {', '.join(sorted(_NOTIFICATION_REQUEST_FIELDS))}. "
-            f"The channel is chosen by the profile, per type -- a request "
-            f"never names it"
-        )
+    _refuse_unknown(
+        f"{event}:", data, _NOTIFICATION_REQUEST_FIELDS,
+        ". The channel is chosen by the profile, per type -- a request "
+        "never names it",
+    )
 
     # Type declaration is checked in the handler against the live
     # registry (create_notification); here only the string form.
@@ -1224,8 +1245,9 @@ def _parse_notification_request(
 
 # The closed field sets, the contract's. The membership events are
 # closed like every other (D1 / R4): an unknown field refuses the event
-# naming the field, so a producer sending a field comms ignores learns it
-# at once instead of believing it was read.
+# naming how many and the fields allowed -- never the unknown name, the
+# product's (R-J) -- so a producer sending a field comms ignores learns
+# it at once instead of believing it was read.
 _USER_UPSERTED_FIELDS = fields(EVENT_USER_UPSERTED)
 _USER_DELETED_FIELDS = fields(EVENT_USER_DELETED)
 _GROUP_CHANGED_FIELDS = fields(EVENT_GROUP_CHANGED)
@@ -1236,12 +1258,7 @@ _MIN_SNAPSHOT_VERSION = number(the("snapshotVersion"), "minimum")
 
 
 def _closed(data: dict[str, Any], allowed: frozenset[str], event: str) -> None:
-    unknown = sorted(set(data) - allowed)
-    if unknown:
-        raise ValidationError(
-            f"{event}: unknown field(s) {', '.join(map(repr, unknown))}; "
-            f"allowed: {', '.join(sorted(allowed))}"
-        )
+    _refuse_unknown(f"{event}:", data, allowed)
 
 
 def _version(data: dict[str, Any], event: str) -> int:
@@ -1377,14 +1394,11 @@ _REMINDER_CANCEL_FIELDS = fields(EVENT_REMINDER_CANCEL)
 def _parse_reminder_cancel(data: dict[str, Any]) -> ReminderCancel:
     event = EVENT_REMINDER_CANCEL
 
-    unknown = sorted(set(data) - _REMINDER_CANCEL_FIELDS)
-    if unknown:
-        raise ValidationError(
-            f"{event}: unknown field(s) {', '.join(map(repr, unknown))}; "
-            f"allowed: {', '.join(sorted(_REMINDER_CANCEL_FIELDS))}. "
-            f"The cancel matches the envelope `correlation` of the jobs, "
-            f"never a key of their action_data"
-        )
+    _refuse_unknown(
+        f"{event}:", data, _REMINDER_CANCEL_FIELDS,
+        ". The cancel matches the envelope `correlation` of the jobs, "
+        "never a key of their action_data",
+    )
 
     raw_types = _require(data, "types", event)
     if not isinstance(raw_types, list) or not raw_types:

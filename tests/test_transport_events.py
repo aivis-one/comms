@@ -259,7 +259,8 @@ class TestNotificationRequestSchema:
         profile's, and priority is not an envelope field comms may read
         -- so ANY value of either is refused, by name, under the key."""
         reason = _rejected(_request_data(**{field: value})).reason
-        assert f"unknown field(s) {field!r}" in reason
+        assert "1 unknown field(s)" in reason
+        assert repr(field) not in reason  # counted, never named (R-J)
         assert "chosen by the profile" in reason
 
     def test_type_longer_than_the_column_is_refused_here(self) -> None:
@@ -490,10 +491,11 @@ class TestReminderCancelSchema:
         subject -- a correlation key read from action_data -- no longer
         exists. A producer still sending the old pair must be told, not
         ignored (the same class as an unknown profile key)."""
-        with pytest.raises(ValidationError, match=f"unknown field.*{field}"):
+        with pytest.raises(ValidationError, match=r"1 unknown field\(s\)") as caught:
             parse_event(_envelope(
                 "reminder_cancel", self._cancel_data(**{field: "x"}),
             ))
+        assert field not in str(caught.value)  # counted, never named (R-J)
 
     def test_half_target_rejected(self) -> None:
         with pytest.raises(ValidationError, match="both target"):

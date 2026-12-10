@@ -191,13 +191,14 @@ class TestClosedMembershipEvents:
         ("event", "data"),
         [("group_changed", _GROUP), ("section_membership_changed", _SECTION)],
     )
-    def test_an_extra_field_refuses_naming_it(
+    def test_an_extra_field_refuses_without_naming_it(
         self, event: str, data: dict[str, Any],
     ) -> None:
         with pytest.raises(ValidationError) as caught:
             _event(event, {**data, "zq7extra": 1})
         message = str(caught.value)
-        assert "unknown field(s) 'zq7extra'" in message
+        assert "1 unknown field(s)" in message
+        assert "zq7extra" not in message  # counted, never named (R-J)
         assert message.startswith(f"{event}:")
 
     def test_the_regular_sets_are_accepted(self) -> None:

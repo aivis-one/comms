@@ -197,7 +197,8 @@ class TestChannelsFromTheProfile:
         assert "correlation" in request_fields
         rejected = parse_event(_entry(_data(channels=["in_app"])))
         assert isinstance(rejected, RejectedNotificationRequest)
-        assert "unknown field(s) 'channels'" in rejected.reason
+        assert "1 unknown field(s)" in rejected.reason
+        assert "'channels'" not in rejected.reason  # counted, never named
 
 
 # -----------------------------------------------------------------------------
@@ -340,7 +341,7 @@ class TestRejectedAtIntake:
         ({"correlation": ""}, "'correlation' must be a non-empty string"),
         ({"correlation": 17}, "'correlation' must be a non-empty string"),
         ({"correlation": "c" * (MAX_CORRELATION_LEN + 1)}, "exceeds 200"),
-        ({"priority": 1}, "unknown field(s) 'priority'"),
+        ({"priority": 1}, "1 unknown field(s); allowed: "),
         ({"expiry_at": "2020-01-01T00:00:00+00:00"}, "has already passed"),
         (
             # Inside the ceiling of scheduled_at (REV-8: 3650 days ahead);

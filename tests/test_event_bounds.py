@@ -12,7 +12,9 @@
 #     the bound is taken, one PAST it refused naming the field
 #     (TestEveryBoundOfTheFile);
 #   2 every field of an event's set in the file is taken, and a field
-#     outside it is refused naming it (TestTheClosedSets);
+#     outside it is refused -- counted, never named: its name is the
+#     product's (R-J); the PUT body's 422 names it, a class of its own
+#     (TestTheClosedSets);
 #   3 a contract that cannot be read refuses the start, and so does one
 #     whose events are not the ones comms parses (TestTheStart).
 #
@@ -21,7 +23,7 @@
 #
 # MUTATIONS these tests were written against (each turns one red):
 #   M1 a field removed from an event's set in the file -> the event
-#      carrying it refused naming the field (TestTheClosedSets, and every
+#      carrying it refused (TestTheClosedSets, and every
 #      bound case that carries it)
 #   M2 a literal in the parse that differs from the file's number
 #      (group_key max_len=99, the file 100) -> TestEveryBoundOfTheFile
@@ -283,6 +285,12 @@ def _taken(event: str, data: Any) -> None:
         assert isinstance(parsed, NotificationRequest), parsed
 
 
+def _rejected_reason(data: Any) -> str:
+    parsed = parse_event(_entry("notification_request", data))
+    assert isinstance(parsed, RejectedNotificationRequest), parsed
+    return parsed.reason
+
+
 def _refused(event: str, data: Any, field: str) -> None:
     if event == _PUT:
         with pytest.raises(BodyError) as body:
@@ -385,9 +393,22 @@ class TestTheClosedSets:
             _taken(event, data)
 
     @pytest.mark.parametrize("event", [*sorted(KNOWN_EVENTS), _PUT])
-    def test_a_field_outside_the_file_is_refused_naming_it(self, event: str) -> None:
+    def test_a_field_outside_the_file_is_refused(self, event: str) -> None:
+        """Counted, never named in a refusal of the stream (R-J): a key
+        the product sent is its data. The PUT body's 422 still names it
+        by its loc -- the API's echo, a class of its own."""
         data = dict(_SAMPLES[event][0], zz_not_in_the_file=1)
-        _refused(event, data, "zz_not_in_the_file")
+        if event == _PUT:
+            _refused(event, data, "zz_not_in_the_file")
+            return
+        _refused(event, data, "1 unknown field(s); allowed: ")
+        if event == "notification_request":
+            said = _rejected_reason(data)
+        else:
+            with pytest.raises(ValidationError) as caught:
+                parse_event(_entry(event, data))
+            said = str(caught.value)
+        assert "zz_not_in_the_file" not in said
 
 
 # ---------------------------------------------------------------------------

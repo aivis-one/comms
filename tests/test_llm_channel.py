@@ -642,7 +642,7 @@ class TestIntakeByKind:
             ),
             (
                 {"messages": [{"role": "user", "content": "x"}], "prompt": "x"},
-                "llm has unknown field(s) 'prompt'",
+                "llm has 1 unknown field(s)",
             ),
         ],
     )

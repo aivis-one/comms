@@ -20,6 +20,24 @@
 #                          TestUnderTheKey::test_a_parse_refusal
 #   M4  the ceiling of scheduled_at quotes the value again
 #                       -> TestUnderTheKey::test_an_intake_refusal
+#
+# R-J -- and never a KEY the contract does not declare. A key of a free
+# object (action_data, action_data.params, the entry's own fields) is the
+# product's data as much as a value is -- {"Ivan Petrov, HIV+": 1} -- and
+# so is an unknown key of a closed object. A refusal names a field of
+# deploy/contract/events.schema.json, the path down to the free object
+# and the role of the key there, how many keys are unknown and which are
+# allowed -- never the key.
+#   M5  a template variable's refusal names its key again
+#                       -> TestKeys (action_data), TestKeysUnderTheKey
+#   M6  a parameter's refusal names its key again
+#                       -> TestKeys (action_data.params)
+#   M7  the request's unknown fields are named again
+#                       -> TestKeys (the request)
+#   M8  check_event_data names a field the contract does not declare
+#                       -> TestKeys::test_a_defect_under_an_unknown_name
+#   M9  the envelope names an unknown field of the entry again
+#                       -> TestKeys::test_an_unknown_field_of_the_entry
 # =============================================================================
 
 import json
@@ -32,6 +50,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from structlog.testing import capture_logs
 
 from app.core.exceptions import ValidationError
+from app.core.storable import UNSTORABLE
 from app.engine.service import create_notification, intake_outcomes_for
 from app.transport.events import RejectedNotificationRequest, parse_event
 from app.transport.handlers import HandleResult, handle_event
@@ -219,3 +238,132 @@ class TestIntakeInProcess:
             )
         assert sent not in str(caught.value)
         assert "field 'target_type'" in str(caught.value)
+
+
+# -----------------------------------------------------------------------------
+# R-J -- the keys
+# -----------------------------------------------------------------------------
+
+KEY = "Ivan Petrov, HIV+"
+OTHER_KEY = "Maria Ivanova, oncology"
+
+
+def _llm(**extra: Any) -> dict[str, Any]:
+    return {"messages": [{"role": "user", "content": "x"}], **extra}
+
+
+def _audio(**extra: Any) -> dict[str, Any]:
+    return {"url": "https://h.example/a", "format": "wav", **extra}
+
+
+class TestKeys:
+    """Every place of the parse that named a key the contract does not
+    declare: the key NOT in the text -- the field of the contract, the
+    count or the role IS."""
+
+    @pytest.mark.parametrize(
+        ("overrides", "said"),
+        [
+            (
+                {"action_data": {KEY: [1]}},
+                "action_data: a template variable must be a scalar",
+            ),
+            (
+                {"action_data": {"params": {KEY: [1]}}},
+                "action_data.params: a parameter must be a scalar",
+            ),
+            ({KEY: 1}, "1 unknown field(s); allowed: "),
+            (
+                {"email": {"subject": "s", "text": "t", KEY: 1}},
+                "email has 1 unknown field(s); allowed: ",
+            ),
+            ({"llm": _llm(**{KEY: 1})}, "llm has 1 unknown field(s); allowed: "),
+            (
+                {"llm_audio": _audio(**{KEY: 1})},
+                "llm_audio has 1 unknown field(s); allowed: ",
+            ),
+        ],
+        ids=[
+            "action_data",
+            "action_data.params",
+            "the request",
+            "email",
+            "llm",
+            "llm_audio",
+        ],
+    )
+    def test_a_request_under_its_key(
+        self,
+        overrides: dict[str, Any],
+        said: str,
+    ) -> None:
+        reason = _rejected(_request(**overrides))
+        assert KEY not in reason
+        assert said in reason
+
+    def test_two_unknown_fields_are_counted(self) -> None:
+        """REPEAT: two unknown keys -- their number, neither of them."""
+        reason = _rejected(_request(**{KEY: 1, OTHER_KEY: 2}))
+        assert KEY not in reason and OTHER_KEY not in reason
+        assert "2 unknown field(s)" in reason
+
+    def test_a_defect_under_an_unknown_name(self) -> None:
+        """A value comms cannot store, under a key the contract does not
+        declare -- refused before the unknown field is: still no key."""
+        reason = _rejected(_request(**{KEY: "a\x00b"}))
+        assert KEY not in reason
+        assert f"an unknown field is {UNSTORABLE}" in reason
+
+    def test_a_defect_under_a_declared_name_is_named(self) -> None:
+        """The pair: a field of the contract is named."""
+        reason = _rejected(_request(correlation="a\x00b"))
+        assert f"field 'correlation' is {UNSTORABLE}" in reason
+
+    @pytest.mark.parametrize(
+        ("event", "data"),
+        [
+            (
+                "user_deleted",
+                {"v": 1, "recipient_id": str(uuid4()), "version": 1, KEY: 1},
+            ),
+            ("reminder_cancel", {"v": 1, "types": ["t"], "correlation": "c", KEY: 1}),
+        ],
+    )
+    def test_a_dropped_entry(self, event: str, data: dict[str, Any]) -> None:
+        with pytest.raises(ValidationError) as caught:
+            parse_event(_entry(event, data))
+        assert KEY not in str(caught.value)
+        assert "1 unknown field(s); allowed: " in str(caught.value)
+
+    def test_an_unknown_field_of_the_entry(self) -> None:
+        """The entry is a free object of the stream: a field of it the
+        contract does not name, not UTF-8 -- refused without its name."""
+        fields: dict[Any, Any] = {
+            **_entry("user_deleted", {"v": 1}),
+            KEY: b"\xff",
+        }
+        with pytest.raises(ValidationError) as caught:
+            parse_event(fields)
+        assert KEY not in str(caught.value)
+        assert "envelope: an unknown field is not UTF-8" in str(caught.value)
+
+
+class TestKeysUnderTheKey:
+    """done-when R-J (1): a request whose action_data's key is a
+    person's data -- the key in neither the row nor the line."""
+
+    async def test_a_template_variable(self, db_session: AsyncSession) -> None:
+        data = _request(action_data={KEY: {"nested": 1}})
+        event = parse_event(_entry("notification_request", data))
+        with capture_logs() as logs:
+            assert await handle_event(db_session, event) == HandleResult.REJECTED
+        await db_session.commit()
+        (outcome,) = await intake_outcomes_for(
+            db_session,
+            data["idempotency_key"],
+        )
+        (line,) = [e for e in logs if e["event"] == "notification_request_rejected"]
+        assert KEY not in outcome.reason
+        assert KEY not in json.dumps(line, default=str)
+        assert outcome.reason == line["reason"]
+        assert "action_data: a template variable" in outcome.reason

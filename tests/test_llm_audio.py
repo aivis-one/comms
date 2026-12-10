@@ -243,7 +243,7 @@ class TestTheEnvelope:
             ({}, "required field 'url' is missing"),
             ({"url": _link()}, "required field 'format' is missing"),
             ({"url": _link(), "format": "wav", "size": 1},
-             "llm_audio has unknown field(s) 'size'"),
+             "llm_audio has 1 unknown field(s)"),
             ({"url": "", "format": "wav"}, "llm_audio.url must be a non-empty"),
             ({"url": _link() + "x" * 4096, "format": "wav"}, "at most 4096"),
             ({"url": _link().replace("http:", "ftp:"), "format": "wav"},
