@@ -174,13 +174,20 @@ _RECIPIENTS_ROUTE = (
 
 
 def test_put_has_no_copy_of_the_mechanism() -> None:
-    """done-when (4). M13. The pair: the route still calls the rule."""
+    """done-when (4). M13. The pair: the route still calls the rule -- by
+    the path of a snapshot, app/forgetting.py take_snapshot, which applies
+    it by sync.apply_snapshot (O-9; was the attribute sync.apply_snapshot
+    of the route until O-9 sent both write paths of a snapshot there)."""
     tree = ast.parse(_RECIPIENTS_ROUTE.read_text())
     attributes = {
         node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)
     }
+    called = {
+        node.func.id for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+    }
     assert "begin_nested" not in attributes
-    assert "apply_snapshot" in attributes
+    assert "take_snapshot" in called
 
 
 class TestTheCategoryMuteRace:
