@@ -48,9 +48,11 @@ from app.core.auth_role import (
     ROLE,
     RolePasswordError,
     login_statement,
+    set_login,
 )
 from app.core.config import settings
 from app.core.database import dispose_engine, get_session_factory
+from app.core.sanitize import sanitize_text
 from app.core.schema import refuse_foreign_schema
 from app.login.attempts import TakenAttempt, take_attempt
 from app.login.codes import CodeStarted
@@ -395,3 +397,43 @@ def test_the_statement_of_a_minted_value() -> None:
     assert login_statement(oauth_on=True, password=value) == (
         f"ALTER ROLE {ROLE} LOGIN PASSWORD '{value}'"
     )
+
+
+class _Refusing:
+    """A connection whose database has the role and refuses the statement
+    that sets its login -- the refusal carrying the statement, as a
+    driver's may."""
+
+    def __init__(self) -> None:
+        self.sent: list[str] = []
+
+    def execute(self, statement: Any, values: Any) -> Any:
+        class _One:
+            def scalar(self) -> int:
+                return 1
+
+        return _One()
+
+    def exec_driver_sql(self, statement: str) -> None:
+        self.sent.append(statement)
+        raise DBAPIError(statement, None, RuntimeError(f"refused: {statement}"))
+
+
+def test_a_refusal_carries_no_password() -> None:
+    """The value of the key is in one statement of `migrate` (ALTER ROLE
+    takes no bound parameter): the database refusing it, the error says
+    the class, never the statement -- nor does the sanitizer have to
+    find it (the key by its name, the URL's password: R-F's FIX)."""
+    connection = _Refusing()
+    with pytest.raises(RuntimeError) as refused:
+        set_login(connection, oauth_on=True, password=_PASSWORD)  # type: ignore[arg-type]
+    assert connection.sent and _PASSWORD in connection.sent[0]  # the pair
+    told = str(refused.value)
+    assert _PASSWORD not in told and ROLE in told
+    assert refused.value.__cause__ is None and refused.value.__suppress_context__
+    for line in (
+        f"{PASSWORD_KEY}={_PASSWORD}",
+        f"postgresql+asyncpg://{ROLE}:{_PASSWORD}@comms-postgres:5432/comms",
+    ):
+        assert _PASSWORD not in sanitize_text(line), line
+

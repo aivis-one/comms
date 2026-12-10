@@ -20,6 +20,7 @@ of this file; so is repr=False on a setting that holds no secret.
 
 from typing import Any
 
+from app.core.auth_role import MIGRATE_READS
 from app.core.config import Settings
 from app.core.modules import module_flag_keys
 from tests.test_primer_yaml import _ENV, COMPOSED, NOT_IN_ENV
@@ -77,12 +78,20 @@ def _hidden_fields() -> set[str]:
 class TestTheRuleIsReadFromData:
     def test_every_secret_key_is_a_setting_the_rule_sees(self) -> None:
         """A secret key that is neither a setting nor built into one by
-        compose reaches comms some way the rule cannot see."""
+        compose -- nor read by the step `migrate` alone, from its
+        environment, which no setting holds and no repr prints (R-F,
+        app/core/auth_role.py MIGRATE_READS) -- reaches comms some way the
+        rule cannot see. Was without the step `migrate` until R-F gave it
+        the password of comms-auth's role."""
+        assert set(MIGRATE_READS) <= _secret_keys()  # the pair: it is a secret
         for key in _secret_keys():
             assert (
                 key.lower() in Settings.model_fields
                 or key in COMPOSED.values()
+                or key in MIGRATE_READS
             ), key
+        for key in MIGRATE_READS:
+            assert key.lower() not in Settings.model_fields, key
 
     def test_every_value_outside_env_is_classified_once(self) -> None:
         groups = (set(COMPOSED), set(SECRET_OUTSIDE_ENV), set(PLAIN_OUTSIDE_ENV))
