@@ -61,7 +61,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.audience import sync
 from app.core.exceptions import ValidationError
 from app.core.sanitize import exception_text
-from app.engine.constants import ADDRESS_TARGET, IntakeOutcomeClass
+from app.engine.constants import IntakeOutcomeClass
 from app.engine.reminders import cancel_reminders
 from app.engine.service import (
     Intake,
@@ -164,11 +164,8 @@ async def handle_event(
         target_type=event.target_type,
         target_value=event.target_value,
     )
-    logger.info(
-        "reminder_cancel_handled",
-        correlation=event.correlation,
-        cancelled_count=cancelled,
-    )
+    # The correlation is the product's free text: never in a line (R-L).
+    logger.info("reminder_cancel_handled", cancelled_count=cancelled)
     return HandleResult.PROCESSED
 
 
@@ -215,23 +212,25 @@ async def _handle_notification_request(
             idempotency_key=event.idempotency_key,
             fingerprint=event.fingerprint,
             outcome=IntakeOutcomeClass.CONFLICT,
+            # The field, the job and what it means -- never the key: the
+            # product's free text, read under the key anyway (R-L).
             reason=(
-                f"idempotency key {event.idempotency_key!r} is taken by "
-                f"notification {notification.id} with different content; "
-                f"a new request needs a new key"
+                f"field 'idempotency_key': the key is taken by notification "
+                f"{notification.id} with different content; a new request "
+                f"needs a new key"
             ),
             notification_id=notification.id,
         )
+        # A line of the intake: the job's id or the fingerprint, never
+        # the key (R-L).
         logger.warning(
             "notification_request_conflict",
-            idempotency_key=event.idempotency_key,
             notification_id=str(notification.id),
         )
         return HandleResult.CONFLICT
     if acceptance.outcome is Intake.DUPLICATE:
         logger.info(
             "notification_request_duplicate",
-            idempotency_key=event.idempotency_key,
             notification_id=str(notification.id),
         )
         return HandleResult.DUPLICATE
@@ -239,14 +238,10 @@ async def _handle_notification_request(
     logger.info(
         "notification_request_materialized",
         notification_id=str(notification.id),
-        idempotency_key=event.idempotency_key,
         type=event.type,
-        # A job to an address (G2) logs its kind alone: the address is a
-        # person's, kept only to send and cleared at the outcome.
-        target=(
-            ADDRESS_TARGET if event.target_type == ADDRESS_TARGET
-            else f"{event.target_type}:{event.target_value}"
-        ),
+        # The target's kind alone: an address is a person's (G2), a group
+        # key the product's free text (R-L); the job's row holds the rest.
+        target=event.target_type,
     )
     return HandleResult.PROCESSED
 
@@ -263,7 +258,7 @@ async def _reject(
     )
     logger.warning(
         "notification_request_rejected",
-        idempotency_key=idempotency_key,
+        fingerprint=fingerprint,
         reason=reason,
     )
     return HandleResult.REJECTED

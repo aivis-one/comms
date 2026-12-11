@@ -415,7 +415,8 @@ async def accept_notification(
     if notification is None:
         holder = (await session.execute(holder_of_the_key)).scalar_one_or_none()
         if holder is None:
-            logger.info("intake_key_released", idempotency_key=idempotency_key)
+            # The fingerprint, the row's too -- never the key (R-L).
+            logger.info("intake_key_released", fingerprint=fingerprint)
             notification = await insert()
             if notification is None:
                 holder = (await session.execute(holder_of_the_key)).scalar_one()
@@ -447,8 +448,9 @@ async def record_intake_outcome(
     """Record a request that was not accepted, under its key.
 
     The reason names a field, never its value (a refusal's text) -- a
-    conflict's names the key, which the row carries anyway. It is
-    redacted all the same: this row outlives the event. A replay of the
+    conflict's names the field of the key and the job holding it, never
+    the key (R-L). It is redacted all the same: this row outlives the
+    event. A replay of the
     same bytes with the same outcome records nothing new (unique index,
     migration 0012).
     """
@@ -1147,13 +1149,10 @@ async def create_notification(
         "notification_created",
         notification_id=str(notification.id),
         type=type,
-        # An address job's value is the address's fingerprint: its type
-        # alone goes to the log (DB-1: nothing derived from an address).
-        target=(
-            target_type if address_target
-            else f"{target_type}:{target_value}" if target_type is not None
-            else None
-        ),
+        # The target's kind alone: an address job's value is the
+        # address's fingerprint (DB-1: nothing derived from an address), a
+        # group key the product's free text (R-L).
+        target=target_type,
         channels=channels,
         lane=lane,
         scheduled_at=scheduled_at.isoformat(),

@@ -245,7 +245,7 @@ from app.core.exceptions import (
 )
 from app.core.logging import request_id_of, serving
 from app.core.sanitize import (
-    exception_text,
+    db_error_summary,
     pipeline_error_of,
     sanitized_traceback,
 )
@@ -598,12 +598,14 @@ class StreamConsumer:
                     result = await handle_event(session, event)
                     await session.commit()
             except ConflictError as exc:
+                # The class and the place, never the conflict's text: it
+                # quotes the snapshot's values (R-L).
                 logger.warning(
                     "event_refused",
                     entry_id=_id_str(entry_id),
                     event_type=type(event).__name__,
                     refusal_class=conflict_class(exc),
-                    reason=exception_text(exc),
+                    error=pipeline_error_of(exc),
                 )
                 await self._ack_until_done(entry_id)
                 return None
@@ -633,7 +635,7 @@ class StreamConsumer:
                             "event_retries_exhausted",
                             entry_id=_id_str(entry_id),
                             attempts=attempt,
-                            error=exception_text(exc),
+                            error=_error_of(exc),
                         )
                     if isinstance(exc, NotFoundError):
                         await self._drop(entry_id, fields, stage="retries", exc=exc)
@@ -646,7 +648,7 @@ class StreamConsumer:
                         entry_id=_id_str(entry_id),
                         attempt=attempt,
                         delay=delay,
-                        error=exception_text(exc),
+                        error=_error_of(exc),
                     )
                 await asyncio.sleep(delay)
                 continue
@@ -913,6 +915,16 @@ class StreamConsumer:
                 deleted=deleted,
             )
         return deleted
+
+
+def _error_of(exc: BaseException) -> str:
+    """What a retry line says of its failure: a database error's summary
+    (its class, place, SQLSTATE and constraint), any other exception's
+    class and place -- never its text. An ordering lag's NotFoundError
+    quotes the event's values (the group key of a group_changed for a
+    person comms was never told about); the line of a dropped entry says
+    none, nor do the lines before it (R-L)."""
+    return db_error_summary(exc) or pipeline_error_of(exc)
 
 
 def _retryable(exc: BaseException) -> bool:

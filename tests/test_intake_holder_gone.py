@@ -267,8 +267,9 @@ class TestTheIntake:
         assert acceptance.outcome is Intake.ACCEPTED
         assert window.inserts == 2
         released = [e for e in logs if e["event"] == "intake_key_released"]
+        # The fingerprint, never the key: the product's free text (R-L).
         assert released == [
-            {"event": "intake_key_released", "idempotency_key": key,
+            {"event": "intake_key_released", "fingerprint": TEST_FINGERPRINT,
              "log_level": "info"},
         ]
         assert await _jobs(key) == [acceptance.notification.id]
