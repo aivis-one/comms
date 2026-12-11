@@ -25,20 +25,23 @@
 #
 # EVERY `migrate` BRINGS THE ROLE TO ITS FORM (converge), in the
 # migration's transaction, when the schema is the code's head
-# (migrations/env.py) -- not in a migration that runs once: a database
+# (migrations/env.py: a command that leads the schema to the head, never
+# one that reads) -- not in a migration that runs once: a database
 # restored from a dump on a new server has no role (a role is the
 # cluster's, a dump holds the database), an old one may have rights,
 # settings or a password it should not. So, at every run:
 #   - the role made when it is missing;
 #   - its attributes: no superuser, no database or role to create, no
 #     replication, no bypass of row security, no inheritance; its
-#     CONNECTION_LIMIT;
+#     CONNECTION_LIMIT; a password valid for ever (VALID UNTIL
+#     'infinity' -- a date passed would shut the door with the run green);
 #   - its settings reset (ALTER ROLE ... SET of its own, in this database
 #     too) and every membership of it in another role taken back;
-#   - every right of it on the schema, its tables, sequences, functions
-#     and on the database taken back -- then RIGHTS given, on the tables
-#     and functions the schema has; EXECUTE on a function of RIGHTS taken
-#     from PUBLIC (Postgres gives it to every role);
+#   - every right of it on the schema, its tables, sequences, routines
+#     (functions and procedures) and on the database taken back -- then
+#     RIGHTS given, on the tables and functions the schema has; EXECUTE
+#     on a function of RIGHTS taken from PUBLIC (Postgres gives it to
+#     every role);
 #   - its login: with the option `oauth` on, LOGIN with the SCRAM-SHA-256
 #     verifier of PASSWORD_KEY, computed here (scram_verifier) -- the
 #     database never sees the password, nor would its log, should the
@@ -64,6 +67,22 @@
 # KNOWN CEILING: the policies of 0059 are TO PUBLIC -- a role of another
 # process, when there is one, meets them as ROLE does, until it has its
 # own.
+#
+# KNOWN CEILING: one database of comms on a cluster. The role is the
+# cluster's: an alembic command that leads another database of the same
+# cluster to its head brings the one role to that run's option and
+# password (the suite on a cluster beside a *_test database gives the role
+# the suite's password). On a box the stack has a Postgres of its own with
+# one database.
+#
+# KNOWN CEILING: the role shuts itself out. Postgres lets any role change
+# its own password and its own settings (default_transaction_read_only,
+# say): the door is dead until the next `migrate` brings the role back.
+# The timeout of a transaction left open is set on the door's connections
+# (app/core/database.py, at connect), not on the role: a door broken into
+# lifts it in its own session -- and may hold a person FOR SHARE
+# (door_person_held) in a transaction it never ends, as it may any row it
+# writes.
 #
 # ITS PASSWORD is PASSWORD_KEY of primer.yaml `env` -- the machine's,
 # minted, under `when: oauth` --, read by `migrate` alone (MIGRATE_READS):
@@ -123,7 +142,16 @@ RIGHTS: tuple[tuple[str, str], ...] = (
     # inserted; read back the columns the insert returns and the ones the
     # policies of its journal and its letter ask; never a text.
     ("notifications", "INSERT, SELECT (id, type, created_at)"),
-    ("notification_transitions", "INSERT, SELECT (id, xact_id, at)"),
+    # Of the journal, the columns of a row but its id, its transaction and
+    # its time -- the database's (R-K: no future id taken); what the row
+    # holds, 0060's policy: the first step of the role's own letter.
+    (
+        "notification_transitions",
+        "INSERT (notification_id, recipient_id, channel, subject, step,"
+        " outcome, attempt, wait_reason, wait_until, failure_class, category,"
+        " error, provider_text, template_unresolved),"
+        " SELECT (id, xact_id, at)",
+    ),
     ("login_letters", "INSERT"),
 )
 
@@ -218,13 +246,14 @@ def _form(connection: Connection) -> list[str]:
     ]
     statements = [
         f"ALTER ROLE {ROLE} NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION"
-        f" NOBYPASSRLS NOINHERIT CONNECTION LIMIT {CONNECTION_LIMIT}",
+        f" NOBYPASSRLS NOINHERIT CONNECTION LIMIT {CONNECTION_LIMIT}"
+        " VALID UNTIL 'infinity'",
         f"ALTER ROLE {ROLE} RESET ALL",
         f'ALTER ROLE {ROLE} IN DATABASE "{database}" RESET ALL',
         *[f'REVOKE "{granted}" FROM {ROLE}' for granted in memberships],
         f"REVOKE ALL ON ALL TABLES IN SCHEMA public FROM {ROLE}",
         f"REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM {ROLE}",
-        f"REVOKE ALL ON ALL FUNCTIONS IN SCHEMA public FROM {ROLE}",
+        f"REVOKE ALL ON ALL ROUTINES IN SCHEMA public FROM {ROLE}",
         f"REVOKE ALL ON SCHEMA public FROM {ROLE}",
         f'REVOKE ALL ON DATABASE "{database}" FROM {ROLE}',
         f"GRANT USAGE ON SCHEMA public TO {ROLE}",

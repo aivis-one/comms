@@ -327,9 +327,12 @@ async def test_what_the_role_does() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _alembic(*, oauth: str, password: str | None) -> subprocess.CompletedProcess[str]:
-    """`alembic upgrade head`, as the machine's `migrate` runs it: a process
-    of its own, in comms-app's environment and the key."""
+def _alembic(
+    *, oauth: str, password: str | None, command: tuple[str, ...] = ("upgrade", "head"),
+) -> subprocess.CompletedProcess[str]:
+    """An alembic command -- `upgrade head` by default, as the machine's
+    `migrate` runs it: a process of its own, in comms-app's environment
+    and the key."""
     environment = {**os.environ, "OAUTH_ENABLED": oauth}
     if oauth == "true":
         environment.update({
@@ -345,7 +348,7 @@ def _alembic(*, oauth: str, password: str | None) -> subprocess.CompletedProcess
     if password is not None:
         environment[PASSWORD_KEY] = password
     return subprocess.run(
-        [sys.executable, "-m", "alembic", "upgrade", "head"], cwd=_REPO,
+        [sys.executable, "-m", "alembic", *command], cwd=_REPO,
         env=environment, capture_output=True, text=True, timeout=120, check=False,
     )
 
@@ -506,19 +509,27 @@ async def test_a_dump_without_the_role() -> None:
                 ), target
                 continue
             assert await _one(
-                "SELECT has_table_privilege(:r, :t, 'SELECT')"
-                " OR has_table_privilege(:r, :t, 'INSERT')", r=ROLE, t=target,
+                "SELECT has_any_column_privilege(:r, :t, 'SELECT, INSERT')",
+                r=ROLE, t=target,
             ), target
     finally:
         await bring_the_role_to_its_form()
 
 
 async def test_the_form_restored() -> None:
-    """N2, N4, Mg5, Mg6, Mg7. A role found otherwise -- its own settings,
-    a right too many and one missing, a membership, an attribute, no
-    limit -- is brought back: exactly RIGHTS, nothing set, the limit."""
+    """N2, N4, Mg5, Mg6, Mg7; R-K N3. A role found otherwise -- its own
+    settings, a right too many and one missing, a membership, an
+    attribute, no limit, a password valid until a date passed, a
+    procedure of its own -- is brought back: exactly RIGHTS, nothing set,
+    the limit, valid for ever."""
     database = await _one("SELECT current_database()")
     try:
+        await _owner(
+            "CREATE PROCEDURE public.unit_procedure() LANGUAGE sql AS $$ SELECT 1 $$",
+            "REVOKE ALL ON PROCEDURE public.unit_procedure() FROM PUBLIC",
+            f"GRANT EXECUTE ON PROCEDURE public.unit_procedure() TO {ROLE}",
+            f"ALTER ROLE {ROLE} VALID UNTIL '2000-01-01'",
+        )
         await _owner(
             f"ALTER ROLE {ROLE} SET statement_timeout = '1h'",
             f'ALTER ROLE {ROLE} IN DATABASE "{database}" SET work_mem = \'64MB\'',
@@ -558,8 +569,50 @@ async def test_the_form_restored() -> None:
             "SELECT rolpassword FROM pg_authid WHERE rolname = :r", r=ROLE,
         )
         assert stored.startswith("SCRAM-SHA-256$4096:")
+        assert await _one(
+            "SELECT rolvaliduntil = 'infinity' FROM pg_authid WHERE rolname = :r",
+            r=ROLE,
+        ) is True
+        assert await _one(
+            "SELECT has_function_privilege(:r, 'public.unit_procedure()', 'EXECUTE')",
+            r=ROLE,
+        ) is False
         assert await _logs_in(SUITE_ROLE_PASSWORD)
         assert not await _logs_in(_PASSWORD)
+    finally:
+        await _owner("DROP PROCEDURE IF EXISTS public.unit_procedure()")
+        await bring_the_role_to_its_form()
+
+
+async def _the_role() -> tuple[Any, ...]:
+    return tuple((await _rows(
+        "SELECT rolcanlogin, rolpassword, rolvaliduntil, rolconnlimit"
+        " FROM pg_authid WHERE rolname = :r", r=ROLE,
+    ))[0])
+
+
+@pytest.mark.parametrize(
+    "command", [("current",), ("check",)], ids=["current", "check"],
+)
+async def test_a_command_that_reads_leaves_the_role(command: tuple[str, ...]) -> None:
+    """R-K N2. `alembic current`, `alembic check` read: the role stays as it
+    was -- the option off would have made it NOLOGIN."""
+    await bring_the_role_to_its_form()
+    before = await _the_role()
+    ran = _alembic(oauth="false", password=None, command=command)
+    assert ran.returncode == 0, ran.stderr[-1500:]
+    assert await _the_role() == before
+    assert before[0] is True  # the pair: the suite's role logs in
+
+
+async def test_a_command_that_reads_needs_no_password() -> None:
+    """R-K N2. In a container with the option on and no key of the role --
+    comms-worker's -- `alembic current` answers; `upgrade` still refuses."""
+    try:
+        read = _alembic(oauth="true", password=None, command=("current",))
+        assert read.returncode == 0, read.stderr[-1500:]
+        refused = _alembic(oauth="true", password=None)
+        assert refused.returncode != 0 and PASSWORD_KEY in refused.stderr
     finally:
         await bring_the_role_to_its_form()
 
@@ -658,6 +711,22 @@ _NOT_THE_LETTER = {
         "'{\"purpose\": \"sign_in\", \"expires_minutes\": \"soon\"}'::jsonb"
     )},
     "action-none": {"action_data": "NULL"},
+    # R-K: ten minutes, as the code writes -- a number the database spells
+    # in 5001 digits, which no reader of the row decodes, refused first.
+    "minutes-1e5000": {"action_data": (
+        "'{\"purpose\": \"sign_in\", \"expires_minutes\": 1e5000}'::jsonb"
+    )},
+    "minutes-9999": {"action_data": (
+        "'{\"purpose\": \"sign_in\", \"expires_minutes\": 9999}'::jsonb"
+    )},
+    "minutes-fraction": {"action_data": (
+        "'{\"purpose\": \"sign_in\", \"expires_minutes\": 10.5}'::jsonb"
+    )},
+    "minutes-text": {"action_data": (
+        "'{\"purpose\": \"sign_in\", \"expires_minutes\": \"10\"}'::jsonb"
+    )},
+    "expiry-past": {"expiry_at": "now() - interval '1 hour'"},
+    "expiry-now": {"expiry_at": "now()"},
     "key": {"idempotency_key": "'a-product-key'"},
     "key-of-another-form": {"idempotency_key": "'login.email_code:x'"},
     "no-expiry": {"expiry_at": "NULL", "expiry_layer": "'default'"},
@@ -716,6 +785,78 @@ async def test_no_label_of_a_link() -> None:
             )
         await session.rollback()
     _refused_by_policy(refused)
+
+
+_INTAKE_ROW: dict[str, str] = {
+    "notification_id": ":id", "subject": "'job'", "step": "'intake'",
+    "outcome": "'pending'", "attempt": "0",
+}
+
+
+def _journal_row(**changed: str) -> str:
+    columns = {**_INTAKE_ROW, **changed}
+    overriding = " OVERRIDING SYSTEM VALUE" if "id" in changed else ""
+    return (
+        f"INSERT INTO notification_transitions ({', '.join(columns)})"
+        f"{overriding} VALUES ({', '.join(columns.values())})"
+    )
+
+
+# R-K N1: the role's row of the journal is its letter's first step, and
+# nothing else -- no answer of a channel the health would count or fail
+# on, no text a product reads in the job's journal.
+_NOT_THE_INTAKE = {
+    "a-refused-answer": {
+        "subject": "'channel'", "step": "'answer'", "outcome": "'refused'",
+        "attempt": "1", "channel": "'email'", "failure_class": "'configuration'",
+    },
+    "an-unknown-outcome": {"outcome": "'bogus'"},
+    "another-step": {"step": "'expire'", "outcome": "'expired'"},
+    "another-subject": {"subject": "'delivery'"},
+    "an-attempt": {"attempt": "1"},
+    "a-channel": {"channel": "'email'"},
+    "a-recipient": {"recipient_id": "gen_random_uuid()"},
+    "a-class": {"failure_class": "'configuration'"},
+    "a-category": {"category": "'unit'"},
+    "an-error": {"error": "'Open http://evil.example'"},
+    "a-provider-text": {"provider_text": "'Open http://evil.example'"},
+    "a-wait": {
+        "wait_reason": "'pipeline_retry'", "wait_until": "now() + interval '1 day'",
+    },
+    "unresolved": {"template_unresolved": "ARRAY['x']"},
+}
+
+
+@pytest.mark.parametrize(
+    "changed", list(_NOT_THE_INTAKE.values()), ids=list(_NOT_THE_INTAKE),
+)
+async def test_no_journal_row_but_the_intake(changed: dict[str, str]) -> None:
+    """R-K N1. To its own letter, the role writes the first step alone."""
+    async with get_session_factory()() as session:
+        job = await session.scalar(text(_job()))
+        with pytest.raises(DBAPIError) as refused:
+            await session.execute(text(_journal_row(**changed)), {"id": job})
+        await session.rollback()
+    _refused_by_policy(refused)
+
+
+@pytest.mark.parametrize("column, value", [
+    ("id", "2147483000"),
+    ("xact_id", "'1'::xid8"),
+    ("at", "now() + interval '1 day'"),
+], ids=["id", "xact_id", "at"])
+async def test_the_journal_numbers_its_rows(column: str, value: str) -> None:
+    """R-K N1. The row's id, its transaction, its time are the database's:
+    the role names none -- a future id of the journal taken would fail the
+    owner's every row after it (the intake, the attempts, the outcomes)."""
+    async with get_session_factory()() as session:
+        job = await session.scalar(text(_job()))
+        with pytest.raises(DBAPIError) as refused:
+            await session.execute(
+                text(_journal_row(**{column: value})), {"id": job},
+            )
+        await session.rollback()
+    assert "permission denied" in str(refused.value.orig), refused.value
 
 
 async def test_the_role_sees_no_other_job() -> None:

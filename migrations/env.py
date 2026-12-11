@@ -26,6 +26,14 @@
 #     of the owner, 30.11); downgrade() serves the tests that move a
 #     database back to the base revision (tests/test_deploy_hardening.py
 #     TestMigrationLockTimeout).
+# COMMS-AUTH'S ROLE (R-G, R-K) is brought to its form (app/core/auth_role.py
+# converge) by a command that leads the schema to the code's head -- upgrade,
+# or stamp -- and never by a command that reads: `alembic current`, `alembic
+# check` neither touch the role nor need its password. Alembic says which
+# by the command's target revision (get_revision_argument(): a command
+# that reads has none, and the call raises KeyError -- _leads_the_schema);
+# the schema at the head after the run says the rest
+# -- a downgrade ends below it and leaves the role to the migrations.
 # =============================================================================
 
 import asyncio
@@ -107,6 +115,15 @@ def run_migrations_offline() -> None:
         context.run_migrations()
 
 
+def _leads_the_schema() -> bool:
+    """The command names a target revision: upgrade, downgrade, stamp --
+    not current, not check (the header)."""
+    try:
+        return context.get_revision_argument() is not None
+    except KeyError:
+        return False
+
+
 def do_run_migrations(connection) -> None:  # type: ignore[no-untyped-def]
     """Run migrations with a live connection."""
     context.configure(
@@ -124,11 +141,13 @@ def do_run_migrations(connection) -> None:  # type: ignore[no-untyped-def]
 
     with context.begin_transaction():
         context.run_migrations()
-        # comms-auth's role brought to its form, at every run on a schema
-        # at the code's head (app/core/auth_role.py) -- not below it: a
-        # downgrade leaves the role to the migrations.
+        # comms-auth's role brought to its form by a command that leads
+        # the schema to the code's head (the header).
         heads = set(ScriptDirectory.from_config(config).get_heads())
-        if set(context.get_context().get_current_heads()) == heads:
+        if (
+            _leads_the_schema()
+            and set(context.get_context().get_current_heads()) == heads
+        ):
             converge(
                 connection,
                 oauth_on=settings.oauth_enabled == "true",
