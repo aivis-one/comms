@@ -55,8 +55,9 @@ from app.core.config import settings
 from app.core.database import POOLS, ProcessRole, get_session_factory
 from app.core.sanitize import sanitize_text
 from app.core.schema import refuse_foreign_schema
+from app.engine.login_letter import start_code_with_letter
 from app.login.attempts import TakenAttempt, take_attempt
-from app.login.codes import CodeStarted
+from app.login.codes import CodeStarted, Purpose, Surface
 from app.oauth.cimd import Client
 from app.oauth.copies import store_copy
 from app.oauth.keys import ensure_keys
@@ -148,11 +149,11 @@ def _form(page_text: str) -> str:
     return token
 
 
-async def _person() -> UUID:
+async def _person(telegram_id: int | None = None) -> UUID:
     rid = uuid4()
     async with owner_session_factory()() as session:
         await upsert_snapshot(session, **{
-            "recipient_id": rid, "telegram_id": None, "email": _ADDRESS,
+            "recipient_id": rid, "telegram_id": telegram_id, "email": _ADDRESS,
             "locale": "en", "timezone": None, "active": True, "roles": ("user",),
         })
         await session.commit()
@@ -245,11 +246,16 @@ async def test_the_whole_door_as_the_role(monkeypatch: pytest.MonkeyPatch) -> No
 # What the role must never do, asked of the database as the role.
 _REFUSED = {
     "letter-texts": "SELECT title, body FROM notifications",
-    "letter-rows": "SELECT id FROM notifications",
+    "letter-targets": "SELECT target_value FROM notifications",
     "letter-codes": "SELECT code FROM login_letters",
     "email-content": "SELECT * FROM email_contents",
     "journal": "SELECT * FROM notification_transitions",
     "deliveries": "SELECT * FROM notification_deliveries",
+    # The address book (R-H): no row of it, but through the functions.
+    "addresses": "SELECT email FROM recipients",
+    "telegram": "SELECT telegram_id FROM recipients",
+    "people": "SELECT id FROM recipients",
+    "hold": "SELECT 1 FROM recipients WHERE id IS NULL FOR SHARE",
     "contact": "UPDATE recipients SET email = NULL",
     "flag": "UPDATE recipients SET active = false",
     "key": "UPDATE recipients SET id = id",
@@ -275,18 +281,45 @@ async def test_what_the_role_never_does(statement: str) -> None:
 
 
 async def test_what_the_role_does() -> None:
-    """The pair: the role reads the people and their roles, holds a
-    person FOR SHARE, writes the door's rows."""
-    rid = await _person()
+    """The pair: the role finds a person by a Telegram id and by an
+    address -- of another case --, asks whether one is active, holds one
+    FOR SHARE (O-9), reads their roles: through the functions of 0059,
+    the id and the locale, and the address it asked."""
+    rid = await _person(telegram_id=4242)
     async with get_session_factory()() as session:
-        held = await session.scalar(text(
-            "SELECT active FROM recipients WHERE id = :id FOR SHARE",
-        ), {"id": rid})
+        by_telegram = (await session.execute(text(
+            "SELECT id, locale FROM door_person_by_telegram(4242)",
+        ))).all()
+        by_email = (await session.execute(text(
+            "SELECT id, locale, email FROM door_person_by_email(:a)",
+        ), {"a": _ADDRESS.upper()})).all()
+        nobody = (await session.execute(text(
+            "SELECT id FROM door_person_by_telegram(4243)",
+        ))).all()
+        active = await session.scalar(
+            text("SELECT door_person_active(:id)"), {"id": rid},
+        )
+        unknown = await session.scalar(
+            text("SELECT door_person_active(:id)"), {"id": uuid4()},
+        )
+        held = await session.scalar(
+            text("SELECT door_person_held(:id)"), {"id": rid},
+        )
         roles = await session.scalar(text(
             "SELECT count(*) FROM recipient_roles WHERE recipient_id = :id",
         ), {"id": rid})
+        async with owner_session_factory()() as owner:
+            locked = await owner.scalar(text(
+                "SELECT count(*) FROM pg_locks l JOIN pg_class c"
+                " ON c.oid = l.relation WHERE c.relname = 'recipients'"
+                " AND l.mode = 'RowShareLock' AND l.pid <> pg_backend_pid()",
+            ))
         await session.rollback()
-    assert held is True and roles == 1
+    assert by_telegram == [(rid, "en")]
+    assert by_email == [(rid, "en", _ADDRESS)]
+    assert nobody == [] and unknown is None
+    assert active is True and held is True and roles == 1
+    assert locked == 1  # FOR SHARE, held by the role's transaction
 
 
 # ---------------------------------------------------------------------------
@@ -447,6 +480,11 @@ async def _one(statement: str, **values: Any) -> Any:
         return await session.scalar(text(statement), values)
 
 
+async def _rows(statement: str, **values: Any) -> list[Any]:
+    async with owner_session_factory()() as session:
+        return list((await session.execute(text(statement), values)).all())
+
+
 async def test_a_dump_without_the_role() -> None:
     """N2, Mg3. A database restored from a dump on a new server: the
     schema at the head, no role -- `migrate` makes it, its rights, its
@@ -460,11 +498,17 @@ async def test_a_dump_without_the_role() -> None:
         assert ran.returncode == 0, ran.stderr[-2000:]
         assert await _logs_in(_PASSWORD)
         assert not await _logs_in(_OTHER_PASSWORD)
-        for table, _ in RIGHTS:
+        for target, _ in RIGHTS:
+            if target.startswith("FUNCTION "):
+                assert await _one(
+                    "SELECT has_function_privilege(:r, :f, 'EXECUTE')",
+                    r=ROLE, f=target.removeprefix("FUNCTION "),
+                ), target
+                continue
             assert await _one(
                 "SELECT has_table_privilege(:r, :t, 'SELECT')"
-                " OR has_table_privilege(:r, :t, 'INSERT')", r=ROLE, t=table,
-            ), table
+                " OR has_table_privilege(:r, :t, 'INSERT')", r=ROLE, t=target,
+            ), target
     finally:
         await bring_the_role_to_its_form()
 
@@ -524,3 +568,218 @@ def test_the_limit_is_the_pools() -> None:
     """Twice comms-auth's pool at full overflow (app/core/database.py)."""
     pool = POOLS[ProcessRole.AUTH]
     assert CONNECTION_LIMIT == 2 * (pool.size + pool.overflow) > 0
+
+
+# ---------------------------------------------------------------------------
+# the job the role may write: the door's letter of a code, and no other (R-H)
+# ---------------------------------------------------------------------------
+
+# The door's job as app/engine/login_letter.py writes it, by its columns:
+# the pair of every refusal below.
+_LETTER: dict[str, str] = {
+    "type": "'login.email_code'", "title": "''", "body": "''",
+    "target_type": "'address'", "target_value": "'unit-key'",
+    "idempotency_key": "'login.email_code:' || repeat('ab', 32)",
+    "fingerprint": "'unit'", "channels": "'[\"email\"]'::jsonb",
+    "action_data": "'{\"purpose\": \"sign_in\", \"expires_minutes\": 10}'::jsonb",
+    "email": "NULL", "push_on": "'none'", "recipient_schedule": "'respect'",
+    "lane": "'interactive'", "retry_max_attempts": "1",
+    "retry_backoff_seconds": "1", "scheduled_at": "now()",
+    "expiry_at": "now() + interval '10 minutes'", "expiry_layer": "'envelope'",
+    "status": "'pending'", "pipeline_attempts": "0",
+}
+
+
+def _job(*, returning: bool = True, **changed: str) -> str:
+    """The insert of a job -- without RETURNING, a refusal is the policy of
+    INSERT's alone, not the reading back's."""
+    columns = {**_LETTER, **changed}
+    return (
+        f"INSERT INTO notifications (id, {', '.join(columns)})"
+        f" VALUES (gen_random_uuid(), {', '.join(columns.values())})"
+        + (" RETURNING id" if returning else "")
+    )
+
+
+_INTAKE = (
+    "INSERT INTO notification_transitions (notification_id, subject, step,"
+    " outcome, attempt) VALUES (:id, 'job', 'intake', 'pending', 0)"
+)
+_LETTER_ROW = (
+    "INSERT INTO login_letters (notification_id, address, code, link_label,"
+    " language) VALUES (:id, 'someone@unit.example', '123456', :label, 'en')"
+)
+
+
+def _refused_by_policy(refused: pytest.ExceptionInfo[DBAPIError]) -> None:
+    assert "row-level security policy" in str(refused.value.orig), refused.value
+
+
+@pytest.mark.usefixtures("box")
+async def test_the_door_letter_as_before() -> None:
+    """R-H 1, the pair of every refusal below: as the role, in one
+    transaction, the job of the door's letter, its first step of the
+    journal, its row of login_letters -- and the door's own start of a
+    code with its letter."""
+    async with get_session_factory()() as session:
+        job = await session.scalar(text(_job()))
+        await session.execute(text(_INTAKE), {"id": job})
+        await session.execute(text(_LETTER_ROW), {"id": job, "label": None})
+        await session.commit()
+    started = await start_code_with_letter(
+        surface=Surface.DOOR, purpose=Purpose.SIGN_IN,
+        address="door@unit.example",
+    )
+    assert isinstance(started, CodeStarted) and started.code is not None
+    async with owner_session_factory()() as owner:
+        letters = await owner.scalar(text("SELECT count(*) FROM login_letters"))
+        steps = await owner.scalar(text(
+            "SELECT count(*) FROM notification_transitions",
+        ))
+    assert letters == 2 and steps == 2
+
+
+_NOT_THE_LETTER = {
+    "type": {"type": "'promo'"},
+    "target-all": {"target_type": "'all'", "target_value": "'*'"},
+    "target-user": {"target_type": "'user'"},
+    "title": {"title": "'Buy now'"},
+    "body": {"body": "'http://evil.example'"},
+    "email-block": {"email": "'{\"subject\": \"s\", \"text\": \"t\"}'::jsonb"},
+    "channels": {"channels": "'[\"email\", \"telegram\"]'::jsonb"},
+    "action-key": {"action_data": (
+        "'{\"purpose\": \"sign_in\", \"expires_minutes\": 10,"
+        " \"link\": \"http://evil.example\"}'::jsonb"
+    )},
+    "action-purpose": {"action_data": (
+        "'{\"purpose\": \"verify\", \"expires_minutes\": 10}'::jsonb"
+    )},
+    "action-minutes": {"action_data": (
+        "'{\"purpose\": \"sign_in\", \"expires_minutes\": \"soon\"}'::jsonb"
+    )},
+    "action-none": {"action_data": "NULL"},
+    "key": {"idempotency_key": "'a-product-key'"},
+    "key-of-another-form": {"idempotency_key": "'login.email_code:x'"},
+    "no-expiry": {"expiry_at": "NULL", "expiry_layer": "'default'"},
+}
+
+
+@pytest.mark.parametrize(
+    "changed", list(_NOT_THE_LETTER.values()), ids=list(_NOT_THE_LETTER),
+)
+async def test_no_job_but_the_letter(changed: dict[str, str]) -> None:
+    """R-H 1. A job other than the door's letter -- another type, target,
+    a text, a block, a channel, a variable of the template, a key of a
+    product's -- refused by the database, as the role."""
+    async with get_session_factory()() as session:
+        with pytest.raises(DBAPIError) as refused:
+            await session.execute(text(_job(returning=False, **changed)))
+        await session.rollback()
+    _refused_by_policy(refused)
+
+
+async def _job_of_another_transaction(**changed: str) -> Any:
+    async with owner_session_factory()() as owner:
+        job = await owner.scalar(text(_job(**changed)))
+        await owner.commit()
+    return job
+
+
+@pytest.mark.parametrize("statement", [_INTAKE, _LETTER_ROW], ids=["journal", "letter"])
+@pytest.mark.parametrize("whose", ["an-older-letter", "a-product-job"])
+async def test_no_row_to_another_job(statement: str, whose: str) -> None:
+    """R-H 1. A step of the journal, a row of login_letters: only to the
+    door's letter made in the same transaction -- not to an older one, not
+    to a product's job."""
+    job = await _job_of_another_transaction(**(
+        {} if whose == "an-older-letter" else {
+            "type": "'promo'", "title": "'t'", "body": "'b'",
+            "target_type": "'all'", "target_value": "'*'",
+            "idempotency_key": "'rh-product'", "action_data": "NULL",
+        }
+    ))
+    async with get_session_factory()() as session:
+        with pytest.raises(DBAPIError) as refused:
+            await session.execute(text(statement), {"id": job, "label": None})
+        await session.rollback()
+    _refused_by_policy(refused)
+
+
+async def test_no_label_of_a_link() -> None:
+    """R-H 1. The door's letter carries no label of a link (the door never
+    gives one): a row with it is refused, its own job or not."""
+    async with get_session_factory()() as session:
+        job = await session.scalar(text(_job()))
+        with pytest.raises(DBAPIError) as refused:
+            await session.execute(
+                text(_LETTER_ROW), {"id": job, "label": "Open evil.example"},
+            )
+        await session.rollback()
+    _refused_by_policy(refused)
+
+
+async def test_the_role_sees_no_other_job() -> None:
+    """R-H 1. The columns the role may read of the jobs, it reads of the
+    jobs of its own transaction alone."""
+    await _job_of_another_transaction()
+    async with get_session_factory()() as session:
+        seen = await session.scalar(text("SELECT count(*) FROM notifications"))
+        await session.rollback()
+    assert seen == 0
+
+
+async def test_the_owner_meets_no_policy() -> None:
+    """R-H, the pair of row security: comms' processes log in as the
+    owner -- a superuser -- and write any job, as before."""
+    async with owner_session_factory()() as owner:
+        job = await owner.scalar(text(_job(
+            type="'promo'", title="'t'", body="'b'", target_type="'all'",
+            target_value="'*'", idempotency_key="'rh-owner'", action_data="NULL",
+        )))
+        await owner.execute(text(_INTAKE), {"id": job})
+        await owner.execute(text(_LETTER_ROW), {"id": job, "label": "label"})
+        await owner.rollback()
+    assert job is not None
+
+
+# ---------------------------------------------------------------------------
+# the door's functions: EXECUTE the role's alone, their search_path pinned
+# ---------------------------------------------------------------------------
+
+_FUNCTIONS = [
+    target.removeprefix("FUNCTION ") for target, _ in RIGHTS
+    if target.startswith("FUNCTION ")
+]
+
+
+async def test_the_functions_are_the_roles_alone() -> None:
+    """R-H 3, Mh3. After `migrate` the role may run the door's functions
+    and PUBLIC may not -- an EXECUTE given to PUBLIC since is taken back."""
+    assert len(_FUNCTIONS) == 4
+    try:
+        await _owner(f"GRANT EXECUTE ON FUNCTION {_FUNCTIONS[0]} TO PUBLIC")
+        await bring_the_role_to_its_form()
+        for function in _FUNCTIONS:
+            assert await _one(
+                "SELECT has_function_privilege('public', :f, 'EXECUTE')",
+                f=function,
+            ) is False, function
+            assert await _one(
+                "SELECT has_function_privilege(:r, :f, 'EXECUTE')",
+                r=ROLE, f=function,
+            ) is True, function
+    finally:
+        await bring_the_role_to_its_form()
+
+
+async def test_the_functions_pin_their_path() -> None:
+    """R-H, Mh8. A state of the database after `migrate`, as the role's
+    limit of connections: each function of the door runs as its owner
+    with search_path pg_catalog, pg_temp."""
+    for function in _FUNCTIONS:
+        row = (await _rows(
+            "SELECT prosecdef, proconfig FROM pg_proc"
+            " WHERE oid = to_regprocedure(:f)", f=function,
+        ))[0]
+        assert row.prosecdef is True, function
+        assert row.proconfig == ["search_path=pg_catalog, pg_temp"], function

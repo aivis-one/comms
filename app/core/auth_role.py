@@ -1,5 +1,5 @@
 # =============================================================================
-# COMMS Service -- comms-auth's own role of the database (R-F, R-G)
+# COMMS Service -- comms-auth's own role of the database (R-F, R-G, R-H)
 # =============================================================================
 #
 # comms-auth is the process the internet reaches. It does not log in as
@@ -7,9 +7,17 @@
 # as ROLE, which may do what the door does and nothing else -- no letter's
 # text, no journal, no code of another's letter, no DDL.
 #
+# WHAT THE DATABASE ITSELF BOUNDS (migration 0059): of the engine's
+# tables ROLE writes the job of the door's letter of a code and nothing
+# else -- row security on notifications, notification_transitions and
+# login_letters; the address book it never reads -- it finds a person and
+# asks whether one is active through the functions of FUNCTION rows of
+# RIGHTS, which give an id, a locale and the address that was asked.
+#
 # ITS RIGHTS ARE ONE TABLE, RIGHTS below, and every run of the machine's
-# step `migrate` gives exactly them (converge): a table of the door is a
-# row of RIGHTS -- a new table the door reads or writes, a new row; a row
+# step `migrate` gives exactly them (converge): a table or a function of
+# the door is a row of RIGHTS -- the object of the GRANT, its rights; a new
+# table the door reads or writes, a new function it calls, a new row; a row
 # forgotten is a refusal of the database on the door's way, and the door's
 # tests, which run as ROLE (tests/conftest.py, every tests/test_oauth_*.py
 # and tests/test_auth_role.py), are red. No default privilege gives ROLE a
@@ -29,7 +37,8 @@
 #     too) and every membership of it in another role taken back;
 #   - every right of it on the schema, its tables, sequences, functions
 #     and on the database taken back -- then RIGHTS given, on the tables
-#     the schema has;
+#     and functions the schema has; EXECUTE on a function of RIGHTS taken
+#     from PUBLIC (Postgres gives it to every role);
 #   - its login: with the option `oauth` on, LOGIN with the SCRAM-SHA-256
 #     verifier of PASSWORD_KEY, computed here (scram_verifier) -- the
 #     database never sees the password, nor would its log, should the
@@ -40,9 +49,21 @@
 # told by its class, never with the statement.
 #
 # KNOWN CEILING: what PUBLIC holds, ROLE holds -- Postgres' defaults:
-# CONNECT and TEMPORARY on the database, EXECUTE on functions. They give
-# no table of comms; taking them from PUBLIC would take them from every
-# role of the cluster, and converge touches ROLE alone.
+# CONNECT and TEMPORARY on the database, EXECUTE on functions (but the
+# door's own, above), pg_notify on any channel. They give no table of
+# comms; taking them from PUBLIC would take them from every role of the
+# cluster, and converge touches ROLE alone.
+#
+# KNOWN CEILING: the limits of the starts of a code (app/login/codes.py:
+# the windows of an address and of the door, the lock of an address) are
+# the code's, not the database's: a door broken into sends the letter of
+# a code to any address, as many as it likes -- the letter of the door,
+# never another text. Binding them in the database is a second writer of
+# the starts.
+#
+# KNOWN CEILING: the policies of 0059 are TO PUBLIC -- a role of another
+# process, when there is one, meets them as ROLE does, until it has its
+# own.
 #
 # ITS PASSWORD is PASSWORD_KEY of primer.yaml `env` -- the machine's,
 # minted, under `when: oauth` --, read by `migrate` alone (MIGRATE_READS):
@@ -71,7 +92,9 @@ PASSWORD_KEY = "COMMS_AUTH_DB_PASSWORD"
 MIGRATE_READS: tuple[str, ...] = (PASSWORD_KEY,)
 
 # What comms-auth does, read from its code (tests/test_auth_role.py and
-# every door's test, as ROLE, hold it): a table, its rights.
+# every door's test, as ROLE, hold it): the object of the GRANT -- a
+# table by its name, a function as FUNCTION <name>(<arguments>) --, its
+# rights.
 RIGHTS: tuple[tuple[str, str], ...] = (
     # Its start: the schema must be the code's head.
     ("alembic_version", "SELECT"),
@@ -84,17 +107,22 @@ RIGHTS: tuple[tuple[str, str], ...] = (
     ("oauth_authorization_codes", "SELECT, INSERT, DELETE"),
     ("oauth_connections", "SELECT, INSERT, UPDATE"),
     ("oauth_refresh_tokens", "SELECT, INSERT, UPDATE, DELETE"),
-    # The address book, read; FOR SHARE (the exchange holds the person)
-    # asks UPDATE of a column: updated_at, which nothing reads.
-    ("recipients", "SELECT, UPDATE (updated_at)"),
+    # The address book: no right on it -- a person found, and whether one
+    # is active, held FOR SHARE in the exchange (O-9), by the functions of
+    # 0059.
+    ("FUNCTION door_person_by_telegram(bigint)", "EXECUTE"),
+    ("FUNCTION door_person_by_email(text)", "EXECUTE"),
+    ("FUNCTION door_person_active(uuid)", "EXECUTE"),
+    ("FUNCTION door_person_held(uuid)", "EXECUTE"),
     ("recipient_roles", "SELECT"),
     # The sign-ins on the door's page.
     ("login_codes", "SELECT, INSERT, UPDATE"),
     ("login_code_locked_starts", "SELECT, INSERT"),
     ("login_attempts", "SELECT, INSERT, UPDATE"),
-    # The job of a code's letter: inserted, never read but the columns the
-    # insert reads back; never a text.
-    ("notifications", "INSERT, SELECT (created_at)"),
+    # The job of a code's letter, and nothing else (0059's row security):
+    # inserted; read back the columns the insert returns and the ones the
+    # policies of its journal and its letter ask; never a text.
+    ("notifications", "INSERT, SELECT (id, type, created_at)"),
     ("notification_transitions", "INSERT, SELECT (id, xact_id, at)"),
     ("login_letters", "INSERT"),
 )
@@ -150,6 +178,25 @@ def login_statement(*, oauth_on: bool, password: str | None) -> str:
     return f"ALTER ROLE {ROLE} LOGIN PASSWORD '{scram_verifier(password)}'"
 
 
+_FUNCTION = "FUNCTION "
+
+
+def _is_function(target: str) -> bool:
+    return target.startswith(_FUNCTION)
+
+
+def _name(target: str) -> str:
+    """A table's name, a function's signature."""
+    return target.removeprefix(_FUNCTION)
+
+
+def _object(target: str) -> str:
+    """The object of a GRANT, qualified."""
+    if _is_function(target):
+        return f"{_FUNCTION}public.{_name(target)}"
+    return f"public.{target}"
+
+
 def _form(connection: Connection) -> list[str]:
     """The statements that bring the role to its form but its login (the
     header), for the database as it is now."""
@@ -160,9 +207,13 @@ def _form(connection: Connection) -> list[str]:
         " JOIN pg_roles me ON me.oid = m.member WHERE me.rolname = :role"
     ), {"role": ROLE}).scalars().all()
     present = [
-        (table, rights) for table, rights in RIGHTS
+        (target, rights) for target, rights in RIGHTS
         if connection.execute(
-            text("SELECT to_regclass(:table)"), {"table": f"public.{table}"},
+            text(
+                "SELECT to_regprocedure(:name)" if _is_function(target)
+                else "SELECT to_regclass(:name)"
+            ),
+            {"name": f"public.{_name(target)}"},
         ).scalar() is not None
     ]
     statements = [
@@ -177,7 +228,14 @@ def _form(connection: Connection) -> list[str]:
         f"REVOKE ALL ON SCHEMA public FROM {ROLE}",
         f'REVOKE ALL ON DATABASE "{database}" FROM {ROLE}',
         f"GRANT USAGE ON SCHEMA public TO {ROLE}",
-        *[f"GRANT {rights} ON {table} TO {ROLE}" for table, rights in present],
+        *[
+            f"REVOKE ALL ON FUNCTION public.{_name(target)} FROM PUBLIC"
+            for target, _ in present if _is_function(target)
+        ],
+        *[
+            f"GRANT {rights} ON {_object(target)} TO {ROLE}"
+            for target, rights in present
+        ],
     ]
     return statements
 

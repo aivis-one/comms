@@ -106,6 +106,7 @@ import subprocess
 import sys
 import uuid
 from collections.abc import AsyncGenerator, Generator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -472,6 +473,23 @@ async def door_role(
     finally:
         await dispose_engine()
         settings.database_url = owner
+
+
+@asynccontextmanager
+async def as_the_owner() -> AsyncGenerator[None, None]:
+    """Inside a test of the door, a step of another process's code that
+    opens its own sessions -- the product's start of a code (comms-app) --,
+    run as the owner, as that process logs in on a box; the role after it.
+    A step that takes the session from the test needs none: the test
+    passes an owner's."""
+    role = settings.database_url
+    await dispose_engine()
+    settings.database_url = OWNER_URL
+    try:
+        yield
+    finally:
+        await dispose_engine()
+        settings.database_url = role
 
 
 # -----------------------------------------------------------------------------

@@ -170,14 +170,12 @@ class NoPerson:
     found: int
 
 
+# The book, through the functions of migration 0059: the role reads no
+# row of it (app/core/auth_role.py).
 _BY_TELEGRAM = text(
-    "SELECT id, locale FROM recipients"
-    " WHERE telegram_id = :telegram_id AND active"
+    "SELECT id, locale FROM door_person_by_telegram(:telegram_id)"
 )
-_BY_EMAIL = text(
-    "SELECT id, locale, email FROM recipients"
-    " WHERE lower(email) = lower(:address) AND active"
-)
+_BY_EMAIL = text("SELECT id, locale, email FROM door_person_by_email(:address)")
 
 
 def _one(rows: list[tuple[UUID, str | None]]) -> Person | NoPerson:

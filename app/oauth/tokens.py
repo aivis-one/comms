@@ -189,8 +189,10 @@ def _holds(challenge: str, verifier: str) -> bool:
     )
 
 
-_ACTIVE = text("SELECT active FROM recipients WHERE id = :id")
-_ACTIVE_HELD = text("SELECT active FROM recipients WHERE id = :id FOR SHARE")
+# Through the functions of migration 0059 (app/core/auth_role.py): the
+# held one takes the person's row FOR SHARE for this transaction.
+_ACTIVE = text("SELECT door_person_active(:id)")
+_ACTIVE_HELD = text("SELECT door_person_held(:id)")
 
 
 async def _rights_now(

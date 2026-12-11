@@ -136,7 +136,8 @@ _REQUEST = text(
     "SELECT client_id, scopes FROM oauth_authorization_requests"
     " WHERE key_hash = :key_hash AND expires_at > now()"
 )
-_ACTIVE = text("SELECT active FROM recipients WHERE id = :id")
+# Through the function of migration 0059 (app/core/auth_role.py).
+_ACTIVE = text("SELECT door_person_active(:id)")
 
 
 async def asked(request_key_hash: str) -> Asked | None:

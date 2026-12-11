@@ -57,6 +57,7 @@ from app.oauth.signin import (
 )
 from app.profile.loader import FileProfileSource, install_profile, load_profile
 from app.profile.registry import registry
+from tests.conftest import as_the_owner
 from tests.helpers import owner_session_factory, upsert_snapshot
 from tests.test_login_letter import _profile_dir
 from tests.test_oauth_authorize import _CHALLENGE, _door
@@ -742,8 +743,9 @@ class TestTheDoorDoesNotLockTheProduct:
         await browser.post("/signin/email", data={"form": form, "address": _VICTIM})
         assert len(_CODES) == 3
         for purpose in (Purpose.SIGN_IN, Purpose.RESET):
-            product = await start_code_with_letter(
-                surface=Surface.PRODUCT, purpose=purpose, address=_VICTIM,
-            )
+            async with as_the_owner():  # comms-app's start
+                product = await start_code_with_letter(
+                    surface=Surface.PRODUCT, purpose=purpose, address=_VICTIM,
+                )
             assert isinstance(product, CodeStarted)
             assert product.code is not None
