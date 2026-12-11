@@ -101,6 +101,7 @@ for _key in channel_env_keys() + module_env_keys():
 SUITE_SERVICE_TOKEN = "suite-service-token"
 os.environ["COMMS_SERVICE_TOKEN"] = SUITE_SERVICE_TOKEN
 
+import asyncio
 import subprocess
 import sys
 import uuid
@@ -114,7 +115,7 @@ from sqlalchemy import delete, event, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.engine.url import make_url
 from sqlalchemy.exc import ArgumentError
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 
 from app.audience.models import CategoryMute, GroupMembership, Recipient
 from app.core.config import settings
@@ -134,7 +135,7 @@ from app.messaging.models import Message, Section, Thread, ThreadReadState
 from app.oauth.models import AuthorizationRequest, ClientDocument, SigningKey
 from app.profile.loader import FileProfileSource, install_profile, load_profile
 from app.profile.registry import registry
-from tests.helpers import owner_session_factory, sql_shape
+from tests.helpers import OWNER_URL, owner_session_factory, sql_shape
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -331,9 +332,18 @@ async def clean_db(
 # engine of the code (app/core/database.py) logs in as it, so a right the
 # door needs and the role lacks is a refusal of the database, red here --
 # a new test of the door needs no line for it. What the test does itself
-# is the owner's (tests/helpers.py owner_session_factory). The role's
-# login is brought to its form once per session, as `migrate` brings it
-# (converge), with a password of the suite.
+# is the owner's (tests/helpers.py owner_session_factory).
+#
+# The role is in its form before each such test, whatever ran before it:
+# as `migrate` leaves it (converge), the option on, with a password of
+# the suite. A test that runs alembic -- tests/test_deploy_hardening.py,
+# tests/test_auth_role.py -- runs converge with the suite's environment,
+# the option off: NOLOGIN, no password; a test that changes the role
+# (tests/test_auth_role.py) leaves it otherwise. So before each test one
+# read as the owner -- the role's login, its verifier, the grants of the
+# schema -- is compared with what the last bringing left; another, and
+# the role is brought again. A test of another module that logs in as
+# the role (tests/test_comms_auth.py) asks for the same fixture.
 #
 # A test of a module of the door that runs ANOTHER process's code -- the
 # API of comms-app, the consumer, the worker, which log in as the owner
@@ -372,9 +382,42 @@ def role_url() -> str:
     ).render_as_string(hide_password=False)
 
 
+# The role's form as the owner reads it: its login and stored verifier,
+# and the grants of every relation of the schema, of a table and of its
+# columns -- what converge sets and a test may change.
+_THE_FORM = text(
+    "SELECT a.rolcanlogin, a.rolpassword, a.rolconnlimit,"
+    " (SELECT count(*) FROM pg_db_role_setting s WHERE s.setrole = a.oid),"
+    " (SELECT count(*) FROM pg_auth_members m WHERE m.member = a.oid),"
+    " (SELECT string_agg(c.relname || '=' || coalesce(c.relacl::text, '')"
+    "   || coalesce((SELECT string_agg(t.attname || t.attacl::text, ','"
+    "     ORDER BY t.attnum) FROM pg_attribute t"
+    "     WHERE t.attrelid = c.oid AND t.attacl IS NOT NULL), ''),"
+    "   ';' ORDER BY c.relname)"
+    "  FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace)"
+    " FROM pg_authid a WHERE a.rolname = 'comms_auth'"
+)
+_brought: list[tuple[Any, ...]] = []  # the form the last bringing left
+
+
+_reader: dict[asyncio.AbstractEventLoop, AsyncEngine] = {}
+
+
+async def _the_form() -> tuple[Any, ...] | None:
+    """One read as the owner, on an engine of its own kept for the loop:
+    a new connection per test of the door was most of the cost."""
+    loop = asyncio.get_running_loop()
+    if loop not in _reader:
+        _reader[loop] = create_async_engine(OWNER_URL, pool_size=1, max_overflow=0)
+    async with _reader[loop].connect() as connection:
+        row = (await connection.execute(_THE_FORM)).one_or_none()
+    return None if row is None else tuple(row)
+
+
 async def bring_the_role_to_its_form() -> None:
     """The role as `migrate` leaves it, the option on, with the suite's
-    password (app/core/auth_role.py converge), committed."""
+    password (app/core/auth_role.py converge), committed; its form kept
+    for the_role_in_its_form to compare."""
     from app.core.auth_role import converge
 
     async with owner_session_factory()() as session:
@@ -385,22 +428,42 @@ async def bring_the_role_to_its_form() -> None:
             ),
         )
         await session.commit()
+    form = await _the_form()
+    assert form is not None
+    _brought[:] = [form]
 
 
-@pytest.fixture(scope="session")
+async def _role_in_its_form() -> None:
+    """The role in the suite's form now (the paragraph above): one read
+    when nothing changed it, converge when something did."""
+    if not _brought or await _the_form() != _brought[0]:
+        await bring_the_role_to_its_form()
+
+
+@pytest.fixture
 async def the_role_in_its_form(apply_migrations: None) -> None:
-    await bring_the_role_to_its_form()
+    await _role_in_its_form()
+
+
+@pytest.fixture(scope="session", autouse=True)
+async def _the_reader_closed() -> AsyncGenerator[None, None]:
+    yield
+    for engine in _reader.values():
+        await engine.dispose()
+    _reader.clear()
 
 
 @pytest.fixture(autouse=True)
 async def door_role(
-    request: pytest.FixtureRequest, clean_db: None, the_role_in_its_form: None,
+    request: pytest.FixtureRequest, clean_db: None,
 ) -> AsyncGenerator[None, None]:
     """The code under test logs in as comms_auth, for a test of the door
-    (the paragraph above); the owner's engine again after it."""
+    (the paragraph above), the role in its form; the owner's engine again
+    after it."""
     if not runs_as_the_door(request.node):
         yield
         return
+    await _role_in_its_form()
     owner = settings.database_url
     await dispose_engine()
     settings.database_url = role_url()

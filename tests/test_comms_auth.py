@@ -72,6 +72,10 @@ from tests.conftest import FIXTURE_PROFILE_DIR, REPO_ROOT, role_url
 from tests.test_oauth_consent import _DOOR
 from tests.test_oauth_profile import VELO, make_profile, page_texts
 
+# The live comms-auth logs in as the role (_env): the role in the suite's
+# form before each test, whatever ran before (tests/conftest.py).
+pytestmark = pytest.mark.usefixtures("the_role_in_its_form")
+
 _COMPOSE: dict[str, Any] = yaml.safe_load(
     (REPO_ROOT / "deploy" / "docker-compose.yml").read_text(encoding="utf-8"),
 )
