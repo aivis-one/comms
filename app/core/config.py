@@ -532,9 +532,10 @@ class Settings(BaseSettings):
     # On a box the machine gives it: the comms/ directory of the
     # product's package of texts, copied and bound read-only, its path
     # under this variable (primer.yaml `accepts.texts`); no package, no
-    # variable. Empty = the profile's templates/, as before D. Set, every
-    # language of LANGUAGES must have every type and channel the set has
-    # templates of. See app/profile/loader.py, THE SET OF TEXTS.
+    # variable. Empty = the profile's templates/, as before D. Set, the
+    # start reads it tolerantly: a piece of it wrong is left out, a piece
+    # missing for a language of LANGUAGES is a line of the log, never a
+    # refusal. See app/profile/loader.py, THE SET OF TEXTS.
     templates_texts_dir: str = ""
 
     # -- Notification engine --

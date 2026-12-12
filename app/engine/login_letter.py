@@ -11,6 +11,16 @@
 # product's: the profile's templates of the type (the start refuses a
 # profile without them, app/profile/loader.py login_letter_problems).
 #
+# NO TEXT, NO LETTER (TX-1). A set of texts (TEMPLATES_TEXTS_DIR) is read
+# tolerantly: one without the letter's subject or body in the default
+# language starts all the same, an error in the log. The job's own title
+# and body are empty, so such a letter would carry no code: a start whose
+# language's chain (the language, then the default) finds no subject or
+# body is refused before it starts (letter_ready, asked by both routes
+# that start one) as with the option off -- the path unknown, 404
+# (app/api/login_email.py, app/auth.py). Nothing is started, nothing
+# kept.
+#
 # ONE TRANSACTION. The job is written by the start's hook (OnStarted),
 # with the start's session, before its commit: the attempt and its
 # letter are both kept or neither. A locked address runs no hook -- no
@@ -46,6 +56,7 @@ from app.core.constants import LOGIN_LETTER_TYPE
 from app.engine.constants import ADDRESS_TARGET
 from app.engine.models import LoginLetter
 from app.engine.service import canonical_fingerprint, create_notification
+from app.engine.template_engine import has_template
 from app.engine.wake import signal_lane
 from app.login.codes import (
     CODE_LIFETIME,
@@ -99,6 +110,22 @@ async def enqueue_login_letter(session: AsyncSession, order: LetterOrder) -> Non
     await signal_lane(session, notification.lane)
 
 
+# The fields the letter's texts are made of (app/profile/loader.py
+# _LOGIN_LETTER_FIELDS): without either it would go with the job's own
+# text, which is empty.
+_LETTER_FIELDS = ("subject", "body")
+
+
+def letter_ready(language: str | None) -> bool:
+    """Whether the letter of a sign-in in `language` (None -- the
+    default) has a subject and a body by the chain of the texts
+    (app/engine/template_engine.py has_template)."""
+    return all(
+        has_template(LOGIN_LETTER_TYPE, "email", field, language)
+        for field in _LETTER_FIELDS
+    )
+
+
 async def start_code_with_letter(
     *,
     surface: Surface,
@@ -113,7 +140,7 @@ async def start_code_with_letter(
     with the letter's hook -- what the route calls (A-4). `language` is
     one of the instance's LANGUAGES, checked by the caller; None -- the
     instance's default. `surface` -- whose windows and lock the start
-    counts in (app/login/codes.py)."""
+    counts in (app/login/codes.py). The caller has asked letter_ready."""
     return await start_code(
         surface=surface,
         purpose=purpose,

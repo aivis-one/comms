@@ -6,11 +6,13 @@ profile's templates/, and a profile that has templates/ too (an empty one
 as well) refuses, naming both; unset, as before; a set that is not there
 refuses; findings name TEMPLATES_TEXTS_DIR/<locale>.yaml. THE LANGUAGES:
 with a set every language of LANGUAGES has every type and channel the
-set has templates of, or the start refuses naming each -- and without a
-set the profile's rule alone holds. VALIDATE:
+set has templates of, or the start names each in its log and starts (TX-1)
+-- and without a set the profile's rule alone holds. VALIDATE:
 --texts alone (no profile: types not asked), --profile with --texts, the
 profile alone as before, neither a wrong command line. THE LETTER of the
-sign-in (A-3) is checked on the templates in effect.
+sign-in (A-3) is checked on the templates in effect. THE START IS
+TOLERANT of a set (TX-1, app/profile/loader.py set_at_the_start): a piece
+wrong is left out and logged, the profile's templates/ as strict as before.
 
 Mutations: the set not read (M1), merged (M2), no refusal of both (M3),
 no coverage, by type only, without the
@@ -23,7 +25,6 @@ the base (M12), a missing set skipped (M13) -- each red here.
 
 import copy
 import json
-import re
 import shutil
 from collections.abc import Iterator
 from pathlib import Path
@@ -31,10 +32,12 @@ from typing import Any
 
 import pytest
 import yaml
+from structlog.testing import capture_logs
 
 from app import cli
 from app.core.config import settings
 from app.core.exceptions import ProfileError
+from app.engine.login_letter import letter_ready
 from app.profile.loader import (
     FileProfileSource,
     install_profile_from_settings,
@@ -112,6 +115,14 @@ def deploy(monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
     registry.reset()
 
 
+def _gaps(logs: list[dict[str, Any]], level: str = "warning") -> list[str]:
+    """The lines the start logged of a set (profile_texts_gap) at `level`."""
+    return [
+        entry["problem"] for entry in logs
+        if entry["event"] == "profile_texts_gap" and entry["log_level"] == level
+    ]
+
+
 def _title(locale: str = "en", type_key: str = "unit_event") -> Any:
     return registry.get_template(locale, type_key, "telegram", "title")
 
@@ -186,17 +197,18 @@ class TestTheLanguages:
     def test_a_language_of_the_instance_the_set_lacks(
         self, root: Path, texts: Path, deploy: Any,
     ) -> None:
-        with pytest.raises(ProfileError) as refused:
-            deploy(
+        """TX-1: the start goes, one line of its log per piece missing."""
+        with capture_logs() as logs:
+            assert deploy(
                 templates_dir=str(root), templates_texts_dir=str(texts),
                 languages="en,ru,uk",
             )
-        findings = refused.value.findings
+        found = _gaps(logs)
         assert "TEMPLATES_TEXTS_DIR/uk.yaml: unit_event.telegram is missing" in (
-            " ".join(findings)
+            " ".join(found)
         )
-        assert all(f.startswith("TEMPLATES_TEXTS_DIR/uk.yaml") for f in findings)
-        assert len(findings) == 13  # 7 types: 6 with two channels, 1 with one
+        assert all(f.startswith("TEMPLATES_TEXTS_DIR/uk.yaml") for f in found)
+        assert len(found) == 13  # 7 types: 6 with two channels, 1 with one
 
     def test_without_a_set_as_before(self, deploy: Any) -> None:
         """INERT: the profile's templates/ and a language of LANGUAGES it
@@ -211,24 +223,25 @@ class TestTheLanguages:
         sheets = _full()
         del sheets["ru"]["unit_event"]["email"]
         texts = _write(tmp_path / "set", sheets)
-        with pytest.raises(ProfileError) as refused:
-            deploy(templates_dir=str(root), templates_texts_dir=str(texts))
-        assert refused.value.findings == (
+        with capture_logs() as logs:
+            assert deploy(templates_dir=str(root), templates_texts_dir=str(texts))
+        assert _gaps(logs) == [
             "TEMPLATES_TEXTS_DIR/ru.yaml: unit_event.email is missing -- every "
             "language of LANGUAGES has every type and channel the set has "
             "templates of",
-        )
+        ]
 
     def test_the_default_language_too(
         self, root: Path, tmp_path: Path, deploy: Any,
     ) -> None:
         sheets = _full()
         texts = _write(tmp_path / "ru-only", {"ru": sheets["ru"]})
-        with pytest.raises(ProfileError) as refused:
-            deploy(templates_dir=str(root), templates_texts_dir=str(texts))
-        assert any(f.startswith("TEMPLATES_TEXTS_DIR/en.yaml") for f in (
-            refused.value.findings
-        ))
+        with capture_logs() as logs:
+            assert deploy(templates_dir=str(root), templates_texts_dir=str(texts))
+        found = _gaps(logs)
+        assert found and all(
+            f.startswith("TEMPLATES_TEXTS_DIR/en.yaml") for f in found
+        )
 
     def test_a_channel_missing_in_the_default_language(
         self, root: Path, tmp_path: Path, deploy: Any,
@@ -238,13 +251,13 @@ class TestTheLanguages:
         sheets = _full()
         del sheets["en"]["unit_event"]["email"]
         texts = _write(tmp_path / "set", sheets)
-        with pytest.raises(ProfileError) as refused:
-            deploy(templates_dir=str(root), templates_texts_dir=str(texts))
-        assert refused.value.findings == (
+        with capture_logs() as logs:
+            assert deploy(templates_dir=str(root), templates_texts_dir=str(texts))
+        assert _gaps(logs) == [
             "TEMPLATES_TEXTS_DIR/en.yaml: unit_event.email is missing -- every "
             "language of LANGUAGES has every type and channel the set has "
             "templates of",
-        )
+        ]
 
     def test_the_pair_a_set_that_covers(
         self, root: Path, texts: Path, deploy: Any,
@@ -375,7 +388,230 @@ class TestTheLetter:
             templates_dir=str(root), templates_texts_dir=str(texts),
             login_email_enabled="true",
         )
-        # The pair: the same set without the letter's sheets refuses.
+        assert letter_ready(None) and letter_ready("ru")
+        # The pair: the same set without the letter's sheets starts (TX-1)
+        # -- an error in the log, and no sign-in by e-mail in a language
+        # whose letter has no text (app/engine/login_letter.py).
         bare = _write(tmp_path / "bare", _full())
-        with pytest.raises(ProfileError, match=re.escape("login.email_code")):
-            deploy(templates_texts_dir=str(bare))
+        with capture_logs() as logs:
+            assert deploy(templates_texts_dir=str(bare))
+        (line,) = _gaps(logs, "error")
+        assert line.startswith("type login.email_code: no email subject and body in en")
+        assert not letter_ready(None) and not letter_ready("ru")
+
+
+# =============================================================================
+# TX-1 -- the start reads a set tolerantly; validate and templates/ strictly
+# =============================================================================
+
+
+def _extra(sheets: dict[str, dict[str, Any]], _texts: Path) -> None:
+    for tree in sheets.values():
+        tree["brand.unknown"] = {"telegram": {"title": "T", "body": "B"}}
+
+
+def _blank(sheets: dict[str, dict[str, Any]], _texts: Path) -> None:
+    sheets["ru"]["unit_event"]["email"]["subject"] = "   "
+
+
+def _domain(sheets: dict[str, dict[str, Any]], _texts: Path) -> None:
+    sheets["ru"]["unit_event"]["email"]["subject"] = "see t.me/brand"
+
+
+def _telegram(sheets: dict[str, dict[str, Any]], _texts: Path) -> None:
+    sheets["ru"]["unit_event"]["telegram"]["title"] = "<b>open"
+
+
+def _channel(sheets: dict[str, dict[str, Any]], _texts: Path) -> None:
+    sheets["ru"]["unit_event"]["fax"] = {"title": "T"}
+
+
+def _not_yaml(_sheets: dict[str, dict[str, Any]], texts: Path) -> None:
+    (texts / "ru.yaml").write_text("unit_event: [\n", encoding="utf-8")
+
+
+def _twice(_sheets: dict[str, dict[str, Any]], texts: Path) -> None:
+    path = texts / "ru.yaml"
+    path.write_text(
+        path.read_text(encoding="utf-8")
+        + "unit_event:\n  telegram:\n    title: again\n",
+        encoding="utf-8",
+    )
+
+
+def _list(_sheets: dict[str, dict[str, Any]], texts: Path) -> None:
+    (texts / "ru.yaml").write_text("- unit_event\n", encoding="utf-8")
+
+
+def _stray(_sheets: dict[str, dict[str, Any]], texts: Path) -> None:
+    (texts / "en.yml").write_text("unit_event: {}\n", encoding="utf-8")
+
+
+def _ru(field: str, channel: str = "email") -> Any:
+    return registry.get_template("ru", "unit_event", channel, field)
+
+
+# (the change, the words of its line, what is left out -- checked on the
+# registry the start installed, what stays beside it)
+_PIECES = [
+    pytest.param(
+        _extra, "template for type 'brand.unknown'",
+        lambda: registry.get_template("en", "brand.unknown", "telegram", "title")
+        is None and _title() is not None,
+        id="undeclared-type",
+    ),
+    pytest.param(
+        _blank, "unit_event.email.subject is blank",
+        lambda: _ru("subject") is None and _ru("title", "telegram") is not None
+        and registry.get_template("en", "unit_event", "email", "subject"),
+        id="blank-text",
+    ),
+    pytest.param(
+        _domain, "unit_event.email.subject contains an external domain",
+        lambda: _ru("subject") is None and _ru("title", "telegram") is not None
+        and registry.get_template("en", "unit_event", "email", "subject"),
+        id="domain-literal",
+    ),
+    pytest.param(
+        _telegram, "Telegram would not parse",
+        lambda: _ru("title", "telegram") is None
+        and _ru("body", "telegram") is None and _ru("subject") is not None
+        and _title() is not None,
+        id="telegram-markup",
+    ),
+    pytest.param(
+        _channel, "channel key 'fax'",
+        lambda: _ru("fax", "fax") is None and _ru("subject") is not None,
+        id="unknown-channel",
+    ),
+    pytest.param(
+        _not_yaml, "Invalid YAML",
+        lambda: _ru("subject") is None and _ru("title", "telegram") is None
+        and _title() is not None,
+        id="not-yaml",
+    ),
+    pytest.param(
+        _twice, "is declared a second time",
+        lambda: _ru("subject") is None and _ru("title", "telegram") is None
+        and _title() is not None,
+        id="key-twice",
+    ),
+    pytest.param(
+        _list, "must be a mapping",
+        lambda: _ru("subject") is None and _ru("title", "telegram") is None
+        and _title() is not None,
+        id="not-a-mapping",
+    ),
+    pytest.param(
+        _stray, "en.yml: is not a templates file",
+        lambda: _title() is not None and _ru("subject") is not None,
+        id="stray-entry",
+    ),
+]
+
+
+class TestTheStartIsTolerant:
+    @pytest.mark.parametrize(("change", "words", "left_out"), _PIECES)
+    def test_a_piece_wrong_is_left_out_and_logged(
+        self, root: Path, tmp_path: Path, deploy: Any,
+        change: Any, words: str, left_out: Any,
+    ) -> None:
+        """Items 1-3: the start goes; the piece is left out -- the rest of
+        the set installed --, its problem a line of the log; and `comms
+        validate` refuses the same set with the same line (item 4)."""
+        sheets = _full()
+        texts = tmp_path / "set"
+        _write(texts, sheets)
+        change(sheets, texts)
+        if change in (_extra, _blank, _domain, _telegram, _channel):
+            _write(texts, sheets)
+        with capture_logs() as logs:
+            assert deploy(templates_dir=str(root), templates_texts_dir=str(texts))
+        found = [line for line in _gaps(logs) if words in line]
+        assert found, _gaps(logs)
+        assert left_out()
+        with pytest.raises(ProfileError) as refused:
+            load_profile(FileProfileSource(root, texts))
+        assert set(found) <= set(refused.value.findings)
+
+    def test_validate_says_the_same_and_exits_1(
+        self, root: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """Item 4: `--texts` and `--profile --texts` on a set the start
+        takes -- every problem, exit 1, as before."""
+        sheets = _full()
+        _extra(sheets, tmp_path)
+        _blank(sheets, tmp_path)
+        texts = _write(tmp_path / "set", sheets)
+        code, out = _validate(capsys, "--texts", str(texts))
+        assert code == 1 and "unit_event.email.subject is blank" in out
+        assert "brand.unknown" not in out  # no profile: types not asked
+        code, out = _validate(
+            capsys, "--profile", str(root), "--texts", str(texts),
+            "--languages", "en,ru,uk",
+        )
+        assert code == 1
+        assert "template for type 'brand.unknown'" in out
+        assert "unit_event.email.subject is blank" in out
+
+    def test_the_frame_wrong_its_html_goes_with_it(
+        self, root: Path, tmp_path: Path, deploy: Any,
+    ) -> None:
+        """R8: the frame left out, an `html` field leans on nothing -- left
+        out too, on the next pass; the letter goes as text."""
+        sheets = _full()
+        sheets["en"]["unit_event"]["email"]["html"] = "<p>{body}</p>"
+        texts = _write(tmp_path / "set", sheets)
+        (texts / "email_frame.html").write_text(
+            "<div>{content}{content}</div>", encoding="utf-8",
+        )
+        with capture_logs() as logs:
+            assert deploy(templates_dir=str(root), templates_texts_dir=str(texts))
+        found = _gaps(logs)
+        assert any("holds {content} 2 times" in line for line in found)
+        assert any("unit_event.email.html needs the frame" in line for line in found)
+        assert registry.email_frame() is None
+        assert registry.get_template("en", "unit_event", "email", "html") is None
+        assert registry.get_template("en", "unit_event", "email", "subject")
+
+    def test_nothing_wrong_nothing_said(
+        self, root: Path, texts: Path, deploy: Any,
+    ) -> None:
+        """The pair: a set that covers LANGUAGES -- no line."""
+        with capture_logs() as logs:
+            assert deploy(templates_dir=str(root), templates_texts_dir=str(texts))
+        assert _gaps(logs) == [] and _gaps(logs, "error") == []
+
+    def test_the_profiles_templates_stay_strict(
+        self, deploy: Any, tmp_path: Path,
+    ) -> None:
+        """Item 5: the profile's templates/ with a sheet of a type it does
+        not declare -- the start refuses, as before."""
+        root = tmp_path / "profile"
+        shutil.copytree(_FIXTURE, root)
+        path = root / "templates" / "en.yaml"
+        path.write_text(
+            path.read_text(encoding="utf-8")
+            + "\nbrand.unknown:\n  telegram:\n    title: T\n",
+            encoding="utf-8",
+        )
+        with pytest.raises(ProfileError) as refused:
+            deploy(templates_dir=str(root))
+        assert any(
+            "template for type 'brand.unknown'" in finding
+            for finding in refused.value.findings
+        )
+
+    def test_a_set_not_there_and_both_still_refuse(
+        self, root: Path, texts: Path, tmp_path: Path, deploy: Any,
+    ) -> None:
+        """R1, R2 stay refusals: a set that is not there (the deploy's
+        error), templates/ beside a set (the product's code)."""
+        with pytest.raises(ProfileError, match="Check TEMPLATES_TEXTS_DIR"):
+            deploy(
+                templates_dir=str(root),
+                templates_texts_dir=str(tmp_path / "nowhere"),
+            )
+        (root / "templates").mkdir()
+        with pytest.raises(ProfileError, match="TEMPLATES_TEXTS_DIR is set"):
+            deploy(templates_dir=str(root), templates_texts_dir=str(texts))

@@ -29,6 +29,7 @@ import hmac
 import json
 import re
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -40,6 +41,7 @@ from structlog.testing import capture_logs
 
 from app.api import login_email as login_email_api
 from app.core.config import settings
+from app.core.constants import LOGIN_LETTER_TYPE
 from app.core.database import get_session_factory
 from app.login.codes import CodeStarted, Purpose, Surface, check_code, start_code
 from app.login.models import LoginCode
@@ -387,3 +389,50 @@ async def test_the_product_starts_on_its_surface(client: AsyncClient) -> None:
 def _keyed(domain: str, value: str) -> str:
     message = f"{domain}\0{value}".encode()
     return hmac.new(_PEPPER.encode(), message, hashlib.sha256).hexdigest()
+
+
+# =============================================================================
+# TX-1 -- a set of texts without the letter: no start, as with the option off
+# =============================================================================
+
+
+def _without_the_letter(letter_profile: Path, *languages: str) -> None:
+    """The profile installed with the letter's sheets taken out of
+    `languages` -- what the start installs from a set of texts that lacks
+    them (app/profile/loader.py set_at_the_start)."""
+    profile = load_profile(FileProfileSource(letter_profile))
+    registry.reset()
+    install_profile(replace(profile, templates={
+        locale: {
+            key: sheet for key, sheet in tree.items()
+            if not (locale in languages and key == LOGIN_LETTER_TYPE)
+        }
+        for locale, tree in profile.templates.items()
+    }))
+
+
+class TestNoTextNoLetter:
+    async def test_the_start_is_the_unknown_path(
+        self, client: AsyncClient, letter_profile: Path,
+    ) -> None:
+        """No subject and body in the default language: a start in it is
+        answered as the path unknown -- the option off --, nothing kept."""
+        _without_the_letter(letter_profile, "en")
+        unknown = await client.post(
+            "/api/v1/login/email/nowhere", json={"purpose": "sign_in"},
+        )
+        before = await _attempts()
+        answer = await _start(client)
+        assert (answer.status_code, answer.json()) == (
+            unknown.status_code, unknown.json(),
+        ) and answer.status_code == 404
+        assert await _attempts() == before
+
+    async def test_a_language_with_its_own_letter_starts(
+        self, client: AsyncClient, letter_profile: Path,
+    ) -> None:
+        """The pair: ru has the letter's sheet, the default has none -- a
+        start in ru goes; in en, refused."""
+        _without_the_letter(letter_profile, "en")
+        assert (await _start(client, language="ru")).status_code == 202
+        assert (await _start(client, language="en")).status_code == 404

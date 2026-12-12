@@ -21,9 +21,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from structlog.testing import capture_logs
 
 from app.core.config import settings
 from app.core.exceptions import ProfileError
+from app.oauth.page import consent_content, page_text, scope_text
 from app.profile.email_html import email_html_problem
 from app.profile.loader import (
     FileProfileSource,
@@ -32,9 +34,10 @@ from app.profile.loader import (
     validate_profile,
     validate_texts,
 )
-from app.profile.oauth import PAGE_TEXTS
+from app.profile.oauth import PAGE_TEXTS, OAuthDoor, OAuthGrants, OAuthTexts
 from app.profile.registry import registry
 from tests.test_oauth_profile import VELO, VELO_SCOPES, make_profile, page_texts, sheets
+from tests.test_profile_texts import _gaps
 
 _LANGUAGES = ["en", "ru"]
 # Assembled at run time: an address the fence of domains knows.
@@ -192,7 +195,10 @@ class TestTheCoverage:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """Mo13. One rule: the start on a set of texts with the option on
-        names what `comms validate --profile --texts --languages` names."""
+        names what `comms validate --profile --texts --languages` names --
+        in its log, and starts (TX-1); validate refuses. The same piece,
+        the file and the key: validate by the profile's rule (R-E2), which
+        the start leaves to LANGUAGES, the start by LANGUAGES."""
         root = make_profile(tmp_path / "p", VELO, templates=False)
         ru = page_texts("ru")
         del ru["title"]
@@ -204,11 +210,16 @@ class TestTheCoverage:
         monkeypatch.setattr(settings, "languages", "en,ru")
         monkeypatch.setattr(settings, "oauth_enabled", "true")
         try:
-            with pytest.raises(ProfileError) as caught:
-                install_profile_from_settings()
+            with capture_logs() as logs:
+                assert install_profile_from_settings()
         finally:
             registry.reset()
-        assert caught.value.findings == validated
+        def pieces(lines: Any) -> set[str]:
+            return {line.split(" -- ")[0] for line in lines if ": oauth." in line}
+
+        assert pieces(validated) == pieces(_gaps(logs)) == {
+            "TEMPLATES_TEXTS_DIR/ru.yaml: oauth.title is missing",
+        }
 
     def test_the_start_on_templates_asks_it_too(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
@@ -301,3 +312,89 @@ class TestTheFrameOfThePage:
         assert email_html_problem("<script></script>") == (
             "carries <script>, which no letter does (line 1, column 1)"
         )
+
+
+# =============================================================================
+# TX-1 -- a text the page lacks: the default language's, else its name
+# =============================================================================
+
+
+def _page_door(texts: dict[str, OAuthTexts]) -> OAuthDoor:
+    return OAuthDoor(
+        grants=OAuthGrants(scopes=("read",), roles={"user": ("read",)}),
+        texts=texts, page=None,
+    )
+
+
+class TestATextTheSetLacks:
+    @pytest.fixture(autouse=True)
+    def _languages(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(settings, "languages", "en,ru")
+        monkeypatch.setattr(settings, "default_language", "en")
+
+    def test_the_default_languages_text(self) -> None:
+        """ru has no title: the page in ru takes en's -- the chain of every
+        text of the brand."""
+        door = _page_door({
+            "en": OAuthTexts(page={"title": "Sign in to {client}"},
+                             scopes={"read": "Read <all>"}),
+            "ru": OAuthTexts(page={"consent_heading": "ru heading"}),
+        })
+        assert page_text(door, "ru", "title", "C&o") == "Sign in to C&amp;o"
+        assert page_text(door, "ru", "consent_heading") == "ru heading"
+        assert scope_text(door, "ru", "read") == "Read &lt;all&gt;"
+
+    def test_none_has_it_its_name(self) -> None:
+        """Neither the page's language nor the default has it: the name,
+        escaped, never formatted (its braces are the name's)."""
+        door = _page_door({"en": OAuthTexts(), "ru": OAuthTexts()})
+        assert page_text(door, "ru", "title", "C") == "{oauth.title}"
+        assert scope_text(door, "en", "read", "C") == "{oauth.scopes.read}"
+        rights = consent_content(
+            door, "ru", "f" * 10, client="C", logo=None, rights=["read"],
+        )
+        assert "<li>{oauth.scopes.read}</li>" in rights
+        assert "<h1>{oauth.consent_heading}</h1>" in rights
+
+    def test_a_language_of_no_texts_at_all(self) -> None:
+        """ru has no section: en's texts, as for a letter."""
+        door = _page_door({"en": OAuthTexts(page={"title": "T"})})
+        assert page_text(door, "ru", "title") == "T"
+
+    def test_a_set_with_texts_wrong_starts_without_them(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The start on a set (TX-1, L2-L4): a key of the page this comms
+        does not know, a text of a right the profile does not declare, a
+        text with a domain -- each left out alone and logged; the door's
+        other texts installed."""
+        root = make_profile(tmp_path / "p", VELO, templates=False)
+        ru = page_texts("ru")
+        ru["titel"] = "typo"
+        ru["scopes"]["nope"] = "ru may nope"
+        ru["title"] = "see t.me/brand"
+        texts = sheets(tmp_path / "texts", {"en": page_texts("en"), "ru": ru})
+        monkeypatch.setattr(settings, "templates_dir", str(root))
+        monkeypatch.setattr(settings, "templates_texts_dir", str(texts))
+        monkeypatch.setattr(settings, "languages", "en,ru")
+        monkeypatch.setattr(settings, "default_language", "en")
+        monkeypatch.setattr(settings, "oauth_enabled", "true")
+        try:
+            with capture_logs() as logs:
+                assert install_profile_from_settings()
+            door = registry.oauth_door()
+        finally:
+            registry.reset()
+        assert door is not None
+        given = door.texts["ru"]
+        assert "title" not in given.page and "titel" not in given.page
+        assert given.page["consent_heading"] == "ru consent_heading {client}"
+        assert "nope" not in given.scopes and given.scopes["read"] == "ru may read"
+        found = " ".join(_gaps(logs))
+        for words in (
+            "oauth: unknown key 'titel'", "oauth.scopes.nope: no right",
+            "oauth.title contains an external domain",
+            "ru.yaml: oauth.title is missing",
+        ):
+            assert words in found, found
+        assert page_text(door, "ru", "title", "C") == "en title C"

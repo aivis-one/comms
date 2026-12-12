@@ -57,8 +57,12 @@
 # so no type is asked to be declared (app/profile/loader.py
 # validate_texts). `--profile <p> --texts <dir>`, a product's own check:
 # the profile with the set as its templates, every check of the start
-# with no instance. One of the two at least; the instance's LANGUAGES
-# only the start knows, and checks -- or a product's CI that names them:
+# with no instance. Both STRICT: every problem of the set refuses, exit
+# 1 -- the start reads a set tolerantly (TX-1, app/profile/loader.py
+# set_at_the_start: the same problems, lines of its log), and the machine
+# prints this exit as a warning. One of the two at least; the instance's
+# LANGUAGES only the start knows, and says -- or a product's CI that
+# names them:
 # `--texts <dir> --languages <en,ru>` (M-4, with `--profile` or not)
 # asks the set the start's coverage of them (app/profile/loader.py
 # texts_coverage_problems), the list held to the form of LANGUAGES
@@ -220,7 +224,9 @@ def _parser() -> argparse.ArgumentParser:
     )
     derive.add_argument("name", choices=sorted(_VALUES))
     validate = commands.add_parser(
-        "validate", help="check a product profile as comms' start checks it",
+        "validate",
+        help="check a product profile as comms' start checks it -- and a "
+        "set of texts strictly: the start logs what this refuses",
     )
     validate.add_argument("--profile", help="the profile's directory")
     validate.add_argument(

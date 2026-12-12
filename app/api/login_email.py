@@ -63,6 +63,7 @@ from pydantic import (
     ValidationInfo,
     field_validator,
 )
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api.contract import ContractRoute
 from app.api.errors import ErrorClass, refusal
@@ -71,7 +72,7 @@ from app.core.config import settings
 from app.core.constants import MAX_EMAIL_LEN
 from app.core.email_address import EmailFlaw, email_address
 from app.core.languages import is_instance_language
-from app.engine.login_letter import start_code_with_letter
+from app.engine.login_letter import letter_ready, start_code_with_letter
 from app.login.codes import (
     ADDRESS_STARTS,
     ADDRESS_WINDOW,
@@ -260,12 +261,20 @@ _PROVES = (
         "client_ip on every start: without it there is no limit by IP. A "
         "field refused is 422 `validation`, naming it and never its value; "
         "nothing is kept of a refused start. 429 `rate_limited` with "
-        "Retry-After, whole seconds: nothing was started. " + _numbers()
+        "Retry-After, whole seconds: nothing was started. 404 `not_found`, "
+        "as with the option off: the brand's texts give the letter no "
+        "subject or body in the start's language (nor in the default) -- "
+        "nothing was started. " + _numbers()
     ),
 )
 async def start(body: EmailStartIn) -> dict[str, Any] | JSONResponse:
     """Start a sign-in by a code for an address; the attempt and its term
     -- the same answer for every address."""
+    if not letter_ready(body.language):
+        # The letter has no text in this language (a set of texts without
+        # it, app/engine/login_letter.py): as with the option off -- the
+        # path unknown; nothing is started.
+        raise StarletteHTTPException(status_code=404)
     started = await start_code_with_letter(
         surface=Surface.PRODUCT,
         purpose=Purpose(body.purpose),

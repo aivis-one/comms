@@ -497,11 +497,18 @@ class TestTheStrings:
         assert f'<img src="{_URL}/logo.png"' in html  # ru has none: en
         assert "<p>Brand, 24/7</p>" not in html
 
-    async def test_a_string_nowhere_is_empty(self) -> None:
+    async def test_a_string_nowhere_is_its_name(self) -> None:
+        """TX-1: a set of texts may lack a string in every language of the
+        chain (app/profile/loader.py set_at_the_start) -- the letter shows
+        the hole by its name, never a silence."""
         _sheet(subject="S", body="B")
         _frame(strings={})
         html = await _html()
-        assert html.endswith("</a></body></html>")
+        assert html.startswith(
+            "<html><head><title>S</title><style>p { margin: 0 }</style></head>"
+            "<body>{frame_logo}<div>",
+        )
+        assert html.endswith("</a>{frame_footer}{frame_unsub}</body></html>")
 
     async def test_a_string_that_does_not_render(self) -> None:
         _sheet(subject="S", body="B")

@@ -15,6 +15,12 @@
 # none -- else DEFAULT_LANGUAGE. A header that does not parse names none,
 # never a refusal: the page is still drawn.
 #
+# ITS TEXTS by the chain of every text of the brand (app/core/languages.py
+# chain): the page's language, then DEFAULT_LANGUAGE -- and a text neither
+# has is its name, {oauth.<key>} ({oauth.scopes.<right>} of a right): a
+# set of texts may lack one (TX-1, app/profile/loader.py
+# set_at_the_start), and the page shows the hole rather than hide it.
+#
 # ITS DRAWING: the content comms writes -- every text of the brand escaped
 # (the texts are text, the header of app/profile/oauth.py), `{client}` in a
 # text the AI client's name -- put into the frame at its one {content},
@@ -29,10 +35,10 @@ import html
 import re
 from collections.abc import Mapping, Sequence
 
-from app.core.config import TELEGRAM_LOGIN_ISSUER
-from app.core.languages import is_instance_language
+from app.core.config import TELEGRAM_LOGIN_ISSUER, settings
+from app.core.languages import chain, is_instance_language
 from app.profile.email_html import CONTENT
-from app.profile.oauth import CLIENT, OAuthDoor
+from app.profile.oauth import CLIENT, OAUTH_KEY, SCOPES, OAuthDoor
 
 # The headers of every page of the door: never kept by a cache, never in
 # another site's frame, no address of it given to the next site, nothing
@@ -91,9 +97,32 @@ def page_language(
 
 def page_text(door: OAuthDoor, language: str, key: str, client: str = "") -> str:
     """The brand's text `key` of the page in `language`, `{client}` the AI
-    client's name, escaped -- HTML to put in a page."""
-    text = door.texts[language].page[key]
-    return html.escape(text.format_map({CLIENT: client}))
+    client's name, escaped -- HTML to put in a page; by the chain, else
+    its name (the header)."""
+    return _brand_text(door, language, key, None, client)
+
+
+def scope_text(door: OAuthDoor, language: str, right: str, client: str = "") -> str:
+    """The brand's text of the right `right`, as page_text."""
+    return _brand_text(door, language, right, SCOPES, client)
+
+
+def _brand_text(
+    door: OAuthDoor, language: str, key: str, section: str | None, client: str,
+) -> str:
+    """page_text and scope_text: the first step of the chain that has the
+    text, formatted and escaped; none -- the text's name, escaped and
+    never formatted (its braces are the name's)."""
+    for step in chain(language, settings.default_language):
+        given = door.texts.get(step)
+        texts = (
+            None if given is None
+            else given.scopes if section == SCOPES else given.page
+        )
+        if texts is not None and key in texts:
+            return html.escape(texts[key].format_map({CLIENT: client}))
+    name = ".".join(part for part in (OAUTH_KEY, section, key) if part)
+    return html.escape(f"{{{name}}}")
 
 
 def draw_page(door: OAuthDoor, language: str, content: str) -> str:
@@ -220,9 +249,8 @@ def consent_content(
         parts.append(f"<p>{page_text(door, language, 'nothing_to_grant', client)}</p>")
         parts.append(_form_of(CONSENT_ACTION, form_token, "", deny))
         return "\n".join(parts)
-    texts = door.texts[language].scopes
     items = "".join(
-        f"<li>{html.escape(texts[right].format_map({CLIENT: client}))}</li>\n"
+        f"<li>{scope_text(door, language, right, client)}</li>\n"
         for right in rights
     )
     hidden = "".join(

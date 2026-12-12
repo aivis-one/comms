@@ -304,7 +304,10 @@ def frame_string(
     escape: Callable[[str], str],
 ) -> str:
     """The string `name` of the frame, rendered: found by the chain of the
-    texts (_locale_chain) -- "" when no step has it --, its markup as it
+    texts (_locale_chain) -- when no step has it, its name as the frame
+    names it, {frame_<name>}: a set of texts may lack it (TX-1,
+    app/profile/loader.py set_at_the_start), and the letter shows the hole
+    rather than hide it --, its markup as it
     is, its variables' values as `variables` hold them (escaped by the
     caller). OPTIONAL (the form 4.5, section 1): a variable it names that
     does not resolve (TPL-1's sense: no key, a path that does not go
@@ -319,7 +322,7 @@ def frame_string(
         if template_str is not None:
             break
     if template_str is None:
-        return ""
+        return f"{{frame_{name}}}"
     formatter = _LetterFormatter(escape)
     try:
         text = formatter.vformat(template_str, (), variables)

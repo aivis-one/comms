@@ -27,14 +27,16 @@
 # templates/ too (an empty one as well) refuses the start naming both:
 # there is no implicit precedence. Read by FileProfileSource in place of
 # templates/ and checked by every check of templates/ below, findings
-# naming TEMPLATES_TEXTS_DIR/<locale>.yaml. At the start a set is held
-# to the instance too (texts_coverage_problems): every language of
-# LANGUAGES has every type and channel the set has templates of --
-# stricter than the profile's rule, and asked of a set only: an
-# instance on the profile's templates/ starts as before. The
-# machine checks a set alone before a deploy (`comms validate --texts`,
-# validate_texts: no profile, no instance); a product checks both
-# together (`comms validate --profile --texts`, validate_profile).
+# naming TEMPLATES_TEXTS_DIR/<locale>.yaml. At the start a set is read
+# TOLERANTLY (TX-1, set_at_the_start): a piece of it found wrong is left
+# out and is a line of the log, never a refusal of the start -- and its
+# coverage of the instance (texts_coverage_problems: every language of
+# LANGUAGES has every type and channel the set has templates of) is a
+# line of the log per piece missing. An instance on the profile's
+# templates/ starts as strictly as before. The machine checks a set
+# alone before a deploy (`comms validate --texts`, validate_texts: no
+# profile, no instance); a product checks both together (`comms
+# validate --profile --texts`, validate_profile) -- both strict.
 #
 # THE PROFILE CONTRACT (CT-3): deploy/contract/profile.schema.json, which
 # the product reads too, is the one place the record's fields, their
@@ -205,7 +207,7 @@ import string
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from pathlib import Path
 from typing import Any, Protocol
@@ -1341,6 +1343,24 @@ def parse_profile(
     Raises ProfileError: at once for a missing or wrong schema version;
     otherwise once, listing every violation found.
     """
+    profile, violations = _checked(raw, llm_set_names)
+    _raise_if_any(violations)
+    return profile
+
+
+def _checked(
+    raw: RawProfile,
+    llm_set_names: Collection[str] | None = None,
+    *,
+    holes: bool = True,
+) -> tuple[Profile, list[Violation]]:
+    """parse_profile's checks: the profile as parsed -- every piece found
+    wrong left out of it -- and every violation, unsorted. `holes` False:
+    the rules of a hole that exist because `comms validate` knows no
+    LANGUAGES (_language_problems, a string of the frame missing in the
+    default, the page in every language of the profile) are not asked --
+    the start on a set of texts asks LANGUAGES instead (_set_at_the_start).
+    Raises ProfileError at once for a missing or wrong schema version."""
     body = _versioned_body(raw.types)
     violations: list[Violation] = list(raw.problems)
     types = _parse_types(body, violations)
@@ -1366,7 +1386,7 @@ def parse_profile(
             f"the type otherwise",
         ))
     grants = _parse_grants(body, violations)
-    texts = _parse_templates(raw, declared, violations)
+    texts = _parse_templates(raw, declared, violations, holes=holes)
     if grants is not None:
         # A text of a right the profile does not declare: a typo, as a
         # template of a type it does not declare.
@@ -1385,8 +1405,9 @@ def parse_profile(
         # LANGUAGES, refuses what the start would refuse for whichever of
         # them an instance holds. No text in any language asks nothing:
         # a set of texts may bring them (TEMPLATES_TEXTS_DIR), held to
-        # LANGUAGES at the start (texts_coverage_problems).
-        if texts.oauth_texts:
+        # LANGUAGES at the start (texts_coverage_problems), which asks a
+        # set this one instead (holes False).
+        if holes and texts.oauth_texts:
             for language, key in missing_texts(
                 texts.oauth_texts, sorted(raw.templates_by_locale),
                 grants.scopes,
@@ -1396,7 +1417,15 @@ def parse_profile(
                     f"{OAUTH_KEY}.{key} is missing -- the page of the AI "
                     f"clients' door is in every language of the profile",
                 ))
-    _raise_if_any(violations)
+        # A text of a right the profile does not declare is no part of the
+        # door: never drawn (named above, refused by parse_profile).
+        texts = replace(texts, oauth_texts={
+            locale: replace(given, scopes={
+                right: text for right, text in given.scopes.items()
+                if right in grants.scopes
+            })
+            for locale, given in texts.oauth_texts.items()
+        })
     return Profile(
         types=declared, templates=texts.templates,
         templates_label=raw.templates_label,
@@ -1405,7 +1434,7 @@ def parse_profile(
         oauth=grants,
         oauth_texts=texts.oauth_texts,
         oauth_page=raw.oauth_page,
-    )
+    ), violations
 
 
 def _parse_grants(
@@ -1437,6 +1466,8 @@ def _parse_templates(
     raw: RawProfile,
     types: dict[str, TypeRecord] | None,
     violations: list[Violation],
+    *,
+    holes: bool = True,
 ) -> _Texts:
     """Every locale's tree checked, then the Telegram text of each and
     the languages among them; the frame of a letter, its strings, and
@@ -1464,9 +1495,9 @@ def _parse_templates(
         templates[locale] = _parse_template_tree(
             locale, doc, types, violations, label,
         )
-    violations.extend(
-        _frame_violations(raw.email_frame, frame_strings, templates, label),
-    )
+    violations.extend(_frame_violations(
+        raw.email_frame, frame_strings, templates, label, holes=holes,
+    ))
     if raw.oauth_page is not None:
         violations.extend(
             Violation(f"{label}/{PAGE_FILE}", "", "", f"{PAGE_FILE} {problem}")
@@ -1478,7 +1509,8 @@ def _parse_templates(
             f"{type_key}.{_TELEGRAM_TEXT} for "
             f"{_recipient(locale, default)}: {problem}",
         ))
-    violations.extend(_language_problems(templates, label))
+    if holes:
+        violations.extend(_language_problems(templates, label))
     return _Texts(
         templates=templates, frame_strings=frame_strings,
         oauth_texts=oauth_texts,
@@ -1492,7 +1524,17 @@ def _parse_oauth_texts(
     texts_problems), under the domain fence of every text of a profile.
     The texts found good."""
     where = f"{label}/{locale}.yaml"
-    _fence(violations, where, OAUTH_KEY, "", section, OAUTH_KEY)
+    if isinstance(section, dict):
+        # The fence text by text, each named by its own place: a set read
+        # at the start leaves out that text alone (_set_at_the_start).
+        for key, value in section.items():
+            if key == SCOPES and isinstance(value, dict):
+                for right, text in value.items():
+                    place = f"{OAUTH_KEY}.{SCOPES}.{right}"
+                    _fence(violations, where, OAUTH_KEY, place, text, place)
+            else:
+                place = f"{OAUTH_KEY}.{key}"
+                _fence(violations, where, OAUTH_KEY, place, value, place)
     texts, problems = texts_problems(section)
     violations.extend(
         Violation(where, OAUTH_KEY, place, problem) for place, problem in problems
@@ -1544,12 +1586,15 @@ def _frame_violations(
     frame_strings: dict[str, dict[str, str]],
     templates: dict[str, TemplateTree],
     label: str,
+    *,
+    holes: bool = True,
 ) -> list[Violation]:
     """The frame of a letter and what leans on it (M-1): the frame's own
     rules (app/profile/email_html.py frame_problems), its addresses among
     them; each {frame_<name>} a string of the instance's default
     language -- with no instance known (`comms validate`), of some
-    language of the set; strings and `html` fields only with a frame."""
+    language of the set -- unless `holes` is False (_checked); strings
+    and `html` fields only with a frame."""
     out: list[Violation] = []
     where = f"{label}/{FRAME_FILE}"
     if frame is not None:
@@ -1560,7 +1605,7 @@ def _frame_violations(
             needed = frame_strings_named(frame)
         except ValueError:
             needed = set()  # its braces are named above
-        for name in sorted(needed):
+        for name in sorted(needed if holes else ()):
             if default is not None:
                 if name not in frame_strings.get(default, {}):
                     out.append(Violation(
@@ -2327,6 +2372,161 @@ def load_profile(
     return parse_profile(source.load(), llm_set_names)
 
 
+# THE SET OF TEXTS AT THE START IS READ TOLERANTLY (TX-1, the owner's rule
+# DM-291: code and services strict, the brands' packages not). The product,
+# comms and the brand's package of texts are updated apart and in any
+# order, and the machine rolls out a package that `comms validate --texts`
+# refuses, with a warning; a comms that refused to start on it would stop
+# every letter of the product for a text of the brand. So at the start a
+# set's every problem leaves out the smallest piece it is in -- a string,
+# a field, the sheet of a type and channel, a type's sheets, the file of a
+# language that is not read or not of the form, the frame of a letter or
+# of the page -- and is one line of the log; the chain of the texts
+# (app/engine/template_engine.py _locale_chain) does the rest: the default
+# language, then the request's title and body; a string with no text to
+# fall to prints its name (frame_string, app/oauth/page.py). What is left
+# out is sent to nobody, so the rules of what a person gets hold. A piece
+# left out may uncover another (the frame gone, its `html` fields and
+# strings lean on nothing): the checks run again on what is left until
+# nothing of the set is named. Two refusals stay -- a set that is not there
+# (an error of the deploy) and templates/ beside a set (of the product's
+# code) -- and the profile itself, types.yaml, is as strict as ever.
+# `comms validate --texts` and `--profile --texts` stay strict, word for
+# word: the machine prints their exit as a warning.
+
+
+def set_at_the_start(
+    raw: RawProfile,
+    llm_set_names: Collection[str] | None = None,
+) -> tuple[Profile, list[str]]:
+    """The profile whose templates are a set of texts (D), as the start
+    takes it: the set's problems left out piece by piece (the header), the
+    rules of a hole asked of LANGUAGES instead (texts_coverage_problems).
+    The profile and every problem of the set, one line each, as `comms
+    validate` words it. Raises ProfileError for the profile's own problems
+    alone."""
+    in_set = f"{raw.templates_label}/"
+    docs: dict[str, Any] = {
+        locale: _unshared(doc) for locale, doc in raw.templates_by_locale.items()
+    }
+    frame, page = raw.email_frame, raw.oauth_page
+    gaps: dict[str, None] = {}
+    kept: list[Violation] = []
+    for violation in raw.problems:
+        if not violation.where.startswith(in_set):
+            kept.append(violation)
+            continue
+        gaps[violation.render()] = None
+        # A file read with a key twice: which of the two was meant is not
+        # known -- the language is left out whole. A file not read is not
+        # among `docs`.
+        name = violation.where[len(in_set):]
+        if name.endswith(".yaml"):
+            docs.pop(name.removesuffix(".yaml"), None)
+    while True:
+        current = replace(
+            raw, problems=tuple(kept), templates_by_locale=docs,
+            email_frame=frame, oauth_page=page,
+        )
+        profile, violations = _checked(current, llm_set_names, holes=False)
+        _raise_if_any([v for v in violations if not v.where.startswith(in_set)])
+        found = sorted({v for v in violations if v.where.startswith(in_set)})
+        if not found:
+            return profile, list(gaps)
+        left_out = False
+        for violation in found:
+            gaps[violation.render()] = None
+            frame, page, dropped = _left_out(
+                docs, frame, page, violation, violation.where[len(in_set):],
+            )
+            left_out = left_out or dropped
+        if not left_out:
+            # Every check of a set names a piece to leave out; one that
+            # does not is a fault of this module, never installed past.
+            _raise_if_any(found, "The set of texts")
+
+
+def _unshared(value: Any) -> Any:
+    """`value` copied with no part shared: an anchor of YAML hands the same
+    object wherever it is named, and a piece left out of one place must not
+    leave the others."""
+    if isinstance(value, dict):
+        return {key: _unshared(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_unshared(item) for item in value]
+    return value
+
+
+def _left_out(
+    docs: dict[str, Any],
+    frame: str | None,
+    page: str | None,
+    violation: Violation,
+    name: str,
+) -> tuple[str | None, str | None, bool]:
+    """The smallest piece `violation` is in, left out of the set: the frame
+    of a letter or of the page, or a part of the file of a language --
+    `name`, its file in the set. The frame and the page as they are now,
+    and whether anything was left out."""
+    if name == FRAME_FILE:
+        return None, page, frame is not None
+    if name == PAGE_FILE:
+        return frame, None, page is not None
+    locale = name.removesuffix(".yaml")
+    doc = docs.get(locale) if name.endswith(".yaml") else None
+    if doc is None:
+        return frame, page, False
+    if not isinstance(doc, dict) or not violation.type_key:
+        del docs[locale]
+        return frame, page, True
+    if violation.type_key == OAUTH_KEY:
+        place = violation.field.removeprefix(OAUTH_KEY).removeprefix(".")
+        path = [OAUTH_KEY, *(place.split(".", 1) if place else [])]
+    elif violation.type_key == FRAME_KEY:
+        path = [FRAME_KEY, *([violation.field] if violation.field else [])]
+    elif violation.field == _TELEGRAM_TEXT:
+        return frame, page, _telegram_left_out(docs, locale, violation.type_key)
+    else:
+        path = [violation.type_key, *(
+            violation.field.split(".", 1) if violation.field else []
+        )]
+    return frame, page, _pop(doc, path)
+
+
+def _telegram_left_out(docs: dict[str, Any], locale: str, type_key: str) -> bool:
+    """A telegram title and body Telegram would not parse for a recipient
+    of `locale`: the two of the first step of its chain that has either --
+    its own, else the default's --, left out; the chain falls further."""
+    for step in chain(locale, _deploy().default_language or locale):
+        sheet = docs.get(step)
+        sheet = sheet.get(type_key) if isinstance(sheet, dict) else None
+        sheet = sheet.get("telegram") if isinstance(sheet, dict) else None
+        if isinstance(sheet, dict) and any(f in sheet for f in ("title", "body")):
+            sheet.pop("title", None)
+            sheet.pop("body", None)
+            return True
+    return False
+
+
+def _pop(doc: dict[Any, Any], path: Sequence[str]) -> bool:
+    """The key at `path` taken out of `doc`, each step a key whose str() is
+    the step (a violation names a key that is no string by its str());
+    whether there was one."""
+    node: Any = doc
+    for step in path[:-1]:
+        if not isinstance(node, dict):
+            return False
+        node = next(
+            (item for key, item in node.items() if str(key) == step), None,
+        )
+    if not isinstance(node, dict):
+        return False
+    keys = [key for key in node if str(key) == path[-1]]
+    for key in keys:
+        del node[key]
+    return bool(keys)
+
+
 def validate_profile(
     root: Path,
     texts: Path | None = None,
@@ -2415,10 +2615,11 @@ def texts_coverage_problems(
     every type that has a sheet in any language of the set, in every
     language of LANGUAGES -- the default among them. Stricter than the
     profile's rule (every language OF THE PROFILE has every type): asked
-    of a set alone, at the start, where LANGUAGES is known (the
-    contract's form 4.4, part D) -- and by `comms validate --texts
-    --languages` (M-4), the product's CI. One problem per language, type
-    and channel. With the frame of a letter (M-6, the form 4.5, §5): also
+    of a set alone -- at the start, where LANGUAGES is known (the
+    contract's form 4.4, part D), each a line of the log
+    (install_profile_from_settings), and by `comms validate --texts
+    --languages` (M-4), the product's CI, a refusal. One problem per
+    language, type and channel. With the frame of a letter (M-6, the form 4.5, §5): also
     every string the frame names ({frame_<name>}) in every language --
     its key, not its value: a string whose variable a letter lacks drops
     out at the send (M-2), it is there all the same. One problem per
@@ -2558,6 +2759,15 @@ def login_letter_problems(
     and body in every one of `languages` -- the instance's LANGUAGES: the
     start may name any of them. Each problem names the type and what is
     missing; empty when the profile is good."""
+    problems = _login_record_problems(profile)
+    if profile.types.get(LOGIN_LETTER_TYPE) is not None:
+        problems += login_text_problems(profile, languages)
+    return problems
+
+
+def _login_record_problems(profile: Profile) -> list[str]:
+    """login_letter_problems of the type's record: declared, its channels,
+    its address_target, its lane."""
     record = profile.types.get(LOGIN_LETTER_TYPE)
     if record is None:
         return [
@@ -2584,6 +2794,13 @@ def login_letter_problems(
             f"type {LOGIN_LETTER_TYPE}: lane {record.value('lane')} -- a "
             f"code someone waits for goes in the lane interactive"
         )
+    return problems
+
+
+def login_text_problems(profile: Profile, languages: Sequence[str]) -> list[str]:
+    """login_letter_problems of the letter's texts: an email subject and
+    body of the type in each of `languages`."""
+    problems: list[str] = []
     for language in languages:
         sheet = profile.templates.get(language, {}).get(LOGIN_LETTER_TYPE, {})
         email = sheet.get(_EMAIL_CHANNEL, {})
@@ -2623,7 +2840,8 @@ def _oauth_option_problem(profile: Profile, door: bool) -> str | None:
 def install_profile_from_settings() -> bool:
     """Startup entry point: load the profile from TEMPLATES_DIR -- its
     templates from TEMPLATES_TEXTS_DIR instead when that is set (D), the
-    set then held to every language of LANGUAGES.
+    set then read tolerantly (set_at_the_start) and its coverage of every
+    language of LANGUAGES said in the log, line by line (profile_texts_gap).
 
     Returns True when a profile was installed. An empty TEMPLATES_DIR
     is a deploy error -> ProfileError, in every environment (LEG-1:
@@ -2646,13 +2864,18 @@ def install_profile_from_settings() -> bool:
         Path(settings.templates_texts_dir) if settings.templates_texts_dir
         else None
     )
-    profile = load_profile(
-        FileProfileSource(Path(settings.templates_dir), texts),
-        llm_set_names=(
-            tuple(settings.llm_sets) if settings.llm_enabled == "true"
-            else None
-        ),
+    source = FileProfileSource(Path(settings.templates_dir), texts)
+    llm_set_names = (
+        tuple(settings.llm_sets) if settings.llm_enabled == "true" else None
     )
+    # A set of texts is read tolerantly (set_at_the_start): its problems
+    # are lines of the log, each piece wrong left out; the profile's own
+    # templates/ as strictly as before.
+    gaps: list[str] = []
+    if texts is None:
+        profile = load_profile(source, llm_set_names)
+    else:
+        profile, gaps = set_at_the_start(source.load(), llm_set_names)
     # The door of the AI clients (O-2, the form of 4.6 section 9): its
     # rights and roles with the option, and the option with them.
     door = settings.oauth_enabled == "true"
@@ -2667,12 +2890,7 @@ def install_profile_from_settings() -> bool:
             oauth_texts=profile.oauth_texts if door else None,
             scopes=profile.oauth.scopes if door and profile.oauth else None,
         )
-        if coverage:
-            raise ProfileError(
-                f"the set of texts ({_TEXTS_LABEL}) does not cover the "
-                f"instance's languages:\n  " + "\n  ".join(coverage),
-                tuple(coverage),
-            )
+        gaps += coverage
     elif door and profile.oauth is not None:
         # The page in every language from the profile's templates/ too:
         # the same rule as a set's (texts_coverage_problems).
@@ -2686,12 +2904,24 @@ def install_profile_from_settings() -> bool:
                 f"cover the instance's languages:\n  " + "\n  ".join(coverage),
                 tuple(coverage),
             )
+    unsent: list[str] = []
     if settings.login_email_enabled == "true":
         # The sign-in's letter (A-3): checked on the templates in effect
-        # -- the profile's, or the set of texts (D).
-        problems = login_letter_problems(
-            profile, settings.language_codes,
-        )
+        # -- the profile's, or the set of texts (D). A set without its
+        # subject or body in the default language starts all the same:
+        # the start of a sign-in by e-mail in a language whose chain has
+        # none is refused as with the option off (app/engine/login_letter.py
+        # letter_ready) -- the line is an error, no code goes unseen. In
+        # another language the chain falls to the default, as for any
+        # type (the coverage above names the sheet missing).
+        if texts is None:
+            problems = login_letter_problems(profile, settings.language_codes)
+        else:
+            problems = _login_record_problems(profile)
+            if not problems:
+                unsent = login_text_problems(
+                    profile, [settings.default_language],
+                )
         if problems:
             raise ProfileError(
                 "the profile cannot carry the letter of the sign-in by "
@@ -2699,5 +2929,9 @@ def install_profile_from_settings() -> bool:
                 + "\n  ".join(problems),
                 tuple(problems),
             )
+    for line in gaps:
+        logger.warning("profile_texts_gap", problem=line)
+    for line in unsent:
+        logger.error("profile_texts_gap", problem=line)
     install_profile(profile)
     return True

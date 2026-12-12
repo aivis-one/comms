@@ -131,6 +131,7 @@ from fastapi.responses import (
     RedirectResponse,
     Response,
 )
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.core.config import AUTH_PROCESS, settings
 from app.core.constants import MAX_EMAIL_LEN, MAX_OAUTH_NAME_LEN
@@ -145,7 +146,7 @@ from app.core.languages import is_instance_language
 from app.core.logging import setup_logging
 from app.core.sanitize import pipeline_error_of
 from app.core.schema import refuse_foreign_schema
-from app.engine.login_letter import start_code_with_letter
+from app.engine.login_letter import letter_ready, start_code_with_letter
 from app.login.attempts import start_attempt
 from app.login.codes import (
     CodeAccepted,
@@ -554,7 +555,9 @@ async def signin_route(request: Request) -> Response:
     answer = _drawn(door, language, 200, choose_content(
         door, language, cookie.form,
         telegram=settings.login_enabled == "true",
-        email=settings.login_email_enabled == "true",
+        # The e-mail's form only where its letter has a text (a set of
+        # texts without it, app/engine/login_letter.py letter_ready).
+        email=settings.login_email_enabled == "true" and letter_ready(language),
     ), FORM_PAGE_HEADERS)
     _cookie(answer, SIGNIN_COOKIE, cookie.value(), SIGNIN_COOKIE_SECONDS)
     return answer
@@ -654,13 +657,18 @@ async def signin_telegram_return_route(request: Request) -> Response:
 
 async def signin_email_route(request: Request) -> Response:
     """POST /signin/email: a code sent to the address, its letter a job
-    of the worker's; the page of the code."""
+    of the worker's; the page of the code. A form of a language whose
+    letter has no text (letter_ready) -- read and held as every form of the
+    sign-in -- is answered as the path unknown, as with the option off: no
+    page offers it (signin_route), no code is started."""
     door = _door()
     step = await _form_step(request, door)
     if isinstance(step, Response):
         return step
     cookie, fields = step
     language = _language(request)
+    if not letter_ready(language):
+        raise StarletteHTTPException(status_code=404)
     address = _single(fields, "address")
     if (
         address is None or len(address) > MAX_EMAIL_LEN

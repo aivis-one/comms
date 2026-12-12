@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from structlog.testing import capture_logs
 
 from app.core.config import settings
 from app.core.exceptions import ProfileError
@@ -43,7 +44,7 @@ from app.profile.loader import (
     validate_texts,
 )
 from app.profile.registry import registry
-from tests.test_profile_texts import _full, _write
+from tests.test_profile_texts import _full, _gaps, _write
 
 _FIXTURE = Path(__file__).resolve().parent / "fixtures" / "profile"
 _FRAME = (
@@ -186,22 +187,26 @@ class TestTheStrings:
     def test_a_string_of_another_language_than_the_default(
         self, tmp_path: Path, deploy: Any,
     ) -> None:
-        """Without an instance, some language will do; at the start, the
-        default language must have it.
-
-        The pair was "in en, the start goes", right until M-6: since then
-        the start holds the set's coverage of LANGUAGES for the strings of
-        the frame too (texts_coverage_problems), so the start goes with
-        the string in en AND in ru."""
+        """Without an instance, some language will do; at the start, every
+        language of LANGUAGES has it -- a set that lacks it in one starts
+        all the same, the piece missing a line of its log (TX-1); the
+        letter shows the string's name (test_email_frame_letter)."""
         texts = _set(tmp_path, strings={"ru": {"footer": _FOOTER}})
         assert validate_texts(texts) == ()
-        with pytest.raises(ProfileError, match="default language en has no"):
-            deploy(_root(tmp_path), texts)
-        # The pair: in every language of LANGUAGES, the start goes.
+        with capture_logs() as logs:
+            assert deploy(_root(tmp_path), texts)
+        assert _gaps(logs) == [
+            "TEMPLATES_TEXTS_DIR/en.yaml: email_frame.footer is missing -- "
+            "email_frame.html names {frame_footer}, every language of "
+            "LANGUAGES has it",
+        ]
+        # The pair: in every language of LANGUAGES, nothing to say.
         good = _set(tmp_path / "g", strings={
             "en": {"footer": _FOOTER}, "ru": {"footer": _FOOTER},
         })
-        assert deploy(_root(tmp_path / "g"), good)
+        with capture_logs() as logs:
+            assert deploy(_root(tmp_path / "g"), good)
+        assert _gaps(logs) == []
 
     def test_a_string_in_no_language(self, tmp_path: Path) -> None:
         found = _findings(tmp_path, _set(tmp_path, strings={"en": {}}))
@@ -285,9 +290,12 @@ class TestOnePath:
         word = "holds {content} 2 times"
         assert any(word in f for f in validate_texts(texts))
         assert any(word in f for f in validate_profile(root, texts))
-        with pytest.raises(ProfileError) as refused:
-            deploy(root, texts)
-        assert any(word in f for f in refused.value.findings)
+        # The start on the set (TX-1): the same finding, a line of its log;
+        # the frame left out, the letters go without it.
+        with capture_logs() as logs:
+            assert deploy(root, texts)
+        assert any(word in f for f in _gaps(logs))
+        assert registry.email_frame() is None
 
 
 # =============================================================================

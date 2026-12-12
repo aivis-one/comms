@@ -24,6 +24,7 @@ import asyncio
 import hashlib
 import re
 from collections.abc import AsyncIterator, Iterator
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -33,7 +34,7 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient, Response
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 from structlog.testing import capture_logs
 
@@ -749,3 +750,66 @@ class TestTheDoorDoesNotLockTheProduct:
                 )
             assert isinstance(product, CodeStarted)
             assert product.code is not None
+
+
+# ---------------------------------------------------------------------------
+# TX-1: a set of texts without the letter -- the e-mail's sign-in as off
+# ---------------------------------------------------------------------------
+
+
+def _without_the_letter(letter_profile: Path, *languages: str) -> None:
+    """The profile with the letter's sheets taken out of `languages` (a set
+    of texts that lacks them, app/profile/loader.py set_at_the_start), the
+    door as the box gives it."""
+    profile = load_profile(FileProfileSource(letter_profile))
+    registry.reset()
+    install_profile(replace(profile, templates={
+        locale: {
+            key: sheet for key, sheet in tree.items()
+            if not (locale in languages and key == LOGIN_LETTER_TYPE)
+        }
+        for locale, tree in profile.templates.items()
+    }))
+    registry.register_oauth(_door())
+
+
+class TestNoTextNoLetter:
+    async def test_no_form_of_the_email_where_no_letter(
+        self, browser: AsyncClient, letter_profile: Path,
+    ) -> None:
+        """The default without the letter: its page offers Telegram alone;
+        ru, with its own letter, both."""
+        _without_the_letter(letter_profile, "en")
+        request = await _request()
+        en = await browser.get(
+            "/signin", params={"request": request},
+            headers={"Accept-Language": "en"},
+        )
+        ru = await browser.get(
+            "/signin", params={"request": request},
+            headers={"Accept-Language": "ru"},
+        )
+        assert en.status_code == ru.status_code == 200
+        assert '<form method="post" action="/signin/telegram">' in en.text
+        assert 'action="/signin/email"' not in en.text
+        assert '<form method="post" action="/signin/email">' in ru.text
+
+    async def test_the_post_is_the_unknown_path(
+        self, browser: AsyncClient, letter_profile: Path,
+    ) -> None:
+        """A post of the e-mail's form in that language: as with the option
+        off, the path unknown -- no code started, no letter."""
+        _, form = await _signin(browser)
+        _without_the_letter(letter_profile, "en")
+        data = {"form": form, "address": _ADDRESS}
+        unknown = await browser.post("/signin/nowhere", data=data)
+        answer = await browser.post(
+            "/signin/email", data=data, headers={"Accept-Language": "en"},
+        )
+        assert answer.status_code == unknown.status_code == 404
+        assert answer.content == unknown.content
+        async with owner_session_factory()() as session:
+            count = await session.scalar(
+                select(func.count()).select_from(Notification),
+            )
+        assert count == 0
