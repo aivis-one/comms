@@ -4,7 +4,8 @@
 #
 # texts_coverage_problems asks, with the frame of a letter, every string
 # the frame names in every language -- one rule for the start and
-# `comms validate --languages`.
+# `comms validate --languages`: validate refuses, the start on a set of
+# texts names it in its log and starts (TX-1).
 #
 # MUTATIONS these tests were written against (each turns one red):
 #   M6-4 the frame's strings not in the coverage        -> TestTheCoverage
@@ -14,11 +15,11 @@
 from pathlib import Path
 from typing import Any
 
-import pytest
+from structlog.testing import capture_logs
 
-from app.core.exceptions import ProfileError
 from app.profile.loader import validate_profile, validate_texts
 from tests.test_email_frame import _FOOTER, _root, _set, deploy
+from tests.test_profile_texts import _gaps
 
 __all__ = ["deploy"]  # the fixture, used by name
 
@@ -60,11 +61,15 @@ class TestTheCoverage:
         texts = _set(tmp_path, frame=None, strings={})
         assert validate_texts(texts, languages=["en", "ru"]) == ()
 
-    def test_the_start_holds_it_too(self, tmp_path: Path, deploy: Any) -> None:
+    def test_the_start_names_it_too(self, tmp_path: Path, deploy: Any) -> None:
         """One rule: an instance with the frame and a string missing in a
-        language of LANGUAGES does not start, naming it."""
-        with pytest.raises(ProfileError) as refused:
-            deploy(_root(tmp_path), _set(tmp_path, strings=_IN_EN))
-        assert _MISSING_RU in refused.value.findings
+        language of LANGUAGES names it, word for word as validate refuses
+        it (test_a_string_missing_in_a_language_is_named) -- in its log,
+        and starts (TX-1)."""
+        with capture_logs() as logs:
+            assert deploy(_root(tmp_path), _set(tmp_path, strings=_IN_EN))
+        assert _gaps(logs) == [_MISSING_RU]
         good = _set(tmp_path / "g", strings=_IN_BOTH)
-        assert deploy(_root(tmp_path / "g"), good)
+        with capture_logs() as logs:
+            assert deploy(_root(tmp_path / "g"), good)
+        assert _gaps(logs) == []
