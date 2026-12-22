@@ -11,7 +11,9 @@
 # `expires_at > now()`. Its value also makes THE FORM TOKEN of the consent
 # (form_token): the SHA-256 of "consent\0" and the value, base64url -- a
 # site that cannot read the HttpOnly cookie cannot make it; no other
-# cookie, no secret, no column.
+# cookie, no secret, no column. It is checked against the cookie alone, no
+# row read: so a form of a session already ended is still known as its own
+# (app/auth.py consent_decided_route).
 #
 # THE RIGHTS TO GRANT are the request's `scope` (every right of the profile
 # when the client asked for none, app/oauth/authorize.py) and the rights of
@@ -119,7 +121,10 @@ def form_token(token: str) -> str:
 
 
 def holds_form(token: str, given: str | None) -> bool:
-    return given is not None and hmac.compare_digest(
+    """Whether the form's token is that of the cookie's value `token`,
+    which may be anything a browser sent: a value beyond ASCII is none of
+    comms'."""
+    return given is not None and token.isascii() and hmac.compare_digest(
         given.encode(), form_token(token).encode(),
     )
 
@@ -129,11 +134,12 @@ class Asked:
     """A request of /authorize alive, as the consent reads it."""
 
     client_id: str
+    redirect_uri: str
     scopes: tuple[str, ...]
 
 
 _REQUEST = text(
-    "SELECT client_id, scopes FROM oauth_authorization_requests"
+    "SELECT client_id, redirect_uri, scopes FROM oauth_authorization_requests"
     " WHERE key_hash = :key_hash AND expires_at > now()"
 )
 # Through the function of migration 0059 (app/core/auth_role.py).
@@ -147,7 +153,9 @@ async def asked(request_key_hash: str) -> Asked | None:
             _REQUEST, {"key_hash": request_key_hash},
         )).one_or_none()
         await session.rollback()
-    return None if row is None else Asked(row.client_id, tuple(row.scopes))
+    if row is None:
+        return None
+    return Asked(row.client_id, row.redirect_uri, tuple(row.scopes))
 
 
 async def person_rights(recipient_id: UUID, door: OAuthDoor) -> frozenset[str] | None:

@@ -55,7 +55,11 @@
 # /consent, held to the session's form token, decides in one transaction:
 # the request taken once, the session ended, and a code of authorization
 # with the rights granted -- or access_denied -- to the client's
-# redirect_uri. Each step is held to the sign-in's limit.
+# redirect_uri, where the page's policy lets the browser follow
+# (app/oauth/page.py consent_page_headers). A request decided already or
+# past its time is 410 on both, the brand's word to try again (_over):
+# never the first answer again -- of the code only its SHA-256 is kept.
+# Each step is held to the sign-in's limit.
 #
 # THE TOKENS (O-8, app/oauth/tokens.py): POST /token exchanges a code
 # (authorization_code) or refreshes a connection (refresh_token); POST
@@ -167,6 +171,7 @@ from app.oauth.authorize import (
 )
 from app.oauth.cimd import Client
 from app.oauth.consent import (
+    LiveSession,
     asked,
     decide,
     form_token,
@@ -194,6 +199,7 @@ from app.oauth.page import (
     choose_content,
     code_content,
     consent_content,
+    consent_page_headers,
     draw_page,
     error_content,
     page_language,
@@ -733,6 +739,13 @@ async def signin_code_route(request: Request) -> Response:
 # ---------------------------------------------------------------------------
 
 
+def _over(request: Request, door: OAuthDoor, live: LiveSession | None) -> Response:
+    """The page of a request decided already or past its time, 410: in the
+    person's language while their session is known, else the browser's."""
+    language = _language(request) if live is None else live.language
+    return _drawn(door, language, 410, text_content(door, language, "signin_retry"))
+
+
 async def consent_route(request: Request) -> Response:
     """GET /consent: the client and the rights to grant, or a page."""
     door = _door()
@@ -743,7 +756,7 @@ async def consent_route(request: Request) -> Response:
     live = await live_session(token)
     request_asked = None if live is None else await asked(live.request_key_hash)
     if live is None or request_asked is None:
-        return _page(request, door, 400, _REFUSED, "")
+        return _over(request, door, live)
     assert token is not None
     rights = await person_rights(live.recipient_id, door)
     if rights is None:
@@ -764,12 +777,16 @@ async def consent_route(request: Request) -> Response:
     return _drawn(door, live.language, 200 if granted else 403, consent_content(
         door, live.language, form_token(token), client=name,
         logo=client.logo_uri, rights=granted,
-    ), FORM_PAGE_HEADERS)
+    ), consent_page_headers(request_asked.redirect_uri))
 
 
 async def consent_decided_route(request: Request) -> Response:
     """POST /consent: the decision, in one transaction -- the code or
-    access_denied to the client."""
+    access_denied to the client. A form that is not one is 400; so is one
+    whose token is not the cookie's. Its token the cookie's and the session
+    or the request gone, the request is over (_over) -- and so with no
+    cookie at all: the answer to the first decision takes it away, so a
+    second press of the button comes without it."""
     door = _door()
     held = _held(request, door)
     if held is not None:
@@ -781,18 +798,23 @@ async def consent_decided_route(request: Request) -> Response:
         max_fields=rights + 2,
     )
     decision = None if fields is None else _single(fields, DECISION_FIELD)
-    live = await live_session(token)
-    if (
-        fields is None or live is None or token is None
-        or not holds_form(token, _single(fields, FORM_FIELD))
-        or decision not in (ALLOW, DENY)
-    ):
+    if fields is None or decision not in (ALLOW, DENY):
         return _page(request, door, 400, _REFUSED, "")
+    if not token:
+        return _over(request, door, None)
+    # KNOWN CEILING: the page of an earlier sign-in, left open in a tab
+    # while another began in this browser, holds a token not the cookie's:
+    # 400, as a forged form -- nothing kept tells the two apart.
+    if not holds_form(token, _single(fields, FORM_FIELD)):
+        return _page(request, door, 400, _REFUSED, "")
+    live = await live_session(token)
+    if live is None:
+        return _over(request, door, None)
     shown = [value for key, value in fields if key == RIGHT_FIELD]
     decided = await decide(live, allow=decision == ALLOW, shown=shown, door=door)
     if decided is None:
         logger.info("oauth_consent_refused", reason="request_taken")
-        return _page(request, door, 400, _REFUSED, "")
+        return _over(request, door, live)
     logger.info("oauth_consent_decided", granted=decided.granted)
     sent = _redirect(decided.location)
     _no_cookie(sent, SESSION_COOKIE)

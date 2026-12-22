@@ -155,14 +155,16 @@ _AUTH_ROUTES = {
         ["POST", "/signin/email"], ["POST", "/signin/email/code"],
     ],
 }
-# /authorize and /signin with no query, /consent with no session: comms'
-# page, 400; /token and /revoke with a form of no client_id (urllib's
-# "{}" urlencoded): invalid_client, 401.
+# /authorize and /signin with no query, a form of /consent with no
+# decision: comms' page, 400; /consent with no session: the page to begin
+# again, 410 (was 400, the page of a client not recognized); /token and
+# /revoke with a form of no client_id (urllib's "{}" urlencoded):
+# invalid_client, 401.
 _ON_ANSWERS = {
     **{f"{method} {path}": 405 for method in ("POST", "HEAD")
        for path in (_JWKS, _METADATA, _AUTHORIZE, _SIGNIN)},
     f"GET {_JWKS}": 200, f"GET {_METADATA}": 200, f"GET {_AUTHORIZE}": 400,
-    f"GET {_SIGNIN}": 400, f"GET {_CONSENT}": 400, f"POST {_CONSENT}": 400,
+    f"GET {_SIGNIN}": 400, f"GET {_CONSENT}": 410, f"POST {_CONSENT}": 400,
     f"HEAD {_CONSENT}": 405,
     **{f"{method} {path}": 405 for method in ("GET", "HEAD")
        for path in (_TOKEN, _REVOKE)},

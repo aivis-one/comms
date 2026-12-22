@@ -29,11 +29,31 @@
 # start already held to the rule of a letter's frame (no script, no form,
 # https: or mailto: addresses); the answer's Content-Security-Policy
 # (PAGE_HEADERS) holds the browser to it again.
+#
+# WHERE ITS FORMS MAY END: a browser holds to the policy's `form-action`
+# every redirect after a form too. Of the sign-in, comms-auth and Telegram
+# (FORM_PAGE_HEADERS); of the consent, whose decision goes to the client,
+# comms-auth, any https address and the origin of a loopback client
+# (consent_page_headers).
+#   KNOWN CEILING: any https address, not the origin of the request's
+# redirect_uri. The redirects are held to the policy to the last, the
+# client's own among them: a client whose callback sends the browser on to
+# another origin would leave the person before a page that stands still,
+# its code already given, and comms cannot know where a client sends on.
+# It weakens nothing: `form-action` is against a form put into the page,
+# and nothing can put one into this one -- no script runs in it
+# (default-src 'none'), whatever the client gave is escaped --; comms
+# itself redirects to the kept redirect_uri alone.
+#   KNOWN CEILING: a redirect_uri on http://[::1] gets no source -- the
+# grammar of a policy has no IPv6 address, and a browser ignores one -- so
+# the browser does not follow the decision there. A loopback client names
+# localhost or 127.0.0.1.
 # =============================================================================
 
 import html
 import re
 from collections.abc import Mapping, Sequence
+from urllib.parse import urlsplit
 
 from app.core.config import TELEGRAM_LOGIN_ISSUER, settings
 from app.core.languages import chain, is_instance_language
@@ -57,13 +77,32 @@ PAGE_HEADERS: Mapping[str, str] = {
 }
 # The headers of a page of the sign-in (O-6b): its forms go to comms-auth
 # itself, and the form of Telegram's sign-in is answered by a redirect to
-# Telegram, which the policy of a form follows too.
+# Telegram, which the policy of a form follows too. The consent's page has
+# its own (consent_page_headers).
 FORM_PAGE_HEADERS: Mapping[str, str] = {
     **PAGE_HEADERS,
     "Content-Security-Policy": _POLICY.format(
         forms=f"'self' {TELEGRAM_LOGIN_ISSUER}",
     ),
 }
+# The hosts of a loopback redirect_uri a policy can name.
+_LOOPBACK_SOURCES = frozenset({"localhost", "127.0.0.1"})
+
+
+def consent_page_headers(redirect_uri: str) -> Mapping[str, str]:
+    """The headers of the consent's page (O-7) of a request with
+    `redirect_uri`: its form goes to comms-auth itself, and both decisions
+    are answered by a redirect to the client, which the policy of a form
+    follows too -- to any https address, and to the client's own origin
+    when it is on the person's machine (http, RFC 8252 section 7.3). Why any
+    https address, and what is left out: the header."""
+    forms = "'self' https:"
+    parts = urlsplit(redirect_uri)
+    if parts.scheme == "http" and parts.hostname in _LOOPBACK_SOURCES:
+        port = "" if parts.port is None else f":{parts.port}"
+        forms += f" {parts.scheme}://{parts.hostname}{port}"
+    return {**PAGE_HEADERS, "Content-Security-Policy": _POLICY.format(forms=forms)}
+
 
 # One range of Accept-Language: a tag, then its parameters.
 _RANGE = re.compile(r"[A-Za-z]{1,8}(?:-[A-Za-z0-9]{1,8})*|\*")
@@ -216,7 +255,8 @@ def code_content(
 
 
 def text_content(door: OAuthDoor, language: str, key: str) -> str:
-    """A page of one text of the brand's (`not_in_product`)."""
+    """A page of one text of the brand's (`not_in_product`; of a consent
+    decided or past its time, `signin_retry`)."""
     return f"<p>{page_text(door, language, key)}</p>"
 
 
