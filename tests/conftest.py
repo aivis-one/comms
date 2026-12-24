@@ -135,13 +135,13 @@ from app.inbound.models import (
     InboundCopy,
     InboundCursor,
     InboundEvent,
-    InboundFile,
 )
 from app.login.models import LoginAttempt, LoginCode, LoginCodeLockedStart
 from app.messaging.models import Message, Section, Thread, ThreadReadState
 from app.oauth.models import AuthorizationRequest, ClientDocument, SigningKey
 from app.profile.loader import FileProfileSource, install_profile, load_profile
 from app.profile.registry import registry
+from app.telegram.models import InboundFile
 from tests.helpers import OWNER_URL, owner_session_factory, sql_shape
 
 REPO_ROOT = Path(__file__).resolve().parents[1]

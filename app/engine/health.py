@@ -65,6 +65,7 @@ NOT_AN_ANSWER = FailureClass.NO_ADDRESS
 REFUSAL_CLASSES: tuple[FailureClass, ...] = (
     FailureClass.CONFIGURATION,
     FailureClass.MESSAGE_REJECTED,
+    FailureClass.MESSAGE_GONE,
 )
 
 

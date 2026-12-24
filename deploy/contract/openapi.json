@@ -661,6 +661,18 @@
           "status": {
             "$ref": "#/components/schemas/DeliveryStatus"
           },
+          "telegram_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "comms' reference to the message in Telegram, opaque: what `telegram.edit_of` takes and a `press` names. On an edit -- the message it edits. null on another channel, until the message is sent, and once comms no longer remembers it (kept as long as the job that sent it).",
+            "title": "Telegram Message"
+          },
           "wait_reason": {
             "anyOf": [
               {
@@ -681,6 +693,7 @@
           "wait_reason",
           "next_retry_at",
           "sent_at",
+          "telegram_message",
           "read_at",
           "created_at"
         ],
@@ -724,7 +737,8 @@
           "suppressed",
           "expired",
           "cancelled",
-          "recipient_inactive"
+          "recipient_inactive",
+          "superseded"
         ],
         "title": "DeliveryStatus",
         "type": "string"
@@ -937,6 +951,7 @@
           "message_rejected",
           "configuration",
           "no_address",
+          "message_gone",
           "pipeline"
         ],
         "title": "FailureClass",
@@ -2111,7 +2126,8 @@
           "expired",
           "cancelled",
           "suppressed",
-          "no_recipients"
+          "no_recipients",
+          "superseded"
         ],
         "title": "NotificationStatus",
         "type": "string"
@@ -4299,7 +4315,8 @@
         "enum": [
           "recipient_schedule",
           "provider_rate_limit",
-          "transient_backoff"
+          "transient_backoff",
+          "message_queue"
         ],
         "title": "WaitReason",
         "type": "string"
@@ -4339,7 +4356,7 @@
   "info": {
     "description": "The internal API of comms, for the product's backend alone.\n\nEVERY ROUTE TAKES THE SERVICE TOKEN, `Authorization: Bearer <COMMS_SERVICE_TOKEN>`. Without it: 401 `unauthorized`, before anything else of the request is read -- an unknown path or method included.\n\nWHAT COMMS TAKES ON TRUST. comms checks the token and nothing else: every actor a request names -- `participant`, `operator`, `client`, `sender`, `is_supervisor` -- is taken on faith. Deriving them from the signed-in user is the product's proxy's job: a proxy that forwards an actor from its client lets a user read or write someone else's conversation. comms enforces what a role in a thread allows, never who the caller is.\n\nTHE REQUEST ID. `X-Request-ID` names the request in every line comms logs for it and comes back on every answer, a refusal included. One that is absent or not of the form `[A-Za-z0-9._-]{1,128}` is replaced by one comms mints (of several, the last is judged alone); it is never a reason to refuse.\n\nA WRITE IS ANSWERED AFTER ITS COMMIT: a 2xx means the row is there. A 503 `unavailable` is a transient failure of comms' database, and on a write its outcome is unknown: repeat the same request after Retry-After. Every write is safe to repeat -- by its Idempotency-Key where the route takes one, by construction everywhere else (each route's description says how).\n\nONE WAY TO PAGE. A listing takes `limit` and `cursor` (the previous page's next_cursor, opaque) and answers `items` and `next_cursor`. A limit out of its bounds or a cursor comms did not hand out -- of another listing included -- is 422 `validation`, never clamped.\n\nA BODY is at most 1048576 bytes: past it, 413 `bad_request`, before a byte past it is read. A query key given twice is refused, never read as its last value. A string comms cannot store (a NUL character, a lone surrogate) in a query or a body is 422 `validation`, naming the field and never its value. A boolean or an integer takes that JSON type only (`\"1\"` is no integer, `0` no boolean).\n\nEVERY REFUSAL IS ONE FORM -- components.responses.Refusal: a program branches on `error.class`, never on the message.",
     "title": "COMMS Service",
-    "version": "4.6.2"
+    "version": "4.7.0"
   },
   "openapi": "3.1.0",
   "paths": {

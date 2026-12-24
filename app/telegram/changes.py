@@ -1,5 +1,5 @@
 # =============================================================================
-# COMMS Service -- the changes of sent messages owed to Telegram (TI-4, v4.7)
+# COMMS Service -- the removals of buttons owed to Telegram (TI-4, v4.7)
 # =============================================================================
 #
 # ONE LOOP of comms-worker (app/worker.py run_worker_loop), with the inbound
@@ -9,11 +9,17 @@
 # failure left.
 #
 # A CHANGE IS LEASED, NOT LOCKED: taken in one transaction, its next_try_at
-# moved LEASE_SECONDS ahead, sent to Telegram outside any transaction, then
-# deleted. A process that dies in between leaves the row, and it is due again
-# when the lease ends -- to take the same buttons away twice is harmless. The
-# lease is longer than the call (CLIENT_SECONDS), so no two calls for one
-# change are ever on their way.
+# and its message's busy_until moved LEASE_SECONDS ahead, sent to Telegram
+# outside any transaction, then deleted. A process that dies in between leaves
+# the row, and it is due again when the lease ends -- to take the same buttons
+# away twice is harmless. The lease is longer than the call (CLIENT_SECONDS).
+# The message's lease is the one an edit takes too (app/telegram/messages.py,
+# ONE AT A TIME): while the message is busy its removal is not taken. The
+# message's row is locked first, then the queue's, as everywhere.
+#
+# DONE WITHOUT A CALL (_take): the message is open again -- pressed_at gone,
+# an edit replaced the buttons this change was owed for -- or it is of another
+# bot: its number in the same chat is somebody else's message.
 #
 # WHAT AN ANSWER DOES:
 #   taken, or "message is not modified" -- done;
@@ -29,7 +35,8 @@
 import asyncio
 import contextlib
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
+from uuid import UUID
 
 import structlog
 from aiogram import Bot
@@ -42,7 +49,7 @@ from aiogram.exceptions import (
     TelegramServerError,
     TelegramUnauthorizedError,
 )
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import Delete, delete, func, or_, select, update
 
 from app.core import liveness
 from app.core.config import settings
@@ -66,60 +73,96 @@ _NOT_MODIFIED = "message is not modified"
 
 @dataclass(frozen=True)
 class _Due:
-    """A change taken: which, how often tried, and the message's place."""
+    """A change taken: which, how often tried, the message's place and the
+    lease."""
 
     change: int
     attempts: int
+    ref: UUID
     chat_id: int
     message_id: int
+    lease: datetime
 
 
-async def _take() -> _Due | None:
-    """The oldest change due, leased (the header)."""
+async def _take(bot_id: int) -> _Due | bool:
+    """The oldest change due whose message is not busy, leased; True -- it
+    needed no call and is done; False -- nothing is due (the header)."""
     async with get_session_factory()() as session, session.begin():
-        change = await session.scalar(
-            select(TelegramMessageChange.id)
-            .where(TelegramMessageChange.next_try_at <= func.now())
-            .order_by(TelegramMessageChange.id)
-            .limit(1)
-            .with_for_update(key_share=True, skip_locked=True)
-        )
-        if change is None:
-            return None
         found = (
             await session.execute(
-                update(TelegramMessageChange)
+                select(TelegramMessage, TelegramMessageChange.id)
+                .join(
+                    TelegramMessageChange,
+                    TelegramMessageChange.message == TelegramMessage.ref,
+                )
                 .where(
-                    TelegramMessageChange.id == change,
-                    TelegramMessage.ref == TelegramMessageChange.message,
+                    TelegramMessageChange.next_try_at <= func.now(),
+                    or_(
+                        TelegramMessage.busy_until.is_(None),
+                        TelegramMessage.busy_until <= func.now(),
+                    ),
                 )
+                .order_by(TelegramMessageChange.id)
+                .limit(1)
+                .with_for_update(
+                    key_share=True, skip_locked=True, of=TelegramMessage,
+                )
+            )
+        ).one_or_none()
+        if found is None:
+            return False
+        message, change = found
+        if message.pressed_at is None or message.bot_id != bot_id:
+            await session.execute(_deleted(change))
+            return True
+        lease = (
+            await session.execute(
+                select(func.clock_timestamp() + timedelta(seconds=LEASE_SECONDS)),
+            )
+        ).scalar_one()
+        message.busy_until = lease
+        attempts = (
+            await session.execute(
+                update(TelegramMessageChange)
+                .where(TelegramMessageChange.id == change)
                 .values(
-                    attempts=TelegramMessageChange.attempts + 1,
-                    next_try_at=func.now() + timedelta(seconds=LEASE_SECONDS),
+                    attempts=TelegramMessageChange.attempts + 1, next_try_at=lease,
                 )
-                .returning(
-                    TelegramMessageChange.attempts,
-                    TelegramMessage.chat_id,
-                    TelegramMessage.message_id,
-                )
+                .returning(TelegramMessageChange.attempts)
                 .execution_options(synchronize_session=False)
             )
-        ).one()
-    return _Due(change, *found)
-
-
-async def _done(change: int) -> None:
-    async with get_session_factory()() as session, session.begin():
-        await session.execute(
-            delete(TelegramMessageChange).where(TelegramMessageChange.id == change),
+        ).scalar_one_or_none()
+        if attempts is None:
+            # Done by another worker between the two rows.
+            message.busy_until = None
+            return True
+        return _Due(
+            change, attempts, message.ref, message.chat_id, message.message_id,
+            lease,
         )
 
 
-async def _again(change: int, pause: float) -> None:
+def _deleted(change: int) -> Delete:
+    return delete(TelegramMessageChange).where(TelegramMessageChange.id == change)
+
+
+async def _settle(due: _Due, pause: float | None) -> None:
+    """The change done, or -- with a pause -- due again after it; the
+    message given back."""
     async with get_session_factory()() as session, session.begin():
         await session.execute(
+            update(TelegramMessage)
+            .where(
+                TelegramMessage.ref == due.ref,
+                TelegramMessage.busy_until == due.lease,
+            )
+            .values(busy_until=None)
+            .execution_options(synchronize_session=False)
+        )
+        await session.execute(
+            _deleted(due.change) if pause is None else
             update(TelegramMessageChange)
-            .where(TelegramMessageChange.id == change)
+            .where(TelegramMessageChange.id == due.change)
             .values(next_try_at=func.now() + timedelta(seconds=pause))
         )
 
@@ -146,9 +189,9 @@ def _pause_after(exc: Exception, attempts: int) -> float | None:
 async def change_once(bot: Bot) -> bool:
     """Take one change due and send it; False -- nothing was due. A failure
     of the database is raised: the lease brings the change back."""
-    due = await _take()
-    if due is None:
-        return False
+    due = await _take(bot.id)
+    if isinstance(due, bool):
+        return due
     try:
         await bot.edit_message_reply_markup(
             chat_id=due.chat_id, message_id=due.message_id, reply_markup=None,
@@ -160,7 +203,7 @@ async def change_once(bot: Bot) -> bool:
                 "telegram_buttons_not_removed_yet",
                 attempts=due.attempts, pause=pause, error=pipeline_error_of(exc),
             )
-            await _again(due.change, pause)
+            await _settle(due, pause)
             return True
         if not (
             isinstance(exc, TelegramAPIError)
@@ -169,7 +212,7 @@ async def change_once(bot: Bot) -> bool:
             logger.info(
                 "telegram_buttons_unreachable", error=pipeline_error_of(exc),
             )
-    await _done(due.change)
+    await _settle(due, None)
     return True
 
 

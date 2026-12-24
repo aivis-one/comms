@@ -83,6 +83,13 @@ class _Messenger(_Telegram):
         self.edited: list[dict[str, str]] = []
         self.answer_refusal: tuple[int, str] | None = None
         self.edit_refusal: tuple[int, str] | None = None
+        # The edits of the text or the caption: (method, form); a refusal of
+        # them; an event that holds their answers back (TI-5).
+        self.changed: list[tuple[str, dict[str, str]]] = []
+        self.change_refusal: tuple[int, str] | None = None
+        self.held: asyncio.Event | None = None
+        # A refusal of a message with a file.
+        self.file_refusal: tuple[int, str] | None = None
 
     async def answer(self, request: web.Request) -> web.StreamResponse:
         method = request.path.rsplit("/", 1)[1]
@@ -91,8 +98,9 @@ class _Messenger(_Telegram):
         form = {k: str(v) for k, v in (await request.post()).items()}
         self.other.append(method)
         refusal, result = None, None
-        if method == "sendMessage":
-            self.sent.append(form)
+        if method in ("sendMessage", "sendAudio", "sendDocument"):
+            self.sent.append({**form, "method": method})
+            refusal = None if method == "sendMessage" else self.file_refusal
             result = {"message_id": 100 + len(self.sent), "date": 1,
                       "chat": {"id": int(form["chat_id"]), "type": "private"}}
         elif method == "answerCallbackQuery":
@@ -101,6 +109,11 @@ class _Messenger(_Telegram):
         elif method == "editMessageReplyMarkup":
             self.edited.append(form)
             refusal, result = self.edit_refusal, True
+        elif method in ("editMessageText", "editMessageCaption"):
+            self.changed.append((method, form))
+            if self.held is not None:
+                await self.held.wait()
+            refusal, result = self.change_refusal, True
         if refusal is not None:
             return web.Response(status=refusal[0], text=refusal[1])
         return web.json_response({"ok": True, "result": result})
@@ -310,10 +323,10 @@ class TestTheButtons:
         ({"buttons": [[_button("b" * 33, "d")]]}, "[].name must be"),
         ({"buttons": [["b"]]}, "must be a JSON object"),
         ({"buttons": [[{**_button("b", "d"), _DATA: 1}]]}, "1 unknown field(s)"),
-        ({"buttons": []}, "non-empty list"),
-        ({"buttons": [[]]}, "non-empty list"),
-        ({"buttons": [_button("b", "d")]}, "non-empty list"),
-        ({"one_shot": True}, "non-empty list"),
+        ({"buttons": []}, "empty only with telegram.edit_of"),
+        ({"buttons": [[]]}, "list of non-empty rows"),
+        ({"buttons": [_button("b", "d")]}, "list of non-empty rows"),
+        ({"one_shot": True}, "must carry buttons, file or edit_of"),
         ({**_block("d"), "one_shot": 1}, "telegram.one_shot"),
         ({**_block("d"), _DATA: 1}, "1 unknown field(s)"),
         ([], "telegram must be a JSON object"),
@@ -558,7 +571,9 @@ async def _change() -> bool:
 
 
 async def _due_now() -> None:
+    """The removals' pauses and the messages' leases are over."""
     async with get_session_factory()() as session, session.begin():
+        await session.execute(update(TelegramMessage).values(busy_until=None))
         await session.execute(
             update(TelegramMessageChange).values(next_try_at=func.now()),
         )
@@ -641,7 +656,7 @@ class TestOnePress:
         with the call on its way -- its lease ends."""
         message = await _send(await _person(), telegram=_block("d", one_shot=True))
         await _receive(telegram, _pressed(message, "d"))
-        assert await changes._take() is not None  # and dies
+        assert isinstance(await changes._take(_BOT_ID), changes._Due)  # and dies
         assert await _change() is False, "leased"
         async with get_session_factory()() as session:
             lease = (await session.execute(select(

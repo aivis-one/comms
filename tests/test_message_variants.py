@@ -595,7 +595,7 @@ class TestAKeyOutlivesItsJob:
 class TestTheStatusTable:
     def test_every_status_an_llm_job_can_have(self) -> None:
         """_BY_JOB_STATUS names every status an llm job can reach: all
-        of NotificationStatus but the three only a job for people can
+        of NotificationStatus but the four only a job for people can
         end in -- an llm job has ONE delivery without a recipient, so
         app/engine/service.py _fold never gives it partial_sent (two
         deliveries), suppressed or no_recipients (a person muted or
@@ -607,6 +607,8 @@ class TestTheStatusTable:
             NotificationStatus.PARTIAL_SENT,
             NotificationStatus.SUPPRESSED,
             NotificationStatus.NO_RECIPIENTS,
+            # An edit of a Telegram message alone (TI-5).
+            NotificationStatus.SUPERSEDED,
         }
 
 

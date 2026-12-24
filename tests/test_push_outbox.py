@@ -209,6 +209,7 @@ _RULE: list[tuple[str, NotificationTransition, tuple[bool, bool, bool]]] = [
         ), (False, False, True))
         for reason in (
             "recipient_schedule", "provider_rate_limit", "transient_backoff",
+            "message_queue",
         )
     ],
     ("delivery born, waiting its turn", _row(

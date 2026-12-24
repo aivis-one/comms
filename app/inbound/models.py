@@ -7,9 +7,9 @@
 # alone (app/inbound/cursor.py), read by the API for `warnings` of /health.
 #
 # InboundEvent -- what a person did in the bot's private chat, as the product
-# reads it (app/inbound/feed.py); InboundFile -- a file they sent, by the
-# reference the product holds; InboundOutbox -- "there is something new", owed
-# to the stream (app/transport/inbound_relay.py).
+# reads it (app/inbound/feed.py); a file they sent is InboundFile of
+# app/telegram/models.py, which the engine reads too; InboundOutbox -- "there
+# is something new", owed to the stream (app/transport/inbound_relay.py).
 #
 # InboundCopy -- the product's request to have such a file in its storage, by
 # the request's key (app/inbound/copies.py). It takes from the file what the
@@ -82,26 +82,6 @@ class InboundEvent(Base):
     # Every other field the product reads: the name, the language and the
     # kind's own (app/api/telegram_inbound.py holds their form).
     payload: Mapped[dict[str, Any]] = mapped_column(JSON_VALUE, nullable=False)
-
-
-class InboundFile(Base):
-    """A file a person sent; `ref` is what the product holds."""
-
-    __tablename__ = "inbound_files"
-
-    ref: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
-    telegram_id: Mapped[int] = mapped_column(
-        BigInteger, nullable=False, index=True,
-    )
-    # Telegram's own name of the file, good for this bot alone.
-    file_id: Mapped[str] = mapped_column(Text, nullable=False)
-    file_unique: Mapped[str] = mapped_column(Text, nullable=False)
-    sent_as: Mapped[str] = mapped_column(String(16), nullable=False)
-    mime_type: Mapped[str | None] = mapped_column(Text, nullable=True)
-    size: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
-    received_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, index=True,
-    )
 
 
 class InboundCopy(Base):

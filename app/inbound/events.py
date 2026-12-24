@@ -58,8 +58,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.inbound.cursor import InboundUpdate
 from app.inbound.feed import FILE_RESULT, add_event
-from app.inbound.models import InboundEvent, InboundFile
+from app.inbound.models import InboundEvent
 from app.telegram.messages import SentMessage, pressed_message, take_press
+from app.telegram.models import InboundFile
 
 logger = structlog.get_logger()
 

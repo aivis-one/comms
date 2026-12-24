@@ -3,8 +3,10 @@
 # =============================================================================
 #
 # TelegramMessage -- a message Telegram took, and its buttons
-# (app/telegram/messages.py); TelegramMessageChange -- a change of it still
-# owed to Telegram (app/telegram/changes.py).
+# (app/telegram/messages.py); TelegramMessageChange -- the removal of its
+# buttons still owed to Telegram (app/telegram/changes.py); InboundFile -- a
+# file a person sent the bot (app/inbound/events.py writes it), which goes
+# to another person by its reference (app/engine/service.py).
 #
 # NO KEY TO THE DELIVERY OR THE RECIPIENT. The row is written in the
 # transaction of the channel's answer (app/engine/journal.py) while the
@@ -24,6 +26,7 @@ from sqlalchemy import (
     ForeignKey,
     Identity,
     Integer,
+    String,
     Text,
     Uuid,
     func,
@@ -57,11 +60,22 @@ class TelegramMessage(Base):
     pressed_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True,
     )
+    # text, audio or document: what an edit changes -- the text or the
+    # caption.
+    sent_as: Mapped[str] = mapped_column(String(16), nullable=False)
+    # The job of the edit accepted last: any other edit is superseded. No
+    # key: the message is not that job's.
+    last_edit: Mapped[UUID | None] = mapped_column(Uuid, nullable=True)
+    # A change of the message is on its way to Telegram until then at most
+    # (app/telegram/messages.py, ONE AT A TIME); NULL -- none is.
+    busy_until: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True,
+    )
 
 
 class TelegramMessageChange(Base):
-    """A change of a message owed to Telegram: its buttons taken away. `id`
-    is its place in the message's queue. Goes with the message."""
+    """The removal of a message's buttons owed to Telegram. Goes with the
+    message."""
 
     __tablename__ = "telegram_message_queue"
 
@@ -75,9 +89,29 @@ class TelegramMessageChange(Base):
     attempts: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0,
     )
-    # Not before; while a change is on its way to Telegram -- the end of
-    # its lease.
+    # Not before; while it is on its way to Telegram -- the end of its
+    # lease.
     next_try_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, index=True,
         server_default=func.now(),
+    )
+
+
+class InboundFile(Base):
+    """A file a person sent; `ref` is what the product holds."""
+
+    __tablename__ = "inbound_files"
+
+    ref: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    telegram_id: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, index=True,
+    )
+    # Telegram's own name of the file, good for this bot alone.
+    file_id: Mapped[str] = mapped_column(Text, nullable=False)
+    file_unique: Mapped[str] = mapped_column(Text, nullable=False)
+    sent_as: Mapped[str] = mapped_column(String(16), nullable=False)
+    mime_type: Mapped[str | None] = mapped_column(Text, nullable=True)
+    size: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    received_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, index=True,
     )

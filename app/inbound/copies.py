@@ -43,7 +43,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_session_factory
 from app.core.exceptions import IdempotencyConflictError, NotFoundError
 from app.inbound.feed import FILE_RESULT, add_event
-from app.inbound.models import InboundCopy, InboundFile
+from app.inbound.models import InboundCopy
+from app.telegram.models import InboundFile
 
 LEASE = timedelta(seconds=240)
 """Longer than one try may take (app/inbound/transfer.py ATTEMPT_SECONDS)."""

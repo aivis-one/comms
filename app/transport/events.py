@@ -178,8 +178,9 @@ class NotificationRequest:
     # validate_content_html): part of the letter; None -- the email is
     # composed as before.
     content_html: str | None = None
-    # The buttons of the Telegram message (TI-4, validate_telegram_block):
-    # {buttons: rows of {name, data}, one_shot}; None -- no such buttons.
+    # What the Telegram message has besides its text (TI-4, TI-5,
+    # validate_telegram_block): {buttons: rows of {name, data}, one_shot}
+    # and one of edit_of and file at most; None -- nothing.
     telegram: dict[str, Any] | None = None
 
 
@@ -695,27 +696,12 @@ def _telegram_button(button: Any, event: str) -> dict[str, str]:
     return {"name": name, "data": data}
 
 
-def validate_telegram_block(
-    block: Any, *, event: str = EVENT_NOTIFICATION_REQUEST,
-) -> dict[str, Any]:
-    """The FORM of the buttons of a Telegram message (TI-4): rows of
-    buttons, none empty, at most MAX_BUTTONS in all; `one_shot` false when
-    absent. Whose data it is comms does not ask: a refusal names the field,
-    never a value."""
-    if not isinstance(block, dict):
-        raise ValidationError(f"{event}: telegram must be a JSON object")
-    _refuse_unknown(
-        f"{event}: telegram has", block, _TELEGRAM["properties"].keys(),
-    )
-    rows = block.get("buttons")
-    if (
-        not isinstance(rows, list)
-        or not rows
-        or not all(isinstance(row, list) and row for row in rows)
+def _telegram_rows(rows: Any, event: str) -> list[list[dict[str, str]]]:
+    if not isinstance(rows, list) or not all(
+        isinstance(row, list) and row for row in rows
     ):
         raise ValidationError(
-            f"{event}: telegram.buttons must be a non-empty list of non-empty "
-            f"rows of buttons"
+            f"{event}: telegram.buttons must be a list of non-empty rows of buttons"
         )
     count = sum(len(row) for row in rows)
     if count > MAX_BUTTONS:
@@ -723,14 +709,59 @@ def validate_telegram_block(
             f"{event}: telegram.buttons has {count} buttons; the limit is "
             f"{MAX_BUTTONS}"
         )
-    return {
-        "buttons": [
-            [_telegram_button(button, event) for button in row] for row in rows
-        ],
-        "one_shot": _bool(
-            block.get("one_shot", False), "telegram.one_shot", event,
-        ),
-    }
+    return [[_telegram_button(button, event) for button in row] for row in rows]
+
+
+def validate_telegram_block(
+    block: Any, *, event: str = EVENT_NOTIFICATION_REQUEST,
+) -> dict[str, Any]:
+    """The FORM of a request's `telegram` (TI-4, TI-5): buttons, a file, or
+    an edit. In what it returns `buttons` and `one_shot` are always there,
+    `edit_of` and `file` when given. Whose data it is comms does not ask: a
+    refusal names the field, never a value."""
+    if not isinstance(block, dict):
+        raise ValidationError(f"{event}: telegram must be a JSON object")
+    _refuse_unknown(
+        f"{event}: telegram has", block, _TELEGRAM["properties"].keys(),
+    )
+    references: dict[str, str] = {}
+    for field in ("edit_of", "file"):
+        if field not in block:
+            continue
+        reference = block[field]
+        longest = number(_TELEGRAM["properties"][field], "maxLength")
+        if not isinstance(reference, str) or not 1 <= len(reference) <= longest:
+            raise ValidationError(
+                f"{event}: telegram.{field} must be a string of 1 to "
+                f"{longest} characters"
+            )
+        references[field] = reference
+    edit = "edit_of" in references
+    if edit and "file" in references:
+        raise ValidationError(
+            f"{event}: telegram.edit_of and telegram.file exclude each other: "
+            f"an edit does not change the file"
+        )
+    if edit and "buttons" not in block:
+        raise ValidationError(
+            f"{event}: telegram.edit_of needs telegram.buttons: an edit "
+            f"replaces the buttons, an empty list leaves none"
+        )
+    if not references and "buttons" not in block:
+        raise ValidationError(
+            f"{event}: telegram must carry buttons, file or edit_of"
+        )
+    rows = _telegram_rows(block.get("buttons", []), event)
+    if not rows and not edit and "buttons" in block:
+        raise ValidationError(
+            f"{event}: telegram.buttons may be empty only with telegram.edit_of"
+        )
+    one_shot = _bool(block.get("one_shot", False), "telegram.one_shot", event)
+    if one_shot and not rows:
+        raise ValidationError(
+            f"{event}: telegram.one_shot needs telegram.buttons"
+        )
+    return {**references, "buttons": rows, "one_shot": one_shot}
 
 
 def validate_action_data(

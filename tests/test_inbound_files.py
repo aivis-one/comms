@@ -42,7 +42,8 @@ from app.core.config import settings
 from app.core.database import get_session_factory
 from app.inbound import copies, events, transfer
 from app.inbound.copies import CopyFailure
-from app.inbound.models import InboundCopy, InboundEvent, InboundFile
+from app.inbound.models import InboundCopy, InboundEvent
+from app.telegram.models import InboundFile
 from tests.helpers import create_recipient
 from tests.test_derive import local_bot_api  # noqa: F401 -- a fixture
 from tests.test_inbound_events import (  # noqa: F401 -- a fixture among them

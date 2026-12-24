@@ -309,6 +309,7 @@ class TestWhatIsCounted:
         assert email["refused_by_class"] == {
             FailureClass.CONFIGURATION: 1,
             FailureClass.MESSAGE_REJECTED: 1,
+            FailureClass.MESSAGE_GONE: 0,
         }
         assert email["configuration_share"] == 1 / 3
 
@@ -424,6 +425,7 @@ class TestNoAddressIsNotAnAnswer:
         assert email["refused_by_class"] == {
             FailureClass.CONFIGURATION: 1,
             FailureClass.MESSAGE_REJECTED: 0,
+            FailureClass.MESSAGE_GONE: 0,
         }
         assert email["configuration_share"] == 1.0
 
@@ -505,6 +507,7 @@ class TestNoAddressIsNotAnAnswer:
         assert email["refused_by_class"] == {
             FailureClass.CONFIGURATION: 1,
             FailureClass.MESSAGE_REJECTED: 1,
+            FailureClass.MESSAGE_GONE: 0,
         }
         assert email["configuration_share"] == 1 / (len(others) + 2)
 

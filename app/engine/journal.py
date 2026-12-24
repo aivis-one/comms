@@ -77,6 +77,7 @@ from app.engine.models import (
     PushOutbox,
 )
 from app.profile.registry import PushOn
+from app.telegram.messages import Claim, settle_edit
 from app.telegram.models import TelegramMessage
 
 logger = structlog.get_logger()
@@ -377,6 +378,7 @@ async def record_channel_answer(
     *,
     llm_answer: LLMAnswer | None = None,
     message: TelegramMessage | None = None,
+    edit: tuple[Claim, dict[str, Any] | None] | None = None,
 ) -> bool:
     """Write one channel answer in its OWN transaction, now. Returns
     whether it committed.
@@ -414,7 +416,9 @@ async def record_channel_answer(
 
     SO DOES THE TELEGRAM MESSAGE (TI-4): `message` -- where it is and its
     buttons (app/telegram/messages.py) -- so a letter that is out is known
-    with its buttons whatever becomes of the attempt.
+    with its buttons whatever becomes of the attempt. AND THE END OF AN EDIT
+    (TI-5): `edit` -- the message it held, and the edit's `telegram` when
+    Telegram took it (settle_edit).
 
     A failure to write is logged loudly and does not fail the attempt:
     the answer is still applied to the delivery, and failing the attempt
@@ -468,7 +472,7 @@ async def record_channel_answer(
         template_unresolved=list(answer.template_unresolved) or None,
     )
     write = asyncio.ensure_future(
-        _write_channel_answer(row, llm_answer, message, names),
+        _write_channel_answer(row, llm_answer, message, edit, names),
     )
     try:
         return await asyncio.shield(write)
@@ -481,6 +485,7 @@ async def _write_channel_answer(
     row: NotificationTransition,
     llm_answer: LLMAnswer | None,
     message: TelegramMessage | None,
+    edit: tuple[Claim, dict[str, Any] | None] | None,
     names: dict[str, str],
 ) -> bool:
     """The channel's answer (and the model's, and the message Telegram took)
@@ -493,6 +498,8 @@ async def _write_channel_answer(
                 session.add(llm_answer)
             if message is not None:
                 session.add(message)
+            if edit is not None:
+                await settle_edit(session, *edit)
             await session.commit()
         except Exception as exc:
             await session.rollback()

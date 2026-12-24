@@ -46,7 +46,7 @@ import asyncio
 import hashlib
 import json
 import random
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -69,6 +69,7 @@ from sqlalchemy import (
     tuple_,
     update,
 )
+from sqlalchemy import cast as sql_cast
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
@@ -113,6 +114,8 @@ from app.engine.formatters import (
     ContentChannel,
     InAppLetter,
     LLMReply,
+    MessageChannel,
+    MessageGoneError,
     MessageRejectedError,
     ModelChannel,
     NoAddressError,
@@ -150,8 +153,14 @@ from app.profile.registry import (
     RecipientSchedule,
     registry,
 )
-from app.telegram.messages import remembered
-from app.telegram.models import TelegramMessage
+from app.telegram.messages import (
+    Claim,
+    NoEdit,
+    accept_edit,
+    claim_edit,
+    remembered,
+)
+from app.telegram.models import InboundFile, TelegramMessage
 
 logger = structlog.get_logger()
 
@@ -627,6 +636,37 @@ async def list_job_deliveries(
     return rows[:limit], (last.created_at, last.id)
 
 
+async def telegram_messages_of(
+    session: AsyncSession, rows: Sequence[NotificationDelivery],
+) -> dict[UUID, str]:
+    """The references to the Telegram messages of a page of ONE job's
+    deliveries, by the delivery's id: the message a delivery sent, or the
+    one it edits; absent -- comms remembers none. One query, and none for a
+    page without a delivery in Telegram."""
+    people = {
+        row.recipient_id: row for row in rows
+        if row.channel == DeliveryChannel.TELEGRAM
+    }
+    if not people:
+        return {}
+    job = rows[0].notification_id
+    edited = (
+        select(sql_cast(Notification.telegram["edit_of"].astext, Uuid))
+        .where(Notification.id == job)
+        .scalar_subquery()
+    )
+    found = await session.execute(
+        select(TelegramMessage.recipient_id, TelegramMessage.ref).where(
+            or_(
+                TelegramMessage.notification_id == job,
+                TelegramMessage.ref == edited,
+            ),
+            TelegramMessage.recipient_id.in_(people),
+        )
+    )
+    return {people[person].id: str(ref) for person, ref in found.all()}
+
+
 async def list_job_path(
     session: AsyncSession,
     notification_id: UUID,
@@ -899,10 +939,13 @@ async def create_notification(
             `email`). Only for a type with email among its channels, with
             the frame of a letter in the installed texts, and never to the
             target address; kept in email_contents beside the job.
-        telegram: The buttons of the Telegram message (TI-4), their form
-            checked at the stream boundary. Only for a type with telegram
+        telegram: What the Telegram message has besides its text (TI-4,
+            TI-5), its form checked at the stream boundary: buttons, a
+            file, or the message it edits. Only for a type with telegram
             among its channels, and only with the option
-            `telegram_inbound` on: a press nobody hears is a dead button.
+            `telegram_inbound` on: a press nobody hears is a dead button,
+            and a file and an edit go with it. What it refers to is
+            _telegram_references'.
 
     Returns:
         The created Notification (flushed, not committed).
@@ -957,9 +1000,13 @@ async def create_notification(
         # the job is taken and ends in its outcome, as any other.
         if settings.telegram_inbound_enabled != "true":
             raise ValidationError(
-                "the option telegram_inbound is off, nothing would hear a "
-                "press: the request may not carry 'telegram.buttons'"
+                "the option telegram_inbound is off: the request may not "
+                "carry 'telegram'"
             )
+        telegram = await _telegram_references(
+            session, type, telegram, channels=record.value("channels"),
+            target_type=target_type,
+        )
     if content_html is not None:
         # The HTML of the content goes only into the brand's frame (M-3):
         # by the type's channels and the texts in effect now, as the
@@ -1120,6 +1167,18 @@ async def create_notification(
     )
     session.add(notification)
     await session.flush()
+    if telegram is not None and "edit_of" in telegram:
+        # AFTER the insert: a key taken already is answered by its holder,
+        # and leaves the message's last edit as it is.
+        person = _uuid(target_value)
+        if person is None or not await accept_edit(
+            session, UUID(telegram["edit_of"]), recipient_id=person,
+            job=notification.id,
+        ):
+            raise ValidationError(
+                "telegram.edit_of names no message comms remembers having "
+                "sent to this recipient"
+            )
     if product_address is not None:
         session.add(ProductAddressLetter(
             notification_id=notification.id,
@@ -1182,6 +1241,51 @@ async def create_notification(
     )
 
     return notification
+
+
+def _uuid(value: str | None) -> UUID | None:
+    try:
+        return UUID(value or "")
+    except ValueError:
+        return None
+
+
+async def _telegram_references(
+    session: AsyncSession,
+    type: str,
+    telegram: dict[str, Any],
+    *,
+    channels: Sequence[str],
+    target_type: str | None,
+) -> dict[str, Any]:
+    """The request's `telegram`, what it refers to checked and written in
+    one form (TI-5): a file comms keeps; an edit for one person, of a type
+    that goes nowhere else -- another channel would get a new letter. Whose
+    message the edit is of, the intake asks after its insert (accept_edit)."""
+    if "file" in telegram:
+        ref = _uuid(telegram["file"])
+        if ref is None or await session.get(InboundFile, ref) is None:
+            raise ValidationError("telegram.file names no file comms keeps")
+        return {**telegram, "file": str(ref)}
+    if "edit_of" not in telegram:
+        return telegram
+    if list(channels) != [DeliveryChannel.TELEGRAM]:
+        raise ValidationError(
+            f"type {type} has another channel than telegram: the request may "
+            f"not carry 'telegram.edit_of'"
+        )
+    if target_type != TargetType.USER:
+        raise ValidationError(
+            "telegram.edit_of needs target_type 'user': a message is one "
+            "person's"
+        )
+    ref = _uuid(telegram["edit_of"])
+    if ref is None:
+        raise ValidationError(
+            "telegram.edit_of names no message comms remembers having sent "
+            "to this recipient"
+        )
+    return {**telegram, "edit_of": str(ref)}
 
 
 async def resolve_notification(
@@ -1678,6 +1782,12 @@ async def deliver_notification(
         content = await session.get(EmailContent, notification.id)
         content_html = None if content is None else content.html
 
+    # The file the messages carry (TI-5), read at the send: the job holds
+    # its reference alone, so a file forgotten since its intake is gone.
+    file: InboundFile | None = None
+    if notification.telegram is not None and "file" in notification.telegram:
+        file = await session.get(InboundFile, UUID(notification.telegram["file"]))
+
     # -- Accepted by the channel in an attempt that did not commit: the
     # letter is out. Read once per pass, by (recipient, channel). --
     # Narrowed to the portion's recipients (H7): the job's whole journal
@@ -1877,6 +1987,7 @@ async def deliver_notification(
                     content_html if delivery.channel == DeliveryChannel.EMAIL
                     else None
                 ),
+                file=file,
             )
         )
 
@@ -1905,7 +2016,15 @@ async def deliver_notification(
 
         # Apply results to delivery objects (sequential, session-safe).
         for delivery, outcome in results:
-            if outcome.failure_class is not None:
+            if outcome.superseded:
+                # An edit overtaken by a later one (TI-5): not a send.
+                delivery.status = DeliveryStatus.SUPERSEDED
+            elif outcome.wait_until is not None:
+                # The edit's message is busy, or owes the removal of its
+                # buttons (TI-5): no attempt spent.
+                delivery.next_retry_at = outcome.wait_until
+                delivery.wait_reason = WaitReason.MESSAGE_QUEUE
+            elif outcome.failure_class is not None:
                 delivery.status = DeliveryStatus.FAILED
                 delivery.failure_class = outcome.failure_class
                 delivery.error_message = outcome.error
@@ -2091,7 +2210,9 @@ def _failure_class_of(exc: PermanentDeliveryError) -> FailureClass:
         return FailureClass.NO_ADDRESS
     if isinstance(exc, MessageRejectedError):
         return FailureClass.MESSAGE_REJECTED
-    # PermanentDeliveryError refuses construction; a fourth subclass
+    if isinstance(exc, MessageGoneError):
+        return FailureClass.MESSAGE_GONE
+    # PermanentDeliveryError refuses construction; another subclass
     # added without a class must fail loudly here, not pick one.
     raise TypeError(f"no failure class for {type(exc).__name__}")
 
@@ -2099,7 +2220,10 @@ def _failure_class_of(exc: PermanentDeliveryError) -> FailureClass:
 class _DeliveryOutcome:
     """Result of a single delivery attempt."""
 
-    __slots__ = ("error", "failure_class", "in_app", "retry_after", "success")
+    __slots__ = (
+        "error", "failure_class", "in_app", "retry_after", "success",
+        "superseded", "wait_until",
+    )
 
     def __init__(
         self,
@@ -2109,8 +2233,14 @@ class _DeliveryOutcome:
         error: str | None = None,
         retry_after: float | None = None,
         in_app: InAppLetter | None = None,
+        superseded: bool = False,
+        wait_until: datetime | None = None,
     ) -> None:
         self.success = success
+        # An edit Telegram was not asked about (TI-5): overtaken, or its
+        # message is not free before that moment.
+        self.superseded = superseded
+        self.wait_until = wait_until
         # Non-None marks a permanent failure: its class, decided once.
         self.failure_class = failure_class
         self.error = error
@@ -2123,6 +2253,11 @@ class _DeliveryOutcome:
         self.in_app = in_app
 
 
+# How much longer than its call an edit holds its message (TI-5): the lease
+# ends by itself only when the process that took it is gone.
+_EDIT_LEASE_MARGIN_SECONDS = 10.0
+
+
 async def _deliver_single(
     semaphore: asyncio.Semaphore,
     formatter: ChannelFormatter | ModelChannel,
@@ -2132,6 +2267,7 @@ async def _deliver_single(
     call: LLMCall | None = None,
     *,
     content_html: str | None = None,
+    file: InboundFile | None = None,
 ) -> tuple[NotificationDelivery, _DeliveryOutcome]:
     """Deliver a single notification with concurrency control.
 
@@ -2191,9 +2327,21 @@ async def _deliver_single(
     `content_html`: the HTML of the letter's content (M-3), only for a
     person's email whose job carried it -- the channel then sends it in
     the brand's frame (ContentChannel.deliver_content).
+
+    A TELEGRAM MESSAGE WITH A FILE, OR AN EDIT OF ONE (TI-5): `file` -- what
+    the job's `telegram.file` still names. An edit takes its message first
+    (app/telegram/messages.py claim_edit, a transaction of its own, over
+    before the call): overtaken by a later edit, or told to wait, it does
+    not reach the channel and leaves no answer in the journal. A message
+    taken is given back with the answer (record_channel_answer) -- in the
+    session the answer has anyway, so the slot holds one at a time.
     """
     llm_answer: LLMAnswer | None = None
     message: TelegramMessage | None = None
+    telegram = notification.telegram or {}
+    if delivery.channel != DeliveryChannel.TELEGRAM:
+        telegram = {}
+    held: Claim | None = None
     timeout: float
     if call is None:
         timeout = settings.lane_deliver_timeout(Lane(notification.lane))
@@ -2204,6 +2352,17 @@ async def _deliver_single(
             # (P5-2): its own bound, added once.
             timeout += LLM_BODY_DOWNLOAD_TIMEOUT
     async with semaphore:
+        if "edit_of" in telegram:
+            claimed = await claim_edit(
+                UUID(telegram["edit_of"]), job=notification.id,
+                seconds=timeout + _EDIT_LEASE_MARGIN_SECONDS,
+            )
+            if claimed is NoEdit.SUPERSEDED:
+                logger.info("delivery_superseded", delivery_id=str(delivery.id))
+                return delivery, _DeliveryOutcome(superseded=True)
+            if isinstance(claimed, datetime):
+                return delivery, _DeliveryOutcome(wait_until=claimed)
+            held = claimed if isinstance(claimed, Claim) else None
         try:
             # The two shapes of a channel: a person's channel is given a
             # recipient, the model channel a call -- the caller passes
@@ -2222,6 +2381,26 @@ async def _deliver_single(
                 success = await asyncio.wait_for(
                     cast(ContentChannel, formatter).deliver_content(
                         notification, delivery, recipient, content_html,
+                    ),
+                    timeout=timeout,
+                )
+            elif "edit_of" in telegram:
+                assert isinstance(recipient, Recipient)
+                if held is None:
+                    raise MessageGoneError("comms no longer remembers the message")
+                success = await asyncio.wait_for(
+                    cast(MessageChannel, formatter).deliver_edit(
+                        notification, delivery, recipient, held,
+                    ),
+                    timeout=timeout,
+                )
+            elif "file" in telegram:
+                assert isinstance(recipient, Recipient)
+                if file is None:
+                    raise MessageRejectedError("comms no longer keeps the file")
+                success = await asyncio.wait_for(
+                    cast(MessageChannel, formatter).deliver_file(
+                        notification, delivery, recipient, file,
                     ),
                     timeout=timeout,
                 )
@@ -2246,7 +2425,7 @@ async def _deliver_single(
         except PermanentDeliveryError as exc:
             # THE one place a channel exception becomes a failure class:
             # the exception's type is the class (formatters raise only
-            # the three subclasses -- the base refuses construction).
+            # the subclasses -- the base refuses construction).
             failure_class = _failure_class_of(exc)
             # A dead channel is LOUD (spec §5.6): every message will die
             # the same way until the deploy changes.
@@ -2315,6 +2494,7 @@ async def _deliver_single(
                     notification_id=notification.id,
                     recipient_id=recipient.id,
                     block=notification.telegram,
+                    sent_as=success.sent_as,
                 )
             outcome = _DeliveryOutcome(
                 success=bool(success),
@@ -2331,6 +2511,9 @@ async def _deliver_single(
             )
         stored = await journal.record_channel_answer(
             delivery, answer, llm_answer=llm_answer, message=message,
+            edit=None if held is None else (
+                held, notification.telegram if outcome.success else None,
+            ),
         )
         if llm_answer is not None and not stored:
             # The model answered and the answer could not be kept: not a
@@ -2699,6 +2882,9 @@ def _fold(statuses: set[str]) -> NotificationStatus | None:
         return None
     if active == {DeliveryStatus.SENT}:
         return NotificationStatus.SENT
+    if active == {DeliveryStatus.SUPERSEDED}:
+        # An edit (TI-5): its job has this one delivery.
+        return NotificationStatus.SUPERSEDED
     if DeliveryStatus.SENT in active:
         return NotificationStatus.PARTIAL_SENT
     if DeliveryStatus.FAILED in active:
@@ -2997,7 +3183,7 @@ async def close_waiting_deliveries(
 
 
 # Phase 3a item 5: terminal statuses subject to retention -- ALL of
-# them (seven since F1.3). PARTIAL_SENT was missing from the original spec list; the
+# them (eight since TI-5). PARTIAL_SENT was missing from the original spec list; the
 # Phase 3a report flagged it (rows would be immortal: polling never
 # picks them up, rollup never returns to them) and Master-chat ruled
 # it IN (Phase 3a.1): a partial send is no less finished than a full
@@ -3011,6 +3197,7 @@ _RETENTION_TERMINAL_STATUSES = (
     NotificationStatus.CANCELLED,
     NotificationStatus.SUPPRESSED,
     NotificationStatus.NO_RECIPIENTS,
+    NotificationStatus.SUPERSEDED,
 )
 
 

@@ -41,8 +41,9 @@ from app.core.database import get_session_factory
 from app.forgetting import forget_recipient
 from app.inbound import events, feed, poll
 from app.inbound.cursor import InboundUpdate
-from app.inbound.models import InboundEvent, InboundFile, InboundOutbox
+from app.inbound.models import InboundEvent, InboundOutbox
 from app.main import create_app
+from app.telegram.models import InboundFile
 from app.transport import inbound_relay
 from app.worker import reset_inbound_purge_gate, run_maintenance_pass
 from tests.conftest import _SUITE_AUTHORIZATION

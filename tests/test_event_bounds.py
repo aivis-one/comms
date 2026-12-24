@@ -205,6 +205,11 @@ _BUILD: dict[tuple[str, str], tuple[str, Build]] = {
     # tests/test_content_html.py's (test_the_bound_in_bytes).
     ("notification_request", "content_html"): (
         "content_html", lambda n: _request(content_html="h" * n)),
+    ("notification_request", "telegram.edit_of"): (
+        "telegram.edit_of", lambda n: _request(
+            telegram={"edit_of": "r" * n, "buttons": []})),
+    ("notification_request", "telegram.file"): (
+        "telegram.file", lambda n: _request(telegram={"file": "r" * n})),
     ("notification_request", "telegram.buttons"): (
         "telegram.buttons", lambda n: _request(
             telegram={"buttons": [[{"name": "b", "data": "d"}]] * n})),

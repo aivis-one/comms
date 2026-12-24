@@ -99,7 +99,7 @@ class TestRetentionPass:
     async def test_old_terminal_deleted_fresh_and_active_kept(
         self, db_session: AsyncSession,
     ) -> None:
-        """All five terminal statuses past retention_days go
+        """Every terminal status past retention_days go
         (PARTIAL_SENT included since Phase 3a.1); a fresh terminal row
         and an old ACTIVE row stay."""
         old_terminal = [
@@ -114,6 +114,8 @@ class TestRetentionPass:
                 # and CANCELLED is new -- every outcome is retained away.
                 NotificationStatus.SUPPRESSED,
                 NotificationStatus.NO_RECIPIENTS,
+                # TI-5: an edit overtaken by a later one.
+                NotificationStatus.SUPERSEDED,
                 NotificationStatus.CANCELLED,
                 NotificationStatus.EXPIRED,
             )
@@ -363,6 +365,7 @@ class TestACancelledJobAgesFromCreation:
         NotificationStatus.EXPIRED,
         NotificationStatus.SUPPRESSED,
         NotificationStatus.NO_RECIPIENTS,
+        NotificationStatus.SUPERSEDED,
     ])
     async def test_every_other_outcome_keeps_its_due_time(
         self, db_session: AsyncSession, status: NotificationStatus,

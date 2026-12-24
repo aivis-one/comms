@@ -23,7 +23,8 @@
 #   pending -> processing -> THE FOLD of the deliveries
 #                            (app/engine/service.py): sent |
 #                            partial_sent | failed | expired |
-#                            cancelled | suppressed | no_recipients
+#                            cancelled | suppressed | no_recipients |
+#                            superseded
 #
 #   NO_RECIPIENTS and SUPPRESSED are the two facts one SKIPPED used to
 #   hide: an empty audience (fix the sync) and every recipient muted
@@ -32,15 +33,17 @@
 #
 # DELIVERY STATUS LIFECYCLE (F1.3):
 #   pending -> sent | failed (+ FailureClass) | suppressed | expired
-#            | cancelled | recipient_inactive
-#   pending -> pending with a WaitReason (schedule, 429, backoff)
+#            | cancelled | recipient_inactive | superseded
+#   pending -> pending with a WaitReason (schedule, 429, backoff, the
+#              queue of a Telegram message)
 #
 #   SUPPRESSED -- the recipient muted the category, or switched the
 #   delivery's channel off (G1), while the delivery waited: not a fault,
 #   not a send. RECIPIENT_INACTIVE -- the product
 #   deactivated or deleted the recipient while it waited (F1.4).
 #   EXPIRED / CANCELLED -- the parent was closed while this delivery
-#   waited.
+#   waited. SUPERSEDED -- an edit of a Telegram message overtaken by one
+#   accepted later; its job, of one delivery, ends the same.
 # =============================================================================
 
 import enum
@@ -80,6 +83,9 @@ class NotificationStatus(enum.StrEnum):
     # The audience was empty: fix the product's sync (F1.3; was the
     # other half of SKIPPED).
     NO_RECIPIENTS = "no_recipients"
+    # An edit of a Telegram message overtaken by one accepted later (TI-5):
+    # it never went to Telegram, and nothing is to be done.
+    SUPERSEDED = "superseded"
 
 
 # The statuses of a job not closed yet -- ONE copy (TX-3): the code reads
@@ -116,14 +122,16 @@ class DeliveryStatus(enum.StrEnum):
     # (the product decided, not the recipient). Which of the two is on
     # the recipient row (recipients.deleted_at).
     RECIPIENT_INACTIVE = "recipient_inactive"
+    # An edit overtaken by one accepted later (TI-5): not sent.
+    SUPERSEDED = "superseded"
 
 
 class FailureClass(enum.StrEnum):
-    """Why a delivery failed -- five outcomes, five actions (spec §5.6).
+    """Why a delivery failed -- six outcomes, six actions (spec §5.6).
 
-    Set together with DeliveryStatus.FAILED and only then. The four
+    Set together with DeliveryStatus.FAILED and only then. The five
     channel classes: one channel exception maps to exactly one class, in
-    one place (app/engine/service.py _deliver_single). The fifth,
+    one place (app/engine/service.py _deliver_single). The sixth,
     PIPELINE, is comms' own defect (app/engine/processor.py).
     """
 
@@ -136,6 +144,9 @@ class FailureClass(enum.StrEnum):
     CONFIGURATION = "configuration"
     # The recipient has no address in this channel -- fix the sync.
     NO_ADDRESS = "no_address"
+    # The Telegram message an edit is for is not there to be edited --
+    # send a new one (TI-5).
+    MESSAGE_GONE = "message_gone"
     # A defect of comms itself (T12): the job's pipeline raised on
     # every one of its attempts, so its waiting deliveries are closed
     # with this class. Not the channel, not the letter -- fix comms.
@@ -173,6 +184,9 @@ class WaitReason(enum.StrEnum):
     # comms' own backoff after a transient failure -- neither the
     # recipient nor the provider named it.
     TRANSIENT_BACKOFF = "transient_backoff"
+    # An edit waits for the change of its Telegram message that is on its
+    # way, or for the removal of its buttons a press owes (TI-5).
+    MESSAGE_QUEUE = "message_queue"
 
 
 class JobWaitReason(enum.StrEnum):

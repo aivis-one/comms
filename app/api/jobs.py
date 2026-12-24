@@ -81,6 +81,7 @@ from app.engine.service import (
     list_job_deliveries,
     list_job_path,
     read_job_by_key,
+    telegram_messages_of,
 )
 
 router = APIRouter(
@@ -217,6 +218,13 @@ class DeliveryItem(BaseModel):
     wait_reason: WaitReason | None
     next_retry_at: str | None
     sent_at: str | None
+    telegram_message: str | None = Field(
+        description="comms' reference to the message in Telegram, opaque: "
+        "what `telegram.edit_of` takes and a `press` names. On an edit -- "
+        "the message it edits. null on another channel, until the message is "
+        "sent, and once comms no longer remembers it (kept as long as the "
+        "job that sent it).",
+    )
     read_at: str | None
     created_at: str | None
 
@@ -334,7 +342,9 @@ def _job(
     }
 
 
-def _delivery_item(row: NotificationDelivery) -> dict[str, Any]:
+def _delivery_item(
+    row: NotificationDelivery, messages: dict[UUID, str],
+) -> dict[str, Any]:
     return {
         # null on the llm channel's delivery (P5-1): it has no recipient.
         "recipient_id": _str(row.recipient_id),
@@ -345,6 +355,7 @@ def _delivery_item(row: NotificationDelivery) -> dict[str, Any]:
         "wait_reason": row.wait_reason,
         "next_retry_at": _iso(row.next_retry_at),
         "sent_at": _iso(row.sent_at),
+        "telegram_message": messages.get(row.id),
         "read_at": _iso(row.read_at),
         "created_at": _iso(row.created_at),
     }
@@ -450,7 +461,8 @@ async def read_deliveries(
     rows, next_cursor = await list_job_deliveries(
         session, notification_id, limit=limit, cursor=position,
     )
-    return page(rows, next_cursor, _delivery_item)
+    messages = await telegram_messages_of(session, rows)
+    return page(rows, next_cursor, lambda row: _delivery_item(row, messages))
 
 
 @router.get("/path", response_model=PathPage, description=(

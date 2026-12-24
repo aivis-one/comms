@@ -553,6 +553,8 @@ MIGRATION_OWNED_CHECKS = frozenset({
     # SQL NULL or a value; the one press only of a `one_shot` message.
     "ck_notifications_telegram_not_json_null",
     "ck_telegram_messages_pressed",
+    # What a message sent is (TI-5, migration 0065).
+    "ck_telegram_messages_sent_as",
     # A variant and its request (P5-4, migration 0033): a language is a
     # token of one form; a job key is never blank; a variant is exactly
     # one of its three forms, and its text is never blank.

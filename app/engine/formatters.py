@@ -111,15 +111,18 @@ from app.engine.template_engine import (
 )
 from app.profile.email_html import CONTENT, HTML_FIELD, frame_strings_named
 from app.profile.telegram_html import (
+    TELEGRAM_MAX_CAPTION_CHARS,
     TELEGRAM_MAX_TEXT_BYTES,
     TELEGRAM_MAX_TEXT_CHARS,
     telegram_is_empty,
     telegram_text_length,
 )
-from app.telegram.messages import SentMessage
+from app.telegram.messages import TEXT, Claim, SentMessage
+from app.telegram.models import InboundFile
 
 if TYPE_CHECKING:
     from aiogram import Bot
+    from aiogram.types import InlineKeyboardMarkup
 
 logger = structlog.get_logger()
 
@@ -127,7 +130,7 @@ logger = structlog.get_logger()
 class PermanentDeliveryError(Exception):
     """A delivery failed permanently and must not be retried.
 
-    ABSTRACT (F1.3): a channel raises one of the three subclasses below,
+    ABSTRACT (F1.3): a channel raises one of the subclasses below,
     never this class -- the subclass IS the failure class (spec §5.6),
     and app/engine/service.py _deliver_single maps it to a FailureClass
     in one place. Raising the base directly is refused at construction,
@@ -138,7 +141,8 @@ class PermanentDeliveryError(Exception):
         if type(self) is PermanentDeliveryError:
             raise TypeError(
                 "PermanentDeliveryError is abstract: raise "
-                "ConfigurationError, MessageRejectedError or NoAddressError"
+                "ConfigurationError, MessageRejectedError, MessageGoneError "
+                "or NoAddressError"
             )
         super().__init__(*args)
 
@@ -153,6 +157,12 @@ class MessageRejectedError(PermanentDeliveryError):
     """This message will not arrive; the channel is alive and other
     messages go (the recipient closed the channel, the letter is
     malformed for this channel, the provider refused this message)."""
+
+
+class MessageGoneError(PermanentDeliveryError):
+    """The Telegram message an edit is for is not there to be edited
+    (TI-5): deleted, forgotten by comms, or another bot's. A new message
+    goes."""
 
 
 class NoAddressError(PermanentDeliveryError):
@@ -209,9 +219,11 @@ class Sent:
 
 @dataclass(frozen=True)
 class TelegramSent(Sent):
-    """A letter Telegram took (TI-4), and where its message is."""
+    """A letter Telegram took (TI-4): where its message is, and what it is
+    (TelegramMessage.sent_as)."""
 
     message: SentMessage
+    sent_as: str = TEXT
 
 
 def _unresolved(rendered: Sequence[RenderedField | None]) -> tuple[str, ...]:
@@ -290,6 +302,32 @@ class AddressChannel(Protocol):
         letter: AddressLetter,
     ) -> bool | Sent:
         """Send the job's letter to `letter.address` -- as deliver."""
+        ...
+
+
+class MessageChannel(Protocol):
+    """The channel of messages that have a file or can be edited (TI-5):
+    Telegram."""
+
+    async def deliver_file(
+        self,
+        notification: Notification,
+        delivery: NotificationDelivery,
+        recipient: Recipient,
+        file: InboundFile,
+    ) -> bool | Sent:
+        """Send the job's letter as the caption of `file` -- as deliver."""
+        ...
+
+    async def deliver_edit(
+        self,
+        notification: Notification,
+        delivery: NotificationDelivery,
+        recipient: Recipient,
+        claim: Claim,
+    ) -> bool | Sent:
+        """Make the job's letter the text and the buttons of the message
+        `claim` holds -- as deliver."""
         ...
 
 
@@ -463,6 +501,27 @@ class UnavailableChannelFormatter:
         deliver."""
         return await self.deliver(notification, delivery, None)
 
+    async def deliver_file(
+        self,
+        notification: Notification,
+        delivery: NotificationDelivery,
+        recipient: Recipient,
+        file: InboundFile,
+    ) -> bool:
+        """A letter with a file on a channel absent here: refused like
+        deliver."""
+        return await self.deliver(notification, delivery, recipient)
+
+    async def deliver_edit(
+        self,
+        notification: Notification,
+        delivery: NotificationDelivery,
+        recipient: Recipient,
+        claim: Claim,
+    ) -> bool:
+        """An edit on a channel absent here: refused like deliver."""
+        return await self.deliver(notification, delivery, recipient)
+
     async def deliver_content(
         self,
         notification: Notification,
@@ -549,7 +608,30 @@ _PERMANENT_ERRORS = frozenset({
     #   - more than 1 << 15 bytes as sent -- Client.cpp
     #     get_formatted_text, "Text is too long".
     "text is too long",
+    # TI-5: the caption of a file, counted as the text -- TDLib
+    # MessageContent.cpp, "Message caption is too long".
+    "message caption is too long",
+    # TI-5: a file_id this bot does not know -- another bot's, after the
+    # token was changed. TDLib FileManager.cpp and MessageQueryManager.cpp:
+    # "Wrong file identifier/HTTP URL specified", "Wrong remote file
+    # identifier specified: ...", "Invalid file identifier".
+    "file identifier",
 })
+
+# aiogram's ParseMode.HTML, by its value: the library is imported at the
+# send alone.
+_PARSE_HTML = "HTML"
+
+# TI-5: what Telegram says of an edit whose message is not there -- the Bot
+# API's Client.cpp check_message ("message to edit not found"), TDLib's
+# "Message can't be edited", the server's MESSAGE_ID_INVALID.
+_MESSAGE_GONE_ERRORS = (
+    "message to edit not found",
+    "message can't be edited",
+    "message_id_invalid",
+)
+# ... and of one that changes nothing: the message is as asked, a success.
+_NOT_MODIFIED = "message is not modified"
 
 # THE TELEGRAM LETTER'S LIMITS (CH-1), checked before the call
 # (TelegramFormatter.deliver): what is certain not to fit is refused
@@ -558,9 +640,11 @@ _PERMANENT_ERRORS = frozenset({
 # holds the templates to the same (never_fits).
 
 
-def _telegram_text_refusal(text: str) -> str | None:
+def _telegram_text_refusal(
+    text: str, most: int = TELEGRAM_MAX_TEXT_CHARS,
+) -> str | None:
     """Why Telegram is certain to refuse `text`, as sizes and limits, or
-    None."""
+    None; `most` -- the characters it takes: a caption fewer."""
     if telegram_is_empty(text):
         return "telegram: the text is empty once its markup is read"
     size = len(text.encode("utf-8"))
@@ -570,10 +654,10 @@ def _telegram_text_refusal(text: str) -> str | None:
             f"the limit is {TELEGRAM_MAX_TEXT_BYTES}"
         )
     length = telegram_text_length(text)
-    if length > TELEGRAM_MAX_TEXT_CHARS:
+    if length > most:
         return (
             f"telegram: the text is at least {length} characters once its "
-            f"markup is read, the limit is {TELEGRAM_MAX_TEXT_CHARS}"
+            f"markup is read, the limit is {most}"
         )
     return None
 
@@ -701,10 +785,23 @@ def link_value(
     return startapp
 
 
+@dataclass(frozen=True)
+class _TelegramLetter:
+    """A job's letter as Telegram gets it: the text (or the caption), the
+    keyboard, the flags of the sheet, and every field rendered."""
+
+    chat_id: int
+    text: str
+    keyboard: "InlineKeyboardMarkup | None"
+    disable_preview: bool
+    silent: bool
+    rendered: list[RenderedField | None]
+
+
 class TelegramFormatter:
     """Deliver notifications via Telegram Bot API (aiogram 3.x).
 
-    Uses Bot.send_message() only -- no Dispatcher, no polling, no
+    Uses the Bot's send and edit methods only -- no Dispatcher, no polling, no
     event-loop conflict with uvicorn. The Bot instance is injected
     (velo pattern) so tests can pass a fake.
     """
@@ -745,7 +842,99 @@ class TelegramFormatter:
         delivery: NotificationDelivery,
         recipient: Recipient,
     ) -> bool | Sent:
-        """Send a Telegram message to the recipient.
+        """Send a Telegram message to the recipient (_letter).
+
+        Raises:
+            PermanentDeliveryError: If the recipient has no telegram_id,
+                the deep link cannot be encoded (item 3), or the
+                Telegram API reports a permanent failure.
+        """
+        letter = self._letter(notification, recipient, TELEGRAM_MAX_TEXT_CHARS)
+        message = await self._call(self._bot.send_message(
+            chat_id=letter.chat_id,
+            text=letter.text,
+            parse_mode=_PARSE_HTML,
+            reply_markup=letter.keyboard,
+            disable_web_page_preview=letter.disable_preview,
+            disable_notification=letter.silent,
+        ))
+        return TelegramSent(
+            _unresolved(letter.rendered),
+            SentMessage(self._bot.id, letter.chat_id, message.message_id),
+        )
+
+    async def deliver_file(
+        self,
+        notification: Notification,
+        delivery: NotificationDelivery,
+        recipient: Recipient,
+        file: InboundFile,
+    ) -> bool | Sent:
+        """Send a file a person sent the bot (TI-5), as it came -- an audio
+        or a document, by Telegram's own name of it, not downloaded -- the
+        letter its caption."""
+        letter = self._letter(notification, recipient, TELEGRAM_MAX_CAPTION_CHARS)
+        common: dict[str, Any] = {
+            "chat_id": letter.chat_id,
+            "caption": letter.text,
+            "parse_mode": _PARSE_HTML,
+            "reply_markup": letter.keyboard,
+            "disable_notification": letter.silent,
+        }
+        if file.sent_as == "audio":
+            message = await self._call(
+                self._bot.send_audio(audio=file.file_id, **common),
+            )
+        else:
+            message = await self._call(
+                self._bot.send_document(document=file.file_id, **common),
+            )
+        return TelegramSent(
+            _unresolved(letter.rendered),
+            SentMessage(self._bot.id, letter.chat_id, message.message_id),
+            file.sent_as,
+        )
+
+    async def deliver_edit(
+        self,
+        notification: Notification,
+        delivery: NotificationDelivery,
+        recipient: Recipient,
+        claim: Claim,
+    ) -> bool | Sent:
+        """Make the letter the text -- the caption, of a message with a file
+        -- and the buttons of the message sent before (TI-5). "Not modified"
+        is a success: the message is as asked."""
+        if claim.place.bot_id != self._bot.id:
+            # Not asked: this bot has a message of its own by that number.
+            raise MessageGoneError("the message was sent by another bot")
+        text = claim.sent_as == TEXT
+        letter = self._letter(
+            notification, recipient,
+            TELEGRAM_MAX_TEXT_CHARS if text else TELEGRAM_MAX_CAPTION_CHARS,
+        )
+        common: dict[str, Any] = {
+            "chat_id": claim.place.chat_id,
+            "message_id": claim.place.message_id,
+            "parse_mode": _PARSE_HTML,
+            "reply_markup": letter.keyboard,
+        }
+        if text:
+            await self._call(self._bot.edit_message_text(
+                text=letter.text,
+                disable_web_page_preview=letter.disable_preview, **common,
+            ), edit=True)
+        else:
+            await self._call(self._bot.edit_message_caption(
+                caption=letter.text, **common,
+            ), edit=True)
+        return sent_letter(letter.rendered)
+
+    def _letter(
+        self, notification: Notification, recipient: Recipient, most: int,
+    ) -> _TelegramLetter:
+        """The letter of a job for a recipient; `most` -- the characters
+        Telegram takes for it.
 
         COMPOSITION RULE (Phase 3a item 2): the markup source follows
         the CONTENT source, per field. A template-rendered field is
@@ -767,8 +956,8 @@ class TelegramFormatter:
 
         Raises:
             PermanentDeliveryError: If the recipient has no telegram_id,
-                the deep link cannot be encoded (item 3), or the
-                Telegram API reports a permanent failure.
+                the text is over `most`, or the deep link cannot be
+                encoded (item 3).
         """
         # The channel's address gate (_telegram_chat), the one the choice
         # of a channel asks too (has_address, B).
@@ -777,12 +966,6 @@ class TelegramFormatter:
             raise NoAddressError("Recipient has no telegram_id")
 
         # Lazy import: aiogram types only needed on the real send path.
-        from aiogram.enums import ParseMode
-        from aiogram.exceptions import (
-            TelegramAPIError,
-            TelegramRetryAfter,
-            TelegramUnauthorizedError,
-        )
         from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
         # Trust boundary (review 1.1): the TEMPLATE is trusted and may
@@ -835,7 +1018,7 @@ class TelegramFormatter:
         text = f"{title}\n\n{body}"
         # CH-1: a letter certain not to fit is refused here, Telegram not
         # asked -- the refusal is sizes and limits, never the letter.
-        refusal = _telegram_text_refusal(text)
+        refusal = _telegram_text_refusal(text, most)
         if refusal is not None:
             raise MessageRejectedError(refusal)
 
@@ -905,20 +1088,27 @@ class TelegramFormatter:
         )
         silent = False if sheet_silent is None else sheet_silent
 
-        try:
-            message = await self._bot.send_message(
-                chat_id=chat_id,
-                text=text,
-                parse_mode=ParseMode.HTML,
-                reply_markup=keyboard,
-                disable_web_page_preview=disable_preview,
-                disable_notification=silent,
-            )
-            return TelegramSent(
-                _unresolved(rendered),
-                SentMessage(self._bot.id, chat_id, message.message_id),
-            )
+        return _TelegramLetter(
+            chat_id=chat_id,
+            text=text,
+            keyboard=keyboard,
+            disable_preview=disable_preview,
+            silent=silent,
+            rendered=rendered,
+        )
 
+    async def _call(self, call: Awaitable[Any], *, edit: bool = False) -> Any:
+        """One call of the Bot API, its refusals told apart: a wait, a dead
+        channel, a refusal of this message -- of an edit, "not modified" is
+        its success and a message that is not there its own class (TI-5)."""
+        from aiogram.exceptions import (
+            TelegramAPIError,
+            TelegramRetryAfter,
+            TelegramUnauthorizedError,
+        )
+
+        try:
+            return await call
         except TelegramAPIError as exc:
             # 429 first: TelegramRetryAfter IS-A TelegramAPIError, and
             # the server names the exact wait -- surface it typed so
@@ -945,6 +1135,12 @@ class TelegramFormatter:
                     f"Telegram rejected the bot token -- {exception_text(exc)}"
                 ) from exc
             error_msg = str(exc).lower()
+            if edit and _NOT_MODIFIED in error_msg:
+                return None
+            if edit and any(gone in error_msg for gone in _MESSAGE_GONE_ERRORS):
+                raise MessageGoneError(
+                    f"Telegram has no such message: {exception_text(exc)}"
+                ) from exc
             for perm_error in _PERMANENT_ERRORS:
                 if perm_error in error_msg:
                     raise MessageRejectedError(

@@ -246,15 +246,25 @@
             "x-maxUtf8Bytes": 100000
           },
           "telegram": {
-            "description": "Letter, optional: the buttons of the message in Telegram whose press comes back to you as the event `press` of GET /api/v1/inbound. Only for a type with telegram among its channels -- refused for any other, an llm type included -- and only on an instance with the option `telegram_inbound` on: without it nobody would hear a press. The link button of `action_data` stays and is the last row. One block per job: every recipient of the job gets the same buttons. comms remembers the buttons of a message as long as its job (NOTIFICATION_RETENTION_DAYS); a later press is dropped. null is no block.",
+            "description": "Letter, optional: what the message in Telegram has besides its text. Only for a type with telegram among its channels -- refused for any other, an llm type included -- and only on an instance with the option `telegram_inbound` on. Three forms: a message with `buttons`; a message with a `file`, its buttons optional; an edit of a message sent before, `edit_of` with `buttons`. A press of a button comes back to you as the event `press` of GET /api/v1/inbound. The link button of `action_data` stays and is the last row. One block per job: every recipient of the job gets the same. comms remembers a message and its buttons as long as the job that sent it (NOTIFICATION_RETENTION_DAYS); a later press is dropped. null is no block.",
             "type": ["object", "null"],
             "additionalProperties": false,
-            "required": ["buttons"],
             "properties": {
+              "edit_of": {
+                "description": "The message to edit: the reference `telegram_message` of GET /api/v1/notifications/by-key/deliveries, or `message` of a `press`. The job is an edit: its text is the type's template (the caption, for a message with a file), its buttons replace the message's. Refused: without `buttons`; with `file`; for a type with another channel than telegram; for a target other than the one person the message was sent to; for a message comms no longer remembers. Of two edits of one message the one accepted later wins: the earlier, if it has not gone yet, ends `superseded`. Edits and the removal of the buttons of a `one_shot` message go to Telegram one at a time: an edit waits (`message_queue`) for the removal a press before it owes. A message Telegram no longer has is `failed` with the class `message_gone`: send a new one.",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "file": {
+                "description": "A file a person sent the bot: the reference `file` of its event. It goes as it came -- an audio as an audio, a document as a document -- and is not downloaded; the text of the letter is its caption, at most 1024 characters once the markup is read (longer: the delivery is `failed`, `message_rejected`). The caption the person wrote does not go with it. A reference comms no longer keeps is refused.",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
               "buttons": {
-                "description": "The rows from the top, the buttons of a row from the left; at most x-maxButtons in all the rows together.",
+                "description": "The rows from the top, the buttons of a row from the left; at most x-maxButtons in all the rows together. An empty list only with `edit_of`: the message is left without buttons of yours.",
                 "type": "array",
-                "minItems": 1,
                 "maxItems": 12,
                 "x-maxButtons": 12,
                 "items": {
@@ -284,7 +294,7 @@
                 }
               },
               "one_shot": {
-                "description": "true: the first press of any button is the only one that comes to you, and comms takes every button of the message away, the link button too. false or absent: every press comes.",
+                "description": "true: the first press of any button is the only one that comes to you, and comms takes every button of the message away, the link button too. false or absent: every press comes. Only with buttons. On an edit it gives one press again.",
                 "type": "boolean"
               }
             }

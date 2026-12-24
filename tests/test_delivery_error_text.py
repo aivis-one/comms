@@ -35,6 +35,7 @@ from app.engine.constants import FailureClass, JournalSubject, TargetType
 from app.engine.formatters import (
     ConfigurationError,
     EmailTransientError,
+    MessageGoneError,
     MessageRejectedError,
     NoAddressError,
     RateLimitedError,
@@ -180,6 +181,7 @@ class TestOneRule:
 
 _REFUSALS = {
     "ConfigurationError", "NoAddressError", "MessageRejectedError",
+    "MessageGoneError",
     "RateLimitedError", "EmailTransientError",
 }
 # What a refusal's text may interpolate: the provider's words (the
@@ -272,5 +274,5 @@ class TestTheGuard:
         are -- a new one added to formatters is a new name here."""
         assert {cls.__name__ for cls in (
             ConfigurationError, NoAddressError, MessageRejectedError,
-            RateLimitedError, EmailTransientError,
+            RateLimitedError, EmailTransientError, MessageGoneError,
         )} == _REFUSALS

@@ -51,7 +51,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.audience.models import Recipient
 from app.core.database import get_session_factory
 from app.core.exceptions import CursorExpiredError, ValidationError
-from app.inbound.models import InboundCopy, InboundEvent, InboundFile, InboundOutbox
+from app.inbound.models import InboundCopy, InboundEvent, InboundOutbox
+from app.telegram.models import InboundFile
 
 EVENT_KEPT = timedelta(days=7)
 FILE_KEPT = timedelta(days=30)

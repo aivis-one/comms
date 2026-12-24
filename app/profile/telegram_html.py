@@ -72,6 +72,10 @@ TELEGRAM_HTML_TAGS = frozenset(names(profile_def("channelSheet"), "x-telegramTag
 TELEGRAM_MAX_TEXT_CHARS: int = number(
     profile_def("channelSheet"), "x-telegramMaxChars",
 )
+# The text of a message with a file (TI-5): TDLib's message_caption_length_max.
+TELEGRAM_MAX_CAPTION_CHARS: int = number(
+    profile_def("channelSheet"), "x-telegramMaxCaptionChars",
+)
 TELEGRAM_MAX_TEXT_BYTES: int = number(
     profile_def("channelSheet"), "x-telegramMaxUtf8Bytes",
 )
