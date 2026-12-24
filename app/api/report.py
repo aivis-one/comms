@@ -45,6 +45,26 @@
 #   - `details` is built from memory on every /health; one that is not a
 #     JSON object or is over DETAILS_LIMIT bytes is left out of the answer
 #     and named in the log (`health_details_refused`).
+#   - `warnings` (protocol 1.19) are lines for the server's administrator:
+#     what comms does not do as the owner of the instance meant while it
+#     works -- at most WARNINGS_MOST of WARNING_LONGEST characters, no
+#     control character. They touch neither `status` nor `checks` nor
+#     /ready. Nothing to say -- no key: the answer is the one without them.
+#     Read beside the checks, under the same timeout; lines not read, or
+#     not in their form, are left out and logged once per turn
+#     (`health_warnings_refused`).
+#
+# KNOWN CEILING (`warnings` and an old machine):
+#   1. Mechanics: a machine older than v0.1.30 takes the key for a field
+#      too many (health-field, extra): the rollout of an instance is red
+#      while there is a line to say -- only with telegram_inbound on.
+#   2. Status: acknowledged by design (the dispatcher, 24.12): primer.yaml
+#      does not raise its machine, which would close 4.7 to instances that
+#      receive nothing.
+#   3. Promotion trigger: a red `seams_verify` or conformance naming
+#      `warnings` on a box with telegram_inbound on.
+#   4. Agreed fix: the box's machine updated to v0.1.30 or newer.
+#   5. Rejected: the line under `details` -- the Panel does not show it.
 # Which callables measure what is app/main.py's: the redis client is the
 # transport's (app/transport/connection.py), a rank this package does not
 # import (app/__init__.py).
@@ -54,8 +74,8 @@ import asyncio
 import json
 import os
 import time
-from collections.abc import Awaitable, Callable, Mapping
-from typing import Literal
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from typing import Annotated, Literal
 
 import structlog
 from fastapi import APIRouter
@@ -65,6 +85,7 @@ from pydantic import (
     ConfigDict,
     Field,
     JsonValue,
+    StringConstraints,
     TypeAdapter,
     ValidationError,
     field_validator,
@@ -110,10 +131,13 @@ REQUIRES: tuple[str, ...] = (
     "PRODUCT_STORAGE_ADDRESS",
     "OAUTH_ISSUER",
     "OAUTH_RESOURCE_URL",
+    "INBOUND_STORAGE_ADDRESS",
 )
 """`requires` of primer.yaml: the seams comms takes from the product -- the
 product's storage (W4-2), under `when: llm` (S-1), and comms' public address
-and the address of the product's MCP, under `when: oauth` (O-1).
+and the address of the product's MCP, under `when: oauth` (O-1), and the
+product's storage again, for the files people send the bot, under
+`when: telegram_inbound` (TI-1).
 `requires_satisfied` is _requires_satisfied below; tests/test_report.py
 holds this list to the file."""
 
@@ -136,6 +160,24 @@ COMMIT_VARIABLE = "PRIMER_COMMIT"
 """The commit the image was built from (W1-1), the `commit` of /health."""
 
 _DETAILS: TypeAdapter[dict[str, JsonValue]] = TypeAdapter(dict[str, JsonValue])
+
+WARNINGS = "warnings"
+WARNINGS_MOST = 10
+WARNING_LONGEST = 300
+"""The form of `warnings`, the machine's (protocol 1.19)."""
+_CONTROL = "\x00-\x1f\x7f"
+WarningLines = Annotated[
+    list[Annotated[
+        str,
+        StringConstraints(
+            min_length=1,
+            max_length=WARNING_LONGEST,
+            pattern=f"^[^{_CONTROL}]*[^\\s{_CONTROL}][^{_CONTROL}]*$",
+        ),
+    ]],
+    Field(max_length=WARNINGS_MOST),
+]
+_WARNINGS: TypeAdapter[list[str]] = TypeAdapter(WarningLines)
 
 
 def free_size(value: JsonValue) -> int:
@@ -178,8 +220,8 @@ class Limits(_Closed):
 
 
 class Health(_Closed):
-    """The /health document of protocol 9.1; `details` is optional (an
-    answer without it leaves the key out)."""
+    """The /health document of protocol 9.1; `details` and `warnings` are
+    optional (an answer without one leaves its key out)."""
 
     service: str = Field(min_length=1)
     release: str = Field(min_length=1)
@@ -193,6 +235,7 @@ class Health(_Closed):
     edition: str = Field(min_length=1)
     modules: list[str]
     details: dict[str, JsonValue] = Field(default_factory=dict)
+    warnings: WarningLines = Field(default_factory=list)
 
     @field_validator("details")
     @classmethod
@@ -229,10 +272,14 @@ def _requires_satisfied() -> bool:
     satisfied. The two seams of `oauth` (O-1) ask nothing here: off, they
     are not required; on, a start without either of them, or with one not
     an https address, is refused (app/core/modules.py) -- a comms that
-    answers has them."""
-    if settings.llm_enabled != "true":
-        return True
-    return settings.body_link_prefix is not None
+    answers has them. The storage for the files people send the bot (TI-1)
+    is as the llm channel's: asked for while the inbound is on, given when
+    it is not empty."""
+    llm = settings.llm_enabled != "true" or settings.body_link_prefix is not None
+    inbound = (
+        not settings.telegram_inbound_on or settings.inbound_storage_address != ""
+    )
+    return llm and inbound
 
 
 def _seams() -> Seams:
@@ -249,7 +296,8 @@ class Report:
     is none to read; `head` is the code's head, which that revision must
     be for `db` to be ok; `checks` are the other checks, each a coroutine
     answering True when its dependency answers. `details` builds the free
-    object of /health from memory -- no database, no network. A check is a
+    object of /health from memory -- no database, no network; `warnings`
+    reads the lines for the administrator. A check is a
     coroutine that can be cancelled: one that blocks the event loop is not
     held by the timeout.
     """
@@ -261,6 +309,7 @@ class Report:
         head: Callable[[], str],
         checks: Mapping[str, Callable[[], Awaitable[bool]]],
         details: Callable[[], Mapping[str, JsonValue]],
+        warnings: Callable[[], Awaitable[Sequence[str]]],
     ) -> None:
         if DB in checks:
             raise ValueError(f"{DB!r} is the revision's check, not another")
@@ -268,6 +317,7 @@ class Report:
         self._head = head
         self._checks = dict(checks)
         self._details = details
+        self._warnings = warnings
         self._last_head: str | None = None
         self._failed: set[str] = set()
         self._started = time.monotonic()
@@ -366,9 +416,27 @@ class Report:
             return None
         return value
 
+    async def _said(self) -> list[str]:
+        """`warnings` for this answer; empty -- nothing to say, or nothing
+        that can be said (logged on the turn)."""
+        found = await _within(self._warnings)
+        try:
+            if isinstance(found, Exception):
+                raise found
+            lines = _WARNINGS.validate_python(list(found), strict=True)
+        except Exception as error:  # never the answer's failure
+            if WARNINGS not in self._failed:
+                self._failed.add(WARNINGS)
+                logger.warning(
+                    "health_warnings_refused", error=pipeline_error_of(error)
+                )
+            return []
+        self._failed.discard(WARNINGS)
+        return lines
+
     async def health(self) -> JSONResponse:
         """The full document; 200 whatever the state."""
-        checks = await self._measure()
+        checks, warnings = await asyncio.gather(self._measure(), self._said())
         document: dict[str, object] = {
             **self._fixed(),
             "release": os.environ.get(RELEASE_VARIABLE, ""),
@@ -381,6 +449,8 @@ class Report:
         details = self._free()
         if details is not None:
             document["details"] = details
+        if warnings:
+            document[WARNINGS] = warnings
         body = Health.model_validate(document).model_dump(exclude_unset=True)
         return JSONResponse(body, status_code=200)
 

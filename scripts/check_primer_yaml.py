@@ -42,7 +42,11 @@
 #      types, nothing else, `details` within its limit, `service` the
 #      stack's name, `alembic_head` for a stack that migrates) and by
 #      `seams_verify`'s own reader (_seams): every name of primer.yaml
-#      `provides` among `seams.provides`, `requires_satisfied` true. The
+#      `provides` among `seams.provides`, `requires_satisfied` true; and
+#      the same document with comms' `warnings` in it (TI-1,
+#      tests/fixtures/health_warnings.json, held to the live lines by
+#      tests/test_telegram_inbound.py): the machine takes the field and
+#      reads every line by its own reader (warnings_of). The
 #      pair: the document is `ok`, so a degraded one cannot pass by its
 #      degradation.
 # AND TWO THINGS THE MACHINE DOES NOT CHECK. `accepts.<kind>.services`
@@ -65,6 +69,7 @@ import json
 from pathlib import Path
 
 from pridem.cli import run
+from pridem.conformance.health import warnings_of
 from pridem.conformance.stack import check_health
 from pridem.stacks.loader import ContractError
 from pridem.stacks.schema import (
@@ -87,6 +92,8 @@ from pridem.steps.services import _seams
 REPO_ROOT = Path(__file__).resolve().parents[1]
 # comms' /health as the suite holds it to a live answer (check 3).
 HEALTH = Path("tests") / "fixtures" / "health.json"
+# Every line comms says in `warnings` (check 3).
+WARNINGS = Path("tests") / "fixtures" / "health_warnings.json"
 
 # The product that takes comms in check (2): a stand-in, every option of
 # comms switched on by the caller.
@@ -246,7 +253,21 @@ def health_check(root: Path = REPO_ROOT) -> tuple[list[str], list[str]]:
             found.append(f"health: seams.provides missing {missing}, extra {extra}")
         if not satisfied:
             found.append("health: requires_satisfied is not true")
-    checked = [f"health: {HEALTH} conforms, provides {len(stack.provides)} seams"]
+    lines = json.loads((root / WARNINGS).read_bytes())
+    warned = {**document, "warnings": lines}
+    found += [
+        f"health with warnings: {problem.code} {problem.params}"
+        for problem in check_health(
+            json.dumps(warned).encode(), migrate=True, stack_name=stack.name,
+        )
+    ]
+    read, wrong = warnings_of(warned)
+    if wrong is not None or not read or read != lines:
+        found.append(f"health: the machine does not read the warnings: {wrong}")
+    checked = [
+        f"health: {HEALTH} conforms, provides {len(stack.provides)} seams",
+        f"health: the machine reads {len(read)} lines of warnings",
+    ]
     return found, ([] if found else checked)
 
 

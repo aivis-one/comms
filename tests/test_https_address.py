@@ -127,6 +127,7 @@ _MODULES_OFF = {
     "LOGIN_EMAIL_ENABLED": "false",
     "EMAIL_OPEN_ENABLED": "false",
     "OAUTH_ENABLED": "false",
+    "TELEGRAM_INBOUND_ENABLED": "false",
 }
 
 
@@ -251,6 +252,7 @@ _SETTINGS: dict[str, Any] = {
     "login_email_enabled": "false",
     "email_open_enabled": "false",
     "oauth_enabled": "false",
+    "telegram_inbound_enabled": "false",
     "languages": "en",
     # Broken too: its refusal must stand beside the address's.
     "default_language": "zz",

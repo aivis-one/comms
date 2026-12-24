@@ -257,7 +257,11 @@ class TestChannels:
         """A module's keys too, since L-1. Mutation 1.1: the secret of
         `login` without `when: login`."""
         keys = _option_keys(spec)
-        assert keys  # the pair: the option has keys
+        # The pair: the option has keys -- or a seam under it (TI-1:
+        # `telegram_inbound` has no key of its own, its address is a seam of
+        # `requires`). Was "has keys" until then.
+        seams = [name for name in _REQUIRES if _ENV[name].get("when") == spec.name]
+        assert keys or seams
         for key in keys:
             if key in _ENV:
                 assert _ENV[key].get("when") == spec.name, key
@@ -385,6 +389,13 @@ class TestTheContract:
         in its row, read here; the document is gone."""
         assert _ENV["PRODUCT_STORAGE_ADDRESS"] == {
             "source": "seam", "from": "product", "when": "llm",
+        }
+
+    def test_the_storage_of_the_inbound_is_a_seam_of_its_own(self) -> None:
+        """TI-1: the same point under a second name, under the option that
+        reads it: an instance without `llm` receives files too."""
+        assert _ENV["INBOUND_STORAGE_ADDRESS"] == {
+            "source": "seam", "from": "product", "when": "telegram_inbound",
         }
 
     def test_every_seam_is_a_key_of_env(self) -> None:

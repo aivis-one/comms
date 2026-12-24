@@ -21,10 +21,10 @@
 #
 # MODULES:
 #   An option that is not a channel -- `login`, `login_email`,
-#   `email_open`, `oauth` -- is switched the same way, by its flag
-#   (LOGIN_ENABLED, LOGIN_EMAIL_ENABLED, EMAIL_OPEN_ENABLED,
-#   OAUTH_ENABLED) and by nothing else; see app/core/modules.py
-#   for the rule. false: its keys are not read.
+#   `email_open`, `oauth`, `telegram_inbound` -- is switched the same way,
+#   by its flag (LOGIN_ENABLED, LOGIN_EMAIL_ENABLED, EMAIL_OPEN_ENABLED,
+#   OAUTH_ENABLED, TELEGRAM_INBOUND_ENABLED) and by nothing else; see
+#   app/core/modules.py for the rule. false: its keys are not read.
 #   true: the channels and modules it needs are on and its keys set, or
 #   startup is refused naming the option and the keys, never their values.
 #
@@ -393,6 +393,10 @@ class Settings(BaseSettings):
     oauth_client_hosts: str = ""
     oauth_issuer: str = ""
     oauth_resource_url: str = ""
+    # What people send the bot (TI-1, v4.7): the flag alike. It needs the
+    # channel telegram and does not refuse the start without it
+    # (telegram_inbound_on below).
+    telegram_inbound_enabled: str | None = None
 
     # -- Telegram (shared bot with the product, see arch doc §7) --
     # The channel's keys (app/core/channels.py): with TELEGRAM_ENABLED
@@ -449,6 +453,23 @@ class Settings(BaseSettings):
     # empty = this deploy has no product storage, every body link is
     # refused, and /health says the seam is not satisfied.
     product_storage_address: str = ""
+    # The same point for the files people send the bot (TI-1): a seam of
+    # its own, INBOUND_STORAGE_ADDRESS, under `when: telegram_inbound`. Read
+    # only while the inbound is on -- by the option, never by whether the
+    # key is filled: off, it holds the machine's literal. Its form and an
+    # empty one: as above.
+    inbound_storage_address: str = ""
+
+    @property
+    def telegram_inbound_on(self) -> bool:
+        """Whether comms receives what people send the bot: the option on
+        and the channel it needs on. The option without the channel is no
+        refusal: the rest works, and /health says it in `warnings`
+        (app/inbound/warnings.py)."""
+        return (
+            self.telegram_inbound_enabled == "true"
+            and self.telegram_enabled == "true"
+        )
 
     @property
     def body_link_prefix(self) -> str | None:
@@ -776,6 +797,12 @@ class Settings(BaseSettings):
             and self.product_storage_address != ""
         ):
             storage_problem = storage_address_problem(self.product_storage_address)
+            if storage_problem is not None:
+                problems.append(storage_problem)
+        if self.telegram_inbound_on and self.inbound_storage_address != "":
+            storage_problem = storage_address_problem(
+                self.inbound_storage_address, "INBOUND_STORAGE_ADDRESS",
+            )
             if storage_problem is not None:
                 problems.append(storage_problem)
 

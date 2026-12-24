@@ -72,6 +72,7 @@ from app.core.schema import code_head, read_revision
 from app.core.version import VERSION
 from app.engine.formatters import channel_map, close_formatters, llm_set_map
 from app.engine.service import longest_attempt_hold
+from app.inbound.warnings import inbound_warnings
 from app.profile.loader import install_profile_from_settings
 from app.transport.connection import redis_client
 
@@ -234,6 +235,7 @@ report = Report(
     head=lambda: code_head(),
     checks={REDIS: lambda: redis_answers()},
     details=lambda: details(),
+    warnings=lambda: inbound_warnings(),
 )
 
 app = create_app(frozenset(

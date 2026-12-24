@@ -130,7 +130,9 @@ class TestTheForm:
         response = await client.get("/health")
         assert response.status_code == 200
         body = response.json()
-        assert set(body) == set(Health.model_fields)
+        # `warnings` only when there is a line to say (TI-1; every field
+        # of the model until then): tests/test_telegram_inbound.py.
+        assert set(body) == set(Health.model_fields) - {"warnings"}
         assert "version" not in body
         assert body["release"] == "v4.0.0-rc.9"
         assert body["commit"] == "c0ffee" * 6 + "abcd"
@@ -399,9 +401,13 @@ class TestTheRevision:
         async def answers() -> bool:
             return True
 
+        async def nothing() -> list[str]:
+            return []
+
         report = Report(
             db=revision, head=lambda: "0041_head",
             checks={REDIS: answers}, details=lambda: {},
+            warnings=nothing,
         )
         first = json.loads((await report.health()).body)
         assert first["alembic_head"] is None and first["checks"][DB] == "error"

@@ -282,6 +282,7 @@ _START: dict[str, Any] = {
     "login_email_enabled": "false",
     "email_open_enabled": "false",
     "oauth_enabled": "false",
+    "telegram_inbound_enabled": "false",
 }
 
 

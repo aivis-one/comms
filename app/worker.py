@@ -23,7 +23,9 @@
 #     their time: the copies of the AI clients' documents (oauth.copies),
 #     the requests, sessions and codes (oauth.authorize, oauth.signin,
 #     oauth.consent), the refresh tokens (oauth.tokens), the connections
-#     (oauth.connections).
+#     (oauth.connections);
+#   - with the option telegram_inbound and the channel telegram on, the
+#     poll of the bot's updates (inbound.poll.run_inbound, TI-1).
 # Keeping the loops and both cadence gates here is what lets `engine`
 # stay MESSAGING-FREE (Phase 4b, edit 3 / the DAG hygiene of 3b): the
 # only place that imports both engine and messaging is this entrypoint.
@@ -121,6 +123,7 @@ from app.engine.service import (
 )
 from app.engine.wake import listen_for_wakes
 from app.engine.worker import run_engine_maintenance
+from app.inbound.poll import run_inbound
 from app.login.attempts import PURGE_INTERVAL_SECONDS, purge_login_attempts
 from app.login.codes import purge_login_codes
 from app.messaging.processor import AutoClosePassError, auto_close_idle_threads
@@ -239,6 +242,10 @@ def reset_session_purge_gate() -> None:
 # with the lanes' against the pool (app/engine/service.py
 # LANE_CONCURRENCY, LANE_JOBS; tests/test_lanes.py holds the sum).
 MAINTENANCE_SESSIONS = 1
+
+# Sessions the poll of the bot's updates holds at once (TI-1): one, while it
+# takes an update; none while it waits for Telegram (app/inbound/poll.py).
+INBOUND_SESSIONS = 1
 
 
 async def run_maintenance_pass() -> int:
@@ -544,8 +551,9 @@ async def _lane_loop(lane: Lane, wake: asyncio.Event) -> None:
 
 async def run_worker_loop() -> None:
     """The worker's loops: one per lane of this process and one for
-    maintenance, each with its own interval, and the listener that
-    wakes the lane loops (app/engine/wake.py). Runs until cancelled.
+    maintenance, each with its own interval, the listener that
+    wakes the lane loops (app/engine/wake.py), and the poll of the bot's
+    updates when the instance receives them (app/inbound/poll.py). Runs until cancelled.
 
     In a task group: cancelling this cancels every loop; a loop that
     ends any other way (each catches Exception, so only a
@@ -632,6 +640,11 @@ async def run_worker_loop() -> None:
             ),
         )
 
+    if settings.telegram_inbound_enabled == "true" and not settings.telegram_inbound_on:
+        # The option without the channel it needs: no poll, the rest works;
+        # /health says it too (app/inbound/warnings.py).
+        logger.warning("telegram_inbound_without_telegram")
+
     wakes = {lane.value: asyncio.Event() for lane in lanes}
     try:
         async with asyncio.TaskGroup() as group:
@@ -643,6 +656,8 @@ async def run_worker_loop() -> None:
                 ),
             )
             group.create_task(listen_for_wakes(wakes))
+            if settings.telegram_inbound_on:
+                group.create_task(run_inbound())
     except asyncio.CancelledError:
         logger.info("notification_worker_stopped")
         return

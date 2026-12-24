@@ -608,13 +608,17 @@ class TestTheBudgets:
         session per lane (`len(Lane)`) while a lane attempted its jobs
         one after another; with places it counts each place: 25 + 9 + 1
         = 10 + 25.
+
+        TI-1: the poll of the bot's updates holds one while it takes an
+        update: 25 + 9 + 1 + 1 = 10 + 26.
         """
         held = (
             sum(LANE_CONCURRENCY.values())
             + sum(LANE_JOBS.values())
             + worker.MAINTENANCE_SESSIONS
+            + worker.INBOUND_SESSIONS
         )
-        assert held == 35
+        assert held == 36
         assert held <= POOLS[ProcessRole.WORKER].capacity
         assert get_engine().pool.size() == POOLS[ProcessRole.WORKER].size
         assert worker.MAINTENANCE_SESSIONS >= 1

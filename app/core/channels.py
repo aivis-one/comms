@@ -477,8 +477,11 @@ def _llm_key_sets(value: str) -> str | None:
 _PORT_RE = re.compile(r"[1-9][0-9]{0,4}\Z")
 
 
-def storage_address_problem(value: str) -> str | None:
-    """What is wrong with PRODUCT_STORAGE_ADDRESS, or None when it reads
+def storage_address_problem(
+    value: str, key: str = "PRODUCT_STORAGE_ADDRESS",
+) -> str | None:
+    """What is wrong with the seam `key` of the product's storage
+    (PRODUCT_STORAGE_ADDRESS, INBOUND_STORAGE_ADDRESS), or None when it reads
     as an address: `<host>:<port>` exactly as the machine gives it -- a
     host name (app/core/addresses.py is_host_name), one word (an alias
     of compose) or an IPv4 address too, and a port from 1 to 65535
@@ -492,7 +495,7 @@ def storage_address_problem(value: str) -> str | None:
         or int(port) > 65535
     ):
         return (
-            "PRODUCT_STORAGE_ADDRESS is not <host>:<port> -- a lower-case "
+            f"{key} is not <host>:<port> -- a lower-case "
             "name or an IPv4 address without a trailing dot, a port from 1 "
             "to 65535, no scheme (the seam of the product's storage)"
         )

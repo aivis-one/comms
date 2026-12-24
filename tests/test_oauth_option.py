@@ -42,6 +42,7 @@ _BASE: dict[str, Any] = {
     "comms_service_token": "unit-test-service-token",
     "llm_enabled": "false",
     "email_open_enabled": "false",
+    "telegram_inbound_enabled": "false",
     "languages": "en",
     "default_language": "en",
 }

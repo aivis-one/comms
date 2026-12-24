@@ -26,7 +26,7 @@
 schema: 1
 name: comms
 kind: service
-options: [telegram, email, llm, login, login_email, email_open, oauth]
+options: [telegram, email, llm, login, login_email, email_open, oauth, telegram_inbound]
 
 stacks:
   comms:
@@ -117,6 +117,15 @@ env:
   OAUTH_CLIENT_HOSTS: { source: param, when: oauth }
   OAUTH_ISSUER: { source: seam, from: product, when: oauth }
   OAUTH_RESOURCE_URL: { source: seam, from: product, when: oauth }
+  # What people send the bot (TI-1, v4.7), a module alike: comms-worker
+  # polls Telegram for it. It needs the option `telegram`, and without it
+  # comms starts all the same: nothing is received, and /health says so in
+  # `warnings`. Its seam is the point of the product's object store the
+  # files go to -- the one PRODUCT_STORAGE_ADDRESS names, under a name of
+  # its own: the option `llm` may be off. Off -- the machine's literal, not
+  # read.
+  TELEGRAM_INBOUND_ENABLED: { source: passport, key: options.telegram_inbound }
+  INBOUND_STORAGE_ADDRESS: { source: seam, from: product, when: telegram_inbound }
   # The password of comms-auth's own role of the database (R-F,
   # app/core/auth_role.py): comms-auth, the process the internet reaches,
   # is not the database's owner. The step `migrate` reads it (a container
@@ -166,11 +175,13 @@ accepts:
 # What comms takes from the product (W4-2): /health says whether the seams
 # of the options switched on were given (`seams.requires_satisfied`,
 # app/api/report.py) -- the storage's with llm on, none with it off; the
-# two of the door of the AI clients with oauth on (O-1).
+# two of the door of the AI clients with oauth on (O-1); the storage's
+# second name with telegram_inbound on (TI-1).
 requires:
   - PRODUCT_STORAGE_ADDRESS
   - OAUTH_ISSUER
   - OAUTH_RESOURCE_URL
+  - INBOUND_STORAGE_ADDRESS
 
 provides:
   - COMMS_API_URL

@@ -6,7 +6,8 @@
 # (app/core/channels.py) or a MODULE: a capability of comms that is not
 # a way to send -- the sign-in through Telegram (`login`), the sign-in by
 # a code sent by e-mail (`login_email`), the link "Open" of a letter
-# (`email_open`), the door of the AI clients' sign-in (`oauth`, v4.6). Each
+# (`email_open`), the door of the AI clients' sign-in (`oauth`, v4.6), what
+# people send the bot (`telegram_inbound`, v4.7). Each
 # module is an option of its own and implies or excludes no other; one may
 # need another -- `oauth` needs at least one of the two sign-ins
 # (modules_any), the way a module needs a channel. A module is switched
@@ -191,6 +192,19 @@ MODULE_SPECS: tuple[ModuleSpec, ...] = (
             ("OAUTH_RESOURCE_URL", https_address_problem),
         ),
         modules_any=("login", "login_email"),
+    ),
+    # What people send the bot (TI-1, v4.7). NO CHANNEL HERE, though it
+    # needs `telegram`: without it the inbound is not on, comms starts and
+    # works, and /health says so in `warnings` -- a refused start would
+    # take the sign-in and the letters down for it
+    # (app/core/config.py Settings.telegram_inbound_on). Nor a key: the
+    # address it reads is a seam, held by the settings as the llm
+    # channel's is.
+    ModuleSpec(
+        name="telegram_inbound",
+        flag="TELEGRAM_INBOUND_ENABLED",
+        keys=(),
+        channels=(),
     ),
 )
 

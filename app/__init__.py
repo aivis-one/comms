@@ -14,8 +14,8 @@
 #                                        the sign-in attempts (v4.2)
 #   rank 3  engine, oauth                intake, pipeline, journal; the
 #                                        AI clients' documents (v4.6)
-#   rank 4  forgetting, notifier,        across engine, audience, messaging
-#           variants
+#   rank 4  forgetting, notifier,        across engine, audience, messaging;
+#           variants, inbound            what people send the bot (v4.7)
 #   rank 5  api, transport               HTTP in, the stream in and out
 #   rank 6  main, worker, consumer,      the processes; the `comms`
 #           auth, cli                    command (W2-2); comms-auth, the

@@ -43,13 +43,14 @@ _FIXTURES = Path(__file__).resolve().parent / "fixtures"
 _FLAGS = (
     "telegram_enabled", "email_enabled", "llm_enabled", "login_enabled",
     "login_email_enabled", "email_open_enabled", "oauth_enabled",
+    "telegram_inbound_enabled",
 )
 _KEYS = (
     "telegram_bot_token", "telegram_bot_url", "email_mailgun_api_key",
     "email_mailgun_domain", "email_from_address", "llm_key_sets",
     "telegram_login_client_secret", "login_code_pepper", "email_open_url",
     "oauth_client_hosts", "oauth_issuer", "oauth_resource_url",
-    "product_storage_address",
+    "product_storage_address", "inbound_storage_address",
 )
 # A configuration of the shared role that starts: every flag false, every
 # key empty -- given whole, so the environment decides nothing.

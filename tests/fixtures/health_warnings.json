@@ -1,0 +1,4 @@
+[
+  "Messages to the Telegram bot are not received: the option telegram_inbound is on, but the option telegram it needs is off. Everything else works. Switch telegram on, or telegram_inbound off.",
+  "Messages to the Telegram bot are not received: something else takes this bot's updates -- a webhook, or another server with the same bot (Telegram answers 409). Sending works. Remove the other receiver; receiving then starts by itself."
+]
