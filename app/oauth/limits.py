@@ -47,8 +47,9 @@ from app.core.addresses import client_address_key
 REQUESTS = 20
 WINDOW_SECONDS = 600.0
 # The steps of the sign-in (app/oauth/signin.py), a limit of their own --
-# every page and form of it, 6 for a whole sign-in: 30 in 10 minutes
-# from one address (O-6b, the dispatcher's gate).
+# every page, form and step of it, 6 for a whole sign-in by Telegram, 8 by
+# a code and 2 more for each wrong one: 30 in 10 minutes from one address
+# (O-6b, the dispatcher's gate).
 SIGNIN_STEPS = 30
 # /token and /revoke together (O-8, the dispatcher's gate): 600 in 10
 # minutes from one address. Their clients call from their servers, and one

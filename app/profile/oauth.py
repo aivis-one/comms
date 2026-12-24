@@ -334,16 +334,19 @@ _CONSENT_TEXTS = ("consent_heading", "consent_allow", "consent_deny")
 
 def consent_texts_missing(door: OAuthDoor, default: str) -> list[str]:
     """What the consent lacks in the language `default`: those texts and
-    the text of every right of the profile -- which of them a client will
-    ask is not known before it asks --, each by its name. The default alone
+    the text of every right that a role of the profile gives -- which of
+    them a client will ask is not known before it asks; a right of no role
+    is on no consent --, each by its name. The default alone
     is looked at: the chain of every page ends in it (app/core/languages.py
     chain), so a text it has every page has."""
     given = door.texts.get(default, OAuthTexts())
+    rights = rights_of(door.grants.roles, door)
     return [
         f"{OAUTH_KEY}.{key}" for key in _CONSENT_TEXTS if key not in given.page
     ] + [
         f"{OAUTH_KEY}.{SCOPES}.{right}"
-        for right in door.grants.scopes if right not in given.scopes
+        for right in door.grants.scopes
+        if right in rights and right not in given.scopes
     ]
 
 

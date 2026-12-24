@@ -410,9 +410,13 @@ class TestATextTheSetLacks:
 # =============================================================================
 
 
-def _door_without(*missing: str, languages: tuple[str, ...] = ("en",)) -> OAuthDoor:
+def _door_without(
+    *missing: str, languages: tuple[str, ...] = ("en",),
+    given: tuple[str, ...] = tuple(VELO_SCOPES),
+) -> OAuthDoor:
     """The door of the profile, `missing` -- keys of the page,
-    `scopes.<right>` -- out of its texts in `languages`."""
+    `scopes.<right>` -- out of its texts in `languages`; its one role gives
+    the rights `given`."""
     texts = {}
     for language in ("en", "ru"):
         page = page_texts(language)
@@ -423,7 +427,7 @@ def _door_without(*missing: str, languages: tuple[str, ...] = ("en",)) -> OAuthD
         texts[language] = OAuthTexts(page=page, scopes=scopes)
     return OAuthDoor(
         grants=OAuthGrants(
-            scopes=tuple(VELO_SCOPES), roles={"user": tuple(VELO_SCOPES)},
+            scopes=tuple(VELO_SCOPES), roles={"user": given},
         ),
         texts=texts, page=None,
     )
@@ -433,7 +437,8 @@ def _door_without(*missing: str, languages: tuple[str, ...] = ("en",)) -> OAuthD
 _PAGES = [
     ("GET", "/authorize"), ("GET", "/signin"), ("POST", "/signin/telegram"),
     ("GET", "/signin/telegram/return"), ("POST", "/signin/email"),
-    ("POST", "/signin/email/code"), ("GET", "/consent"), ("POST", "/consent"),
+    ("POST", "/signin/email/code"), ("GET", "/signin/go"),
+    ("GET", "/consent"), ("POST", "/consent"),
     ("GET", "/consent/go"),
 ]
 _CONSENT_KEYS = [
@@ -445,7 +450,8 @@ class TestNoConsentTextsNoPages:
     """Mutations: a page drawn without the consent's texts (Mo14), a right
     out of what the consent needs (Mo15), the language of the page looked
     at, not the default (Mo16), no line at the start (Mo17), a page's
-    address left open (Mo18), the clients' addresses closed too (Mo19)."""
+    address left open (Mo18), the clients' addresses closed too (Mo19), a
+    right that no role gives asked for its text (Mo20)."""
 
     @pytest.fixture(autouse=True)
     def _box(self, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
@@ -471,6 +477,7 @@ class TestNoConsentTextsNoPages:
             ("/signin/telegram/return", auth.signin_telegram_return_route, "GET"),
             ("/signin/email", auth.signin_email_route, "POST"),
             ("/signin/email/code", auth.signin_code_route, "POST"),
+            ("/signin/go", auth.signin_go_route, "GET"),
             ("/consent", auth.consent_route, "GET"),
             ("/consent", auth.consent_decided_route, "POST"),
             ("/consent/go", auth.consent_go_route, "GET"),
@@ -550,6 +557,21 @@ class TestNoConsentTextsNoPages:
         assert 404 not in {
             answers[f"{method} {path}"][0] for method, path in _PAGES
         }
+
+    async def test_a_right_no_role_gives(self) -> None:
+        """Mo20. Such a right is on no consent -- nobody has it to give --,
+        so its text is not asked: the pages are there without it. The pair:
+        a right the role gives, without its text, closes them. It closed
+        them whichever it was."""
+        other = tuple(right for right in VELO_SCOPES if right != "diary:write")
+        registry.register_oauth(_door_without("scopes.diary:write", given=other))
+        answers = await self._answers()
+        assert 404 not in {
+            answers[f"{method} {path}"][0] for method, path in _PAGES
+        }
+        registry.register_oauth(_door_without("scopes.read", given=other))
+        answers = await self._answers()
+        assert {answers[f"{method} {path}"][0] for method, path in _PAGES} == {404}
 
     @pytest.mark.parametrize("missing", [(), ("consent_deny", "scopes.read")])
     async def test_said_at_the_start(

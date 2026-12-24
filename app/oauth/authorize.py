@@ -9,7 +9,9 @@
 # `redirect_uri` given once and one of the client's (cimd.py
 # redirect_uri_allowed). Every refusal here is a PAGE of comms
 # (invalid_request, invalid_client): a redirect_uri nothing vouches for
-# is never followed. The page names the client by its document's name; a
+# is never followed. A client whose document the network did not give, no
+# copy of it left, is no refusal of it: the page to try again
+# (AuthorizeLater). The page names the client by its document's name; a
 # client not known, by the host of its address when that host is one of
 # the instance's -- else by nothing (AuthorizePage.client).
 #
@@ -89,6 +91,12 @@ UNSUPPORTED_RESPONSE_TYPE = "unsupported_response_type"
 INVALID_TARGET = "invalid_target"
 INVALID_SCOPE = "invalid_scope"
 SERVER_ERROR = "server_error"
+# The client's document was not had because its server was not reached,
+# and no copy serves (app/oauth/copies.py): not a word about the client. An
+# answer of its server that is no document -- a status, a redirect -- is.
+NOT_REACHED = frozenset({
+    NotAClient.UNRESOLVED, NotAClient.UNREACHABLE, NotAClient.TIMEOUT,
+})
 
 
 @dataclass(frozen=True)
@@ -98,6 +106,11 @@ class AuthorizePage:
 
     error: str
     client: str
+
+
+class AuthorizeLater:
+    """The client's document was not had for the network (NOT_REACHED):
+    whether it is a client nobody knows -- comms' page to try again."""
 
 
 @dataclass(frozen=True)
@@ -173,12 +186,14 @@ def _name_of(client_id: str, hosts: Collection[str]) -> str:
 
 async def authorize(
     params: Sequence[tuple[str, str]], door: Door,
-) -> AuthorizePage | AuthorizeRedirect:
+) -> AuthorizePage | AuthorizeLater | AuthorizeRedirect:
     """The answer to GET /authorize with the query `params` (the header)."""
     client_id = _one(params, "client_id")
     if not client_id:
         return AuthorizePage(INVALID_REQUEST, "")
     client = await client_of(client_id, door.hosts)
+    if client in NOT_REACHED:
+        return AuthorizeLater()
     if not isinstance(client, Client):
         return AuthorizePage(INVALID_CLIENT, _name_of(client_id, door.hosts))
     name = client.client_name or _name_of(client_id, door.hosts)

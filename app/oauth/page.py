@@ -229,7 +229,7 @@ def code_content(
 
 def text_content(door: OAuthDoor, language: str, key: str) -> str:
     """A page of one text of the brand's (`not_in_product`; `signin_retry`
-    of a sign-in or a consent finished already or past its time)."""
+    of every step to begin or try again)."""
     return f"<p>{page_text(door, language, key)}</p>"
 
 
@@ -243,18 +243,32 @@ DENY = "deny"
 RIGHT_FIELD = "right"
 
 
+# Allow and Deny are not there for the first second of their page: a second
+# press of the button that led to it falls on nothing, whatever stands at
+# that place, and no rights are given unread. `visibility` -- no pointer, no
+# key, no Tab reaches a button hidden so, and its place is kept, the page
+# does not jump; by the page's own style, for no script runs in it. On each
+# button itself and !important: the brand's frame may carry a rule for
+# buttons, or one that stops every animation (prefers-reduced-motion).
+_WAIT = '<style>@keyframes comms-wait{from{visibility:hidden}}</style>'
+_WAITS = ' style="animation:comms-wait 1s step-end !important"'
+
+
 def consent_content(
     door: OAuthDoor, language: str, form_token: str, *, client: str,
     logo: str | None, rights: Sequence[str],
 ) -> str:
     """The page of the consent: the client by its name and logo, the rights
-    it would be given with their texts, Allow and Deny -- or, no right to
-    give, the brand's word that there is nothing, and Deny alone."""
+    it would be given with their texts, Allow and Deny after a second
+    (_WAIT) -- or, no right to give, the brand's word that there is
+    nothing, and Deny alone."""
     deny = (
-        f'<button type="submit" name="{DECISION_FIELD}" value="{DENY}">'
+        f'<button type="submit" name="{DECISION_FIELD}" value="{DENY}"{_WAITS}>'
         f"{page_text(door, language, 'consent_deny', client)}</button>"
     )
-    parts = [f"<h1>{page_text(door, language, 'consent_heading', client)}</h1>"]
+    parts = [
+        _WAIT, f"<h1>{page_text(door, language, 'consent_heading', client)}</h1>",
+    ]
     if logo is not None:
         parts.append(
             f'<img src="{html.escape(logo)}" alt="" referrerpolicy="no-referrer">'
@@ -272,7 +286,7 @@ def consent_content(
         for right in rights
     )
     allow = (
-        f'<button type="submit" name="{DECISION_FIELD}" value="{ALLOW}">'
+        f'<button type="submit" name="{DECISION_FIELD}" value="{ALLOW}"{_WAITS}>'
         f"{page_text(door, language, 'consent_allow', client)}</button>\n"
     )
     parts.append(f"<ul>\n{items}</ul>")
@@ -280,13 +294,16 @@ def consent_content(
     return "\n".join(parts)
 
 
-def way_content(door: OAuthDoor, language: str, *, client: str, address: str) -> str:
-    """The page between the consent's form and the decision: it sends the
-    browser to `address` at once, and holds nothing to press -- no form, no
-    link. The browser is off the page of the buttons before the decision is
-    taken, so a second press cannot cancel the way of the first
-    (app/auth.py consent_decided_route)."""
+def way_content(
+    door: OAuthDoor, language: str, *, heading: str, address: str,
+    client: str = "",
+) -> str:
+    """The page between a form and the step it leads to, under the text
+    `heading` of that form's page: it sends the browser to `address` at
+    once, and holds nothing to press -- no form, no link. The browser is
+    off the page of the button before the step is taken, so a second press
+    cannot cancel the way of the first (app/auth.py, the header)."""
     return (
         f'<meta http-equiv="refresh" content="0;url={html.escape(address)}">\n'
-        f"<h1>{page_text(door, language, 'consent_heading', client)}</h1>"
+        f"<h1>{page_text(door, language, heading, client)}</h1>"
     )

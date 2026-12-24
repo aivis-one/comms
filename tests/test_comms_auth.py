@@ -148,7 +148,8 @@ _REVOKE = "/revoke"
 # [["GET", _JWKS]] for "on" until O-6 added its metadata and the start of
 # a request, then without the sign-in until O-6b, without the consent
 # until O-7, without /token and /revoke until O-8, without /consent/go
-# until the decision left the form's POST.
+# until the decision left the form's POST, without /signin/go until the
+# letter and the code's check left theirs.
 _AUTH_ROUTES = {
     "off": [],
     "on": [
@@ -156,6 +157,7 @@ _AUTH_ROUTES = {
         ["GET", _CONSENT], ["POST", _CONSENT], ["GET", _CONSENT_GO],
         ["POST", _TOKEN], ["POST", _REVOKE],
         ["POST", "/signin/email"], ["POST", "/signin/email/code"],
+        ["GET", "/signin/go"],
     ],
 }
 # /authorize with no query, a form of /consent and /consent/go with no

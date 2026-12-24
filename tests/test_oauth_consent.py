@@ -21,7 +21,11 @@ told as a client not recognized (Mc15), a form without the cookie told so
 request gone under a session alive told as a client not recognized (Mc18),
 the code given to the POST (Mc19), the POST answered by a redirect (Mc20),
 /consent/go taken without the session's form token (Mc21), the rights shown
-lost on the way to it (Mc22), a denial lost on the way (Mc23).
+lost on the way to it (Mc22), a denial lost on the way (Mc23), a button
+that can be pressed as the page comes (Mc24), the sign-in's cookie left
+after the page (Mc25) or taken from another sign-in (Mc25b), a client not
+reached told as not recognized (Mc26), a form that is not one told so
+(Mc27).
 """
 
 import asyncio
@@ -48,7 +52,12 @@ from app.oauth.cimd import Client, NotAClient
 from app.oauth.consent import LiveSession, decide, form_token, purge_codes
 from app.oauth.copies import store_copy
 from app.oauth.limits import AddressLimit
-from app.oauth.signin import SESSION_COOKIE, open_session
+from app.oauth.signin import (
+    SESSION_COOKIE,
+    SIGNIN_COOKIE,
+    SignInCookie,
+    open_session,
+)
 from app.profile.oauth import OAuthDoor, OAuthGrants, OAuthTexts
 from app.profile.registry import registry
 from tests.helpers import owner_session_factory, upsert_snapshot
@@ -280,8 +289,8 @@ class TestThePage:
         assert "export" not in page.text
         assert _shown(page) == ["diary:write", "read"]
         assert f'name="form" value="{form_token(token)}"' in page.text
-        assert 'value="allow">ru consent_allow Unit Client</button>' in page.text
-        assert 'value="deny">ru consent_deny Unit Client</button>' in page.text
+        assert '!important">ru consent_allow Unit Client</button>' in page.text
+        assert '!important">ru consent_deny Unit Client</button>' in page.text
         assert "frame-ancestors 'none'" in page.headers["content-security-policy"]
 
     async def test_no_name_no_logo(self, browser: AsyncClient) -> None:
@@ -359,14 +368,81 @@ class TestThePage:
     async def test_a_client_no_longer_known(
         self, browser: AsyncClient, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
+        """Its server answers, and not with a document."""
+
         async def fetch(url: Any) -> NotAClient:
-            return NotAClient.UNREACHABLE
+            return NotAClient.STATUS
 
         monkeypatch.setattr(copies, "fetch_document", fetch)
         await _signed_in(browser)
         answer = await browser.get("/consent")
         assert answer.status_code == 400
         assert "<code>invalid_client</code>" in answer.text
+
+    @pytest.mark.parametrize("why", [
+        NotAClient.UNRESOLVED, NotAClient.UNREACHABLE, NotAClient.TIMEOUT,
+    ])
+    async def test_a_client_not_reached(
+        self, browser: AsyncClient, monkeypatch: pytest.MonkeyPatch,
+        why: NotAClient,
+    ) -> None:
+        """Mc26. The network did not give its document: the page to try
+        again, 502, in the person's language -- was a 400 that the client
+        is not recognized."""
+
+        async def fetch(url: Any) -> NotAClient:
+            return why
+
+        monkeypatch.setattr(copies, "fetch_document", fetch)
+        await _signed_in(browser)
+        answer = await browser.get("/consent")
+        assert answer.status_code == 502
+        assert "<p>ru signin_retry </p>" in answer.text
+        assert "client_error" not in answer.text
+
+
+class TestTheFirstSecond:
+    @pytest.mark.parametrize("scopes", [("read",), ("export",)])
+    async def test_no_button_as_the_page_comes(
+        self, browser: AsyncClient, scopes: tuple[str, ...],
+    ) -> None:
+        """Mc24. Allow and Deny -- or Deny alone -- are hidden for a second
+        by the page's own style, each by its own, which a rule of the
+        brand's frame does not undo: `visibility`, which neither a pointer
+        nor a key reaches, not a colour. That a browser does so is seen in
+        a browser alone (the tests' client has no time)."""
+        await _client()
+        await _signed_in(browser, scopes=scopes)
+        page = await browser.get("/consent")
+        buttons = re.findall(r"<button[^>]*>", page.text)
+        assert len(buttons) == (2 if scopes == ("read",) else 1)
+        for button in buttons:
+            assert 'style="animation:comms-wait 1s step-end !important"' in button
+        assert (
+            "<style>@keyframes comms-wait{from{visibility:hidden}}</style>"
+            in page.text
+        )
+        assert "style-src 'unsafe-inline'" in (
+            page.headers["content-security-policy"]
+        )
+
+
+class TestTheSignInsCookie:
+    @pytest.mark.parametrize("whose", ["this", "another"])
+    async def test_taken_by_the_page(
+        self, browser: AsyncClient, whose: str,
+    ) -> None:
+        """Mc25, Mc25b. The page of the consent takes the cookie of the
+        sign-in it came of -- its forms are behind -- and leaves that of
+        another sign-in begun since in the browser."""
+        await _client()
+        await _signed_in(browser)
+        cookie = SignInCookie(_REQUEST if whose == "this" else "Z" * 43, "F" * 43)
+        browser.cookies.set(
+            SIGNIN_COOKIE, cookie.value(), domain="auth.unit.example",
+        )
+        assert (await browser.get("/consent")).status_code == 200
+        assert (SIGNIN_COOKIE in browser.cookies) is (whose == "another")
 
 
 class TestWhereTheFormEnds:
@@ -574,7 +650,8 @@ class TestTheDecision:
             _begin_again(answer, "en")
         else:
             assert answer.status_code == 400
-            assert "<code>invalid_request</code>" in answer.text
+            assert "<p>en signin_retry </p>" in answer.text
+            assert "client_error" not in answer.text
         assert await _codes() == []
         assert len(await _rows("oauth_authorization_requests")) == 1
 

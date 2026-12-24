@@ -247,13 +247,31 @@ class TestBeforeTheClient:
     async def test_a_client_on_a_listed_host_not_reached(
         self, browser: AsyncClient, no_fetch: list[str],
     ) -> None:
-        """A document that could not be fetched, no copy: invalid_client,
-        the client named by its host -- one of the instance's."""
+        """Mq2b. A document the network did not give, no copy: the page to
+        try again, 502 -- it said that the client is not recognized, which
+        nobody knows."""
+        answer = await browser.get("/authorize", params=_query())
+        assert answer.status_code == 502
+        assert "<p>en signin_retry </p>" in answer.text
+        assert "client_error" not in answer.text and "<code>" not in answer.text
+        assert no_fetch == [_CLIENT_ID]
+        assert await _rows() == []
+
+    async def test_a_client_that_answers_no_document(
+        self, browser: AsyncClient, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The pair: the client's server answered, and not with a document
+        (a 404, a redirect): invalid_client, the client named by its host
+        -- one of the instance's."""
+
+        async def fetch(url: Any) -> NotAClient:
+            return NotAClient.STATUS
+
+        monkeypatch.setattr(copies, "fetch_document", fetch)
         answer = await browser.get("/authorize", params=_query())
         assert answer.status_code == 400
         assert "<code>invalid_client</code>" in answer.text
         assert f"<p>en client_error {_HOST}</p>" in answer.text
-        assert no_fetch == [_CLIENT_ID]
 
     @pytest.mark.parametrize("name", ["Unit\x00Client", "Unit\ud800", "\u202eUnit"])
     async def test_a_name_not_to_show(
@@ -648,14 +666,16 @@ class TestTheLimit:
     async def test_429_with_retry_after(
         self, browser: AsyncClient, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """Every call counts before any check -- here, refused ones."""
+        """Every call counts before any check -- here, refused ones. The
+        page says to try again: the limit is not of the client."""
         monkeypatch.setattr(auth, "LIMIT", AddressLimit(requests=2, window=600.0))
         for _ in range(2):
             assert (await browser.get("/authorize")).status_code == 400
         answer = await browser.get("/authorize")
         assert answer.status_code == 429
         assert 1 <= int(answer.headers["retry-after"]) <= 600
-        assert "<code>temporarily_unavailable</code>" in answer.text
+        assert "<p>en signin_retry </p>" in answer.text
+        assert "client_error" not in answer.text and "<code>" not in answer.text
         assert "frame-ancestors 'none'" in answer.headers["content-security-policy"]
         async with AsyncClient(
             transport=ASGITransport(app=_application(), client=("203.0.113.8", 1)),

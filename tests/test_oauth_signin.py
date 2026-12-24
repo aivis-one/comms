@@ -20,7 +20,12 @@ taken (Ms9), the address found without the rule of a code (Ms10), a cookie
 without one of its flags (Ms11), a forgotten person signed in (Ms12), a
 sign-in finished or past its time told as a client not recognized: without
 the cookie (Ms13), with the cookie of a code taken (Ms14), of a request
-dead (Ms15), on the first page (Ms16), on Telegram's return (Ms17, Ms17b).
+dead (Ms15), on the first page (Ms16), on Telegram's return (Ms17, Ms17b);
+the letter sent by the form's POST (Ms18), the code checked by it (Ms19),
+what was entered kept past its step (Ms20), the sign-in's cookie taken
+away before the consent (Ms21), the limit told as a client not recognized
+(Ms22, Ms22b), a form that is not one or another browser's told so (Ms23),
+the code or the address in an address (Ms24).
 """
 
 import asyncio
@@ -108,6 +113,7 @@ def _application() -> FastAPI:
         ("/signin/telegram/return", auth.signin_telegram_return_route, "GET"),
         ("/signin/email", auth.signin_email_route, "POST"),
         ("/signin/email/code", auth.signin_code_route, "POST"),
+        ("/signin/go", auth.signin_go_route, "GET"),
     ):
         application.add_api_route(path, route, methods=[method])
     return application
@@ -191,13 +197,34 @@ def codes(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     _CODES.clear()
 
 
+def _next(page: Response) -> str:
+    """Where the page between sends the browser: at once, nothing on it to
+    press, under the sign-in's heading."""
+    assert page.status_code == 200, page.text
+    for pressed in ("<form", "<button", "<a ", "<input"):
+        assert pressed not in page.text
+    assert "signin_heading" in page.text
+    (content,) = re.findall(
+        r'<meta http-equiv="refresh" content="([^"]*)">', page.text,
+    )
+    seconds, _, address = content.partition(";url=")
+    assert seconds == "0"
+    return str(address)
+
+
+async def _step(browser: AsyncClient, path: str, data: dict[str, str]) -> Response:
+    """A form of the e-mail's sign-in as a browser sends it: the form, then
+    the page between followed."""
+    return await browser.get(_next(await browser.post(path, data=data)))
+
+
 async def _by_code(browser: AsyncClient, address: str = _ADDRESS) -> Response:
     """The whole sign-in by a code for `address`."""
     _, form = await _signin(browser)
-    page = await browser.post("/signin/email", data={"form": form, "address": address})
+    page = await _step(browser, "/signin/email", {"form": form, "address": address})
     assert page.status_code == 200, page.text
     code = _CODES[-1]
-    return await browser.post("/signin/email/code", data={"form": form, "code": code})
+    return await _step(browser, "/signin/email/code", {"form": form, "code": code})
 
 
 def _set_cookie(answer: Response, name: str) -> str:
@@ -309,8 +336,7 @@ class TestTheFormToken:
         if given == "no-cookie":
             _begin_again(answer)
         else:
-            assert answer.status_code == 400
-            assert "<code>invalid_request</code>" in answer.text
+            _begin_again(answer, 400)
         assert _CODES == []
         async with owner_session_factory()() as session:
             started = await session.scalar(text(
@@ -323,7 +349,15 @@ class TestTheFormToken:
         answer = await browser.post(
             "/signin/email", json={"form": form, "address": _ADDRESS},
         )
-        assert answer.status_code == 400
+        _begin_again(answer, 400)
+
+    async def test_a_code_with_no_letter_sent(self, browser: AsyncClient) -> None:
+        """Ms23. The form of the code before a letter was asked."""
+        _, form = await _signin(browser)
+        answer = await browser.post(
+            "/signin/email/code", data={"form": form, "code": "123456"},
+        )
+        _begin_again(answer, 400)
 
 
 # ---------------------------------------------------------------------------
@@ -338,8 +372,8 @@ class TestTheCode:
         for the request, 30 minutes, in the person's language; /consent."""
         rid = await _person(email="ANNA.k@Example.com")
         request, form = await _signin(browser)
-        page = await browser.post(
-            "/signin/email", data={"form": form, "address": _ADDRESS},
+        page = await _step(
+            browser, "/signin/email", {"form": form, "address": _ADDRESS},
         )
         assert page.status_code == 200
         assert "en signin_code_sent" in page.text
@@ -349,8 +383,8 @@ class TestTheCode:
                 Notification.type == LOGIN_LETTER_TYPE,
             ))).all()
         assert len(letters) == 1
-        answer = await browser.post(
-            "/signin/email/code", data={"form": form, "code": _CODES[-1]},
+        answer = await _step(
+            browser, "/signin/email/code", {"form": form, "code": _CODES[-1]},
         )
         assert answer.status_code == 302
         assert answer.headers["location"] == "https://auth.unit.example/consent"
@@ -369,7 +403,9 @@ class TestTheCode:
                 "SELECT key_hash FROM oauth_sessions",
             ))
         assert kept == hashlib.sha256(token.encode()).hexdigest()
-        assert 'max-age=0' in _set_cookie(answer, SIGNIN_COOKIE).lower()
+        # The sign-in's cookie stays until the consent (TestThePressTwice).
+        left = SignInCookie.read(browser.cookies.get(SIGNIN_COOKIE))
+        assert left is not None and left.request == request and not left.given
 
     @pytest.mark.parametrize("address", ["no-at-sign", "a@b@c.example", ""])
     async def test_an_address_refused(
@@ -388,7 +424,7 @@ class TestTheCode:
         self, browser: AsyncClient, code: str | None,
     ) -> None:
         _, form = await _signin(browser)
-        await browser.post("/signin/email", data={"form": form, "address": _ADDRESS})
+        await _step(browser, "/signin/email", {"form": form, "address": _ADDRESS})
         data = {"form": form} if code is None else {"form": form, "code": code}
         answer = await browser.post("/signin/email/code", data=data)
         assert answer.status_code == 400
@@ -397,15 +433,15 @@ class TestTheCode:
     async def test_a_wrong_code_then_the_right_one(self, browser: AsyncClient) -> None:
         await _person(email=_ADDRESS)
         _, form = await _signin(browser)
-        await browser.post("/signin/email", data={"form": form, "address": _ADDRESS})
+        await _step(browser, "/signin/email", {"form": form, "address": _ADDRESS})
         right = _CODES[-1]
         wrong = f"{(int(right) + 1) % 10**6:06d}"
-        answer = await browser.post(
-            "/signin/email/code", data={"form": form, "code": wrong},
+        answer = await _step(
+            browser, "/signin/email/code", {"form": form, "code": wrong},
         )
         assert answer.status_code == 400 and "en signin_retry" in answer.text
-        answer = await browser.post(
-            "/signin/email/code", data={"form": form, "code": right},
+        answer = await _step(
+            browser, "/signin/email/code", {"form": form, "code": right},
         )
         assert answer.status_code == 302
 
@@ -413,35 +449,37 @@ class TestTheCode:
     async def test_a_code_taken_is_not_taken_again(
         self, browser: AsyncClient, cookie: str,
     ) -> None:
-        """Ms13, Ms14. The form of the code posted again after the sign-in
-        -- as a browser sends it, the cookie taken away by the answer, and
-        with the cookie, sent before that answer came: the page to begin
-        again, one session. It was a 400 that the client is not
-        recognized."""
+        """Ms13, Ms14. The form of the code sent again after the sign-in --
+        with no cookie, as past the consent, and with it: the page to begin
+        again, one session."""
         await _person(email=_ADDRESS)
         _, form = await _signin(browser)
-        await browser.post("/signin/email", data={"form": form, "address": _ADDRESS})
-        code = _CODES[-1]
-        value = browser.cookies.get(SIGNIN_COOKIE)
-        signed = await browser.post(
-            "/signin/email/code", data={"form": form, "code": code},
-        )
+        await _step(browser, "/signin/email", {"form": form, "address": _ADDRESS})
+        data = {"form": form, "code": _CODES[-1]}
+        signed = await _step(browser, "/signin/email/code", data)
         assert signed.status_code == 302
-        assert SIGNIN_COOKIE not in browser.cookies
-        if cookie == "kept":
-            browser.cookies.set(SIGNIN_COOKIE, value, domain="auth.unit.example")
-        again = await browser.post(
-            "/signin/email/code", data={"form": form, "code": code},
-        )
+        if cookie == "gone":
+            browser.cookies.clear()
+            again = await browser.post("/signin/email/code", data=data)
+        else:
+            again = await _step(browser, "/signin/email/code", data)
         _begin_again(again)
         assert len(await _sessions()) == 1
 
-    async def test_the_request_died_meanwhile(self, browser: AsyncClient) -> None:
+    @pytest.mark.parametrize("when", ["before-the-form", "before-the-step"])
+    async def test_the_request_died_meanwhile(
+        self, browser: AsyncClient, when: str,
+    ) -> None:
         """Ms4, Ms15: no session for a request that died before the code;
         the page to begin again."""
         await _person(email=_ADDRESS)
         _, form = await _signin(browser)
-        await browser.post("/signin/email", data={"form": form, "address": _ADDRESS})
+        await _step(browser, "/signin/email", {"form": form, "address": _ADDRESS})
+        data = {"form": form, "code": _CODES[-1]}
+        if when == "before-the-step":
+            assert _next(
+                await browser.post("/signin/email/code", data=data),
+            ) == "/signin/go"
         async with owner_session_factory()() as session:
             await session.execute(text(
                 "UPDATE oauth_authorization_requests SET"
@@ -449,11 +487,142 @@ class TestTheCode:
                 " expires_at = now() - interval '1 minute'",
             ))
             await session.commit()
-        answer = await browser.post(
+        _begin_again(
+            await browser.post("/signin/email/code", data=data)
+            if when == "before-the-form" else await browser.get("/signin/go"),
+        )
+        assert await _sessions() == []
+
+
+# ---------------------------------------------------------------------------
+# a button pressed twice, a page opened again
+# ---------------------------------------------------------------------------
+
+
+async def _letters() -> int:
+    async with owner_session_factory()() as session:
+        count = await session.scalar(select(func.count()).where(
+            Notification.type == LOGIN_LETTER_TYPE,
+        ))
+    return count or 0
+
+
+class TestThePressTwice:
+    async def test_the_address(self, browser: AsyncClient) -> None:
+        """Ms18, Ms20, Ms24. The form of the address posted twice before
+        its answer came -- a double click --: no letter yet; the page
+        between followed once sends one, and opened again shows the form of
+        the code and sends none. The POST sent a letter each, and only the
+        code of the second was good."""
+        _, form = await _signin(browser)
+        data = {"form": form, "address": _ADDRESS}
+        first = await browser.post("/signin/email", data=data)
+        second = await browser.post("/signin/email", data=data)
+        assert _next(first) == _next(second) == "/signin/go"
+        assert _ADDRESS not in second.text
+        assert await _letters() == 0 and _CODES == []
+        for _ in range(2):
+            page = await browser.get("/signin/go")
+            assert page.status_code == 200
+            assert '<form method="post" action="/signin/email/code">' in page.text
+            assert await _letters() == len(_CODES) == 1
+
+    async def test_the_code(self, browser: AsyncClient) -> None:
+        """Ms19, Ms24. The form of the code posted twice: nobody signed in
+        yet; the page between followed once signs in. The first POST took
+        the code and the second one, which cancelled its way in the
+        browser, was refused: the sign-in was lost."""
+        await _person(email=_ADDRESS)
+        _, form = await _signin(browser)
+        await _step(browser, "/signin/email", {"form": form, "address": _ADDRESS})
+        data = {"form": form, "code": _CODES[-1]}
+        first = await browser.post("/signin/email/code", data=data)
+        second = await browser.post("/signin/email/code", data=data)
+        assert _next(first) == _next(second) == "/signin/go"
+        assert _CODES[-1] not in second.text
+        assert await _sessions() == []
+        answer = await browser.get("/signin/go")
+        assert answer.status_code == 302
+        assert answer.headers["location"] == "https://auth.unit.example/consent"
+        assert len(await _sessions()) == 1
+
+    async def test_a_wrong_code_counts_once(self, browser: AsyncClient) -> None:
+        """Ms20. A wrong code pressed twice, its page opened again: one
+        wrong code of the attempt's, the form shown each time."""
+        _, form = await _signin(browser)
+        await _step(browser, "/signin/email", {"form": form, "address": _ADDRESS})
+        data = {"form": form, "code": f"{(int(_CODES[-1]) + 1) % 10**6:06d}"}
+        await browser.post("/signin/email/code", data=data)
+        wrong = await _step(browser, "/signin/email/code", data)
+        again = await browser.get("/signin/go")
+        assert (wrong.status_code, again.status_code) == (400, 200)
+        for page in (wrong, again):
+            assert '<form method="post" action="/signin/email/code">' in page.text
+        async with owner_session_factory()() as session:
+            assert await session.scalar(text(
+                "SELECT failures FROM login_codes",
+            )) == 1
+
+    async def test_the_step_opened_twice_at_once(self, browser: AsyncClient) -> None:
+        """Two GETs of the step with one code, at once, on real sessions:
+        one signs in, the other begins again; one session."""
+        await _person(email=_ADDRESS)
+        _, form = await _signin(browser)
+        await _step(browser, "/signin/email", {"form": form, "address": _ADDRESS})
+        await browser.post(
             "/signin/email/code", data={"form": form, "code": _CODES[-1]},
         )
-        _begin_again(answer)
-        assert await _sessions() == []
+        async with _browser() as other:
+            other.cookies.set(
+                SIGNIN_COOKIE, browser.cookies.get(SIGNIN_COOKIE) or "",
+                domain="auth.unit.example",
+            )
+            answers = await asyncio.wait_for(asyncio.gather(
+                browser.get("/signin/go"), other.get("/signin/go"),
+            ), timeout=10)
+        assert sorted(answer.status_code for answer in answers) == [302, 410]
+        assert len(await _sessions()) == 1
+
+    @pytest.mark.parametrize("given", ["no-cookie", "nothing-asked", "not-ours"])
+    async def test_the_step_with_nothing_entered(
+        self, browser: AsyncClient, given: str,
+    ) -> None:
+        """Opened by hand: no cookie, a sign-in with nothing entered, a
+        cookie comms did not make -- the page to begin again."""
+        request, form = await _signin(browser)
+        if given == "no-cookie":
+            browser.cookies.clear()
+        elif given == "not-ours":
+            browser.cookies.clear()
+            browser.cookies.set(
+                SIGNIN_COOKIE, f"{request}.{form}..a_w", domain="auth.unit.example",
+            )
+        _begin_again(await browser.get("/signin/go"))
+        assert _CODES == []
+
+    async def test_telegram_after_the_sign_in(
+        self, browser: AsyncClient, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Ms21. Telegram's button pressed again while its first way ends
+        in the sign-in: a new attempt, the browser sent to Telegram again.
+        The answer of the first took the cookie away, and the second was
+        refused."""
+        await _person(telegram_id=_TELEGRAM_ID)
+        _, form = await _signin(browser)
+        sent = await browser.post("/signin/telegram", data={"form": form})
+        (state,) = parse_qs(urlsplit(sent.headers["location"]).query)["state"]
+
+        async def complete(*_: Any, **__: Any) -> SignedIn:
+            return SignedIn(identity=_identity(), telegram_status=200)
+
+        monkeypatch.setattr(auth, "complete_sign_in", complete)
+        signed = await browser.get(
+            "/signin/telegram/return", params={"state": state, "code": "c"},
+        )
+        assert signed.headers["location"] == "https://auth.unit.example/consent"
+        again = await browser.post("/signin/telegram", data={"form": form})
+        assert again.status_code == 302
+        assert again.headers["location"].startswith("https://oauth.telegram.org/")
 
 
 # ---------------------------------------------------------------------------
@@ -582,7 +751,7 @@ class TestTelegram:
         if given in ("no-cookie", "no-code"):
             _begin_again(answer)
         else:
-            assert answer.status_code == 400
+            _begin_again(answer, 400)
         assert called == [] and await _sessions() == []
 
     @pytest.mark.parametrize(("refusal", "status"), [
@@ -638,7 +807,9 @@ class TestTheLimit:
     async def test_a_step_too_many(
         self, browser: AsyncClient, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """Ms5. Every step counts; another address is another count."""
+        """Ms5, Ms22. Every step counts; another address is another count.
+        The page says to try again -- it said that the client is not
+        recognized."""
         monkeypatch.setattr(auth, "SIGNIN_LIMIT", AddressLimit(requests=3))
         _, form = await _signin(browser)
         await browser.post("/signin/email", data={"form": "x", "address": _ADDRESS})
@@ -646,11 +817,32 @@ class TestTheLimit:
         answer = await browser.post(
             "/signin/email", data={"form": form, "address": _ADDRESS},
         )
-        assert answer.status_code == 429
+        _begin_again(answer, 429)
         assert 1 <= int(answer.headers["retry-after"]) <= 600
         assert _CODES == []
         async with _browser("203.0.113.8") as other:
             assert (await other.get("/signin")).status_code == 410
+
+
+    async def test_letters_too_many(self, browser: AsyncClient) -> None:
+        """Ms22b. The limit of the letters of an address: the page to try
+        again, with Retry-After; no letter."""
+        for _ in range(20):
+            _, form = await _signin(browser)
+            answer = await _step(
+                browser, "/signin/email", {"form": form, "address": _ADDRESS},
+            )
+            if answer.status_code != 200:
+                break
+            async with owner_session_factory()() as session:
+                await session.execute(text(
+                    "DELETE FROM oauth_authorization_requests",
+                ))
+                await session.commit()
+        assert len(_CODES) > 0
+        _begin_again(answer, 429)
+        assert int(answer.headers["retry-after"]) >= 1
+        assert await _letters() == len(_CODES)
 
 
 class TestTheOneHandler:
@@ -767,28 +959,33 @@ _VICTIM = "victim@example.org"
 async def _attempt_killed(browser: AsyncClient, form: str) -> int:
     """One attempt of the victim's address started on the door and killed
     by five wrong codes: the steps it took."""
-    page = await browser.post(
-        "/signin/email", data={"form": form, "address": _VICTIM},
+    page = await _step(
+        browser, "/signin/email", {"form": form, "address": _VICTIM},
     )
     assert page.status_code == 200, page.text
     for _ in range(5):
-        await browser.post("/signin/email/code", data={"form": form, "code": "000000"})
-    return 6
+        await _step(browser, "/signin/email/code", {"form": form, "code": "000000"})
+    return 12
 
 
 class TestTheDoorDoesNotLockTheProduct:
-    async def test_an_anonymous_locks_the_door_only(self, browser: AsyncClient) -> None:
+    async def test_an_anonymous_locks_the_door_only(
+        self, browser: AsyncClient, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
         """R-A (review 4.6, 1.1): an anonymous on the door -- three attempts
         of another's address, five wrong codes each, inside the door's
         limit -- locks the address on the door (its next start there is
         silent); the product's sign-in of that address still sends its
         letter, a reset too. Red before R-A: the product's start was
         silent."""
+        monkeypatch.setattr(auth, "SIGNIN_LIMIT", AddressLimit(requests=60))
         _, form = await _signin(browser)
         steps = 1 + sum([await _attempt_killed(browser, form) for _ in range(3)])
-        assert steps <= 30
+        # Two steps a form since the page between: past the limit of one
+        # address, which this test sets higher -- it is of the lock.
+        assert steps == 37
         assert len(_CODES) == 3
-        await browser.post("/signin/email", data={"form": form, "address": _VICTIM})
+        await _step(browser, "/signin/email", {"form": form, "address": _VICTIM})
         assert len(_CODES) == 3
         for purpose in (Purpose.SIGN_IN, Purpose.RESET):
             async with as_the_owner():  # comms-app's start
@@ -840,6 +1037,17 @@ class TestNoTextNoLetter:
         assert '<form method="post" action="/signin/telegram">' in en.text
         assert 'action="/signin/email"' not in en.text
         assert '<form method="post" action="/signin/email">' in ru.text
+
+    async def test_the_step_is_the_unknown_path(
+        self, browser: AsyncClient, letter_profile: Path,
+    ) -> None:
+        """The step of a letter in that language -- the browser's changed
+        since the form --: the same, no code started."""
+        _, form = await _signin(browser)
+        await browser.post("/signin/email", data={"form": form, "address": _ADDRESS})
+        _without_the_letter(letter_profile, "en")
+        assert (await browser.get("/signin/go")).status_code == 404
+        assert _CODES == []
 
     async def test_the_post_is_the_unknown_path(
         self, browser: AsyncClient, letter_profile: Path,

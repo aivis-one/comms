@@ -136,6 +136,7 @@ def _application() -> FastAPI:
         ("/signin/telegram", auth.signin_telegram_route, "POST"),
         ("/signin/email", auth.signin_email_route, "POST"),
         ("/signin/email/code", auth.signin_code_route, "POST"),
+        ("/signin/go", auth.signin_go_route, "GET"),
         ("/consent", auth.consent_route, "GET"),
         ("/consent", auth.consent_decided_route, "POST"),
         ("/consent/go", auth.consent_go_route, "GET"),
@@ -204,13 +205,13 @@ async def test_the_whole_door_as_the_role(monkeypatch: pytest.MonkeyPatch) -> No
         assert telegram.status_code in (302, 303), telegram.text
         (state,) = parse_qs(urlsplit(telegram.headers["location"]).query)["state"]
         assert isinstance(await take_attempt(state), TakenAttempt)
-        sent = await browser.post(
+        sent = await browser.get(_next(await browser.post(
             "/signin/email", data={"form": form, "address": _ADDRESS},
-        )
+        )))
         assert sent.status_code == 200, sent.text
-        signed = await browser.post(
+        signed = await browser.get(_next(await browser.post(
             "/signin/email/code", data={"form": form, "code": codes[-1]},
-        )
+        )))
         assert signed.status_code == 302, signed.text
         consent = await browser.get("/consent")
         assert consent.status_code == 200, consent.text

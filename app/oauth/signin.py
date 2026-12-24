@@ -19,8 +19,12 @@
 # (SIGNIN_COOKIE, `__Host-`: Secure, Path=/, no Domain -- auth.<domain>
 # alone; HttpOnly; SameSite=Lax, so it comes back with Telegram's redirect,
 # a top-level GET): the request's token, the FORM TOKEN of this browser (32
-# random bytes) and the attempt of the step in course -- Telegram's state,
-# or the attempt of a code. Every form carries the form token too, and a
+# random bytes), the attempt of the step in course -- Telegram's state,
+# or the attempt of a code -- and what the person entered in the form they
+# just sent, the address or the code, until the step that takes it
+# (app/auth.py signin_go_route): it goes by the cookie, never by an address,
+# which a proxy would log. The page of the consent takes the cookie away.
+# Every form carries the form token too, and a
 # form whose token is not the cookie's -- or with no cookie -- is refused
 # (a forged request from another site cannot read the cookie to copy it:
 # the double submit, no secret needed). Telegram's return is held by its
@@ -58,11 +62,12 @@
 # line names the provider, the word of an outcome, a count.
 # =============================================================================
 
+import base64
 import hashlib
 import hmac
 import re
 import secrets
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from uuid import UUID
 
@@ -79,6 +84,11 @@ SESSION_LIFETIME = timedelta(minutes=30)
 # (app/oauth/authorize.py REQUEST_LIFETIME) -- it is no use past it.
 SIGNIN_COOKIE_SECONDS = 1800
 TOKEN_BYTES = 32
+# What a form of the e-mail's sign-in leaves in the cookie (SignInCookie
+# `entered`): the kind, then the value as base64url of its UTF-8.
+ADDRESS = "a"
+CODE = "c"
+_ENTERED = re.compile(rf"([{ADDRESS}{CODE}])([A-Za-z0-9_-]+)")
 # A token of comms' (token_urlsafe of TOKEN_BYTES), as a cookie or a form
 # carries it: 43 characters of base64url.
 _TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
@@ -87,6 +97,10 @@ CONSENT_PATH = "/consent"
 # Where the page that answers the consent's form sends the browser: the
 # decision is taken there (app/auth.py consent_go_route).
 CONSENT_GO_PATH = "/consent/go"
+# Where the page that answers a form of the e-mail's sign-in sends the
+# browser: the letter is sent and the code checked there (app/auth.py
+# signin_go_route).
+SIGNIN_GO_PATH = "/signin/go"
 # Where Telegram sends the browser back: the address the bot's Allowed URLs
 # must name, `<issuer>/signin/telegram/return`.
 TELEGRAM_RETURN_PATH = "/signin/telegram/return"
@@ -104,27 +118,48 @@ def new_token() -> str:
 @dataclass(frozen=True)
 class SignInCookie:
     """The sign-in's cookie: the request's token, the form token, the
-    attempt in course ("" -- none). Kept out of the repr."""
+    attempt in course ("" -- none), what was entered and not yet taken
+    ("" -- nothing; entering, entered). Kept out of the repr."""
 
     request: str = field(repr=False)
     form: str = field(repr=False)
     attempt: str = field(default="", repr=False)
+    given: str = field(default="", repr=False)
 
     def value(self) -> str:
-        return f"{self.request}.{self.form}.{self.attempt}"
+        return f"{self.request}.{self.form}.{self.attempt}.{self.given}"
 
     @classmethod
     def read(cls, value: str | None) -> "SignInCookie | None":
         """The cookie of `value`, or None when it is not one comms set."""
         parts = (value or "").split(".")
-        if len(parts) != 3:
+        if len(parts) != 4:
             return None
-        request, form, attempt = parts
+        request, form, attempt, given = parts
         if not (_TOKEN.fullmatch(request) and _TOKEN.fullmatch(form)):
             return None
         if attempt and not _TOKEN.fullmatch(attempt):
             return None
-        return cls(request=request, form=form, attempt=attempt)
+        return cls(request=request, form=form, attempt=attempt, given=given)
+
+    def entering(self, kind: str, value: str) -> "SignInCookie":
+        """The cookie with `value` of `kind` (ADDRESS, CODE) entered."""
+        packed = base64.urlsafe_b64encode(value.encode()).decode().rstrip("=")
+        return replace(self, given=f"{kind}{packed}")
+
+    def entered(self) -> tuple[str, str] | None:
+        """What was entered and not yet taken: its kind and value -- None:
+        nothing, or nothing comms wrote."""
+        found = _ENTERED.fullmatch(self.given)
+        if found is None:
+            return None
+        kind, packed = found.groups()
+        try:
+            return kind, base64.urlsafe_b64decode(
+                packed + "=" * (-len(packed) % 4),
+            ).decode()
+        except ValueError:
+            return None
 
     def holds_form(self, form_token: str | None) -> bool:
         """The form's token is this browser's (the header): in constant
