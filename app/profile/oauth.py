@@ -33,7 +33,10 @@
 # (app/oauth/page.py, O-6). The page is in the person's language, so with the option on
 # every key and the text of every right the profile declares are in every
 # language of LANGUAGES (oauth_texts_problems) -- comms has no texts of its
-# own to fall back on.
+# own to fall back on. A set of texts may lack one all the same (TX-1);
+# without those of the consent in the default language the door shows no
+# page (consent_texts_missing): the person would be asked by the names of
+# the texts, not by their words.
 #
 # THE FRAME OF THE PAGE -- oauth_page.html beside the sheets, optional: HTML
 # by the rule of the frame of a letter (app/profile/email_html.py
@@ -325,6 +328,26 @@ def oauth_texts_problems(
         f"{label}/{language}.yaml: {OAUTH_KEY}.{key} is missing -- the "
         f"page of the AI clients' door is in every language of LANGUAGES"
         for language, key in missing_texts(texts, languages, scopes)
+    ]
+
+
+# The texts without which a person cannot be asked: what the consent says,
+# and its two buttons.
+_CONSENT_TEXTS = ("consent_heading", "consent_allow", "consent_deny")
+
+
+def consent_texts_missing(door: OAuthDoor, default: str) -> list[str]:
+    """What the consent lacks in the language `default`: those texts and
+    the text of every right of the profile -- which of them a client will
+    ask is not known before it asks --, each by its name. The default alone
+    is looked at: the chain of every page ends in it (app/core/languages.py
+    chain), so a text it has every page has."""
+    given = door.texts.get(default, OAuthTexts())
+    return [
+        f"{OAUTH_KEY}.{key}" for key in _CONSENT_TEXTS if key not in given.page
+    ] + [
+        f"{OAUTH_KEY}.{SCOPES}.{right}"
+        for right in door.grants.scopes if right not in given.scopes
     ]
 
 

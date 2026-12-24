@@ -13,7 +13,7 @@
 # site that cannot read the HttpOnly cookie cannot make it; no other
 # cookie, no secret, no column. It is checked against the cookie alone, no
 # row read: so a form of a session already ended is still known as its own
-# (app/auth.py consent_decided_route).
+# (app/auth.py _decision).
 #
 # THE RIGHTS TO GRANT are the request's `scope` (every right of the profile
 # when the client asked for none, app/oauth/authorize.py) and the rights of
@@ -24,8 +24,8 @@
 #
 # THE DECISION (decide) is ONE TRANSACTION, whatever it is:
 #   1. the request is TAKEN -- DELETE ... RETURNING of the row alive: once,
-#      ever; a second POST of the same session finds nothing and decides
-#      nothing;
+#      ever; a second decision of the same session finds nothing and
+#      decides nothing;
 #   2. the session is deleted -- its request is spent;
 #   3. allowed, the person active, rights left: the code's row (its
 #      foreign key takes KEY SHARE on the person's row).
@@ -33,6 +33,9 @@
 # by the database's CHECK), or no right left: no code, and the client is told
 # access_denied -- the client is known, so every refusal after it goes to
 # its redirect_uri (the form, section 5 item 1).
+#
+# It is taken on GET /consent/go, not on the form's POST (app/auth.py
+# consent_decided_route says why); the POST decides nothing.
 #
 # THE LOCK ORDER of the decision: the request's row (the DELETE), then the
 # session's row (the DELETE), then the person's row in KEY SHARE (the code's

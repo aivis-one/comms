@@ -68,6 +68,7 @@ from tests.conftest import SUITE_ROLE_PASSWORD, bring_the_role_to_its_form
 from tests.helpers import owner_session_factory, upsert_snapshot
 from tests.test_login_letter import _profile_dir
 from tests.test_oauth_authorize import _CHALLENGE, _door
+from tests.test_oauth_consent import _next
 
 _REPO = Path(__file__).resolve().parents[1]
 _ISSUER = "https://auth.unit.example/"
@@ -137,6 +138,7 @@ def _application() -> FastAPI:
         ("/signin/email/code", auth.signin_code_route, "POST"),
         ("/consent", auth.consent_route, "GET"),
         ("/consent", auth.consent_decided_route, "POST"),
+        ("/consent/go", auth.consent_go_route, "GET"),
         ("/token", auth.token_route, "POST"),
         ("/revoke", auth.revoke_route, "POST"),
     ):
@@ -212,9 +214,11 @@ async def test_the_whole_door_as_the_role(monkeypatch: pytest.MonkeyPatch) -> No
         assert signed.status_code == 302, signed.text
         consent = await browser.get("/consent")
         assert consent.status_code == 200, consent.text
-        decided = await browser.post("/consent", data={
+        between = await browser.post("/consent", data={
             "form": _form(consent.text), "decision": "allow", "right": "read",
         })
+        assert between.status_code == 200, between.text
+        decided = await browser.get(_next(between))
         assert decided.status_code == 302, decided.text
         (code,) = parse_qs(urlsplit(decided.headers["location"]).query)["code"]
         given = await browser.post("/token", data={

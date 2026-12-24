@@ -14,17 +14,19 @@ a code kept as itself (Mc4), a second POST that gives a second code (Mc5),
 an inactive person given a code (Mc6), the state not given back (Mc7), a
 denial that gives a code (Mc8), the session kept after the decision (Mc9),
 the purge of a code alive (Mc10), the form held to 8 fields whatever the
-profile (Mc11), to 4096 bytes whatever the profile (Mc11b), a loopback
-client's policy without its own origin (Mc12), with another client's
-(Mc12b), without its port (Mc12c), the policy without https: (Mc13), with
-the sign-in's Telegram (Mc14), a decided or dead request told as a client
-not recognized (Mc15), a form without the cookie told so (Mc16), a cookie
-beyond ASCII that breaks the form's check (Mc17), a request gone under a
-session alive told as a client not recognized (Mc18).
+profile (Mc11), to 4096 bytes whatever the profile (Mc11b), the policy of
+the consent's form past comms itself (Mc12), a decided or dead request
+told as a client not recognized (Mc15), a form without the cookie told so
+(Mc16), a cookie beyond ASCII that breaks the form's check (Mc17), a
+request gone under a session alive told as a client not recognized (Mc18),
+the code given to the POST (Mc19), the POST answered by a redirect (Mc20),
+/consent/go taken without the session's form token (Mc21), the rights shown
+lost on the way to it (Mc22), a denial lost on the way (Mc23).
 """
 
 import asyncio
 import hashlib
+import html
 import re
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
@@ -58,13 +60,20 @@ _CALLBACK = "https://client.unit.example/cb?keep=1"
 _LOGO = "https://client.unit.example/logo.png"
 _REQUEST = "R" * 43
 # Two roles of different rights: `user` reads and writes the diary, `admin`
-# reads and exports.
+# reads and exports. Every right has its text: without one the door shows no
+# page (app/profile/oauth.py consent_texts_missing).
 _DOOR = OAuthDoor(
     grants=OAuthGrants(
         scopes=("read", "diary:write", "export"),
         roles={"user": ("read", "diary:write"), "admin": ("read", "export")},
     ),
-    texts={language: _texts(language) for language in ("en", "ru")},
+    texts={
+        language: OAuthTexts(
+            page=_texts(language).page,
+            scopes={**_texts(language).scopes, "export": f"{language} may export"},
+        )
+        for language in ("en", "ru")
+    },
     page=None,
 )
 
@@ -89,6 +98,7 @@ def _application() -> FastAPI:
     application.add_api_route(
         "/consent", auth.consent_decided_route, methods=["POST"],
     )
+    application.add_api_route("/consent/go", auth.consent_go_route, methods=["GET"])
     return application
 
 
@@ -189,6 +199,15 @@ def _begin_again(answer: Response, language: str) -> None:
     assert "code=" not in answer.text
 
 
+def _go(token: str, decision: str, rights: list[str]) -> str:
+    """The address of /consent/go of a decision, as the page between
+    gives it."""
+    return "/consent/go?" + urlencode([
+        ("form", form_token(token)), ("decision", decision),
+        *[("right", right) for right in rights],
+    ])
+
+
 def _shown(page: Response) -> list[str]:
     return re.findall(r'name="right" value="([^"]+)"', page.text)
 
@@ -202,6 +221,32 @@ async def _post(
         ("decision", decision), *[("right", right) for right in rights],
     ]
     return await _send(browser, data)
+
+
+def _next(page: Response) -> str:
+    """Where the page between sends the browser: the address of its one
+    refresh, at once -- a page with no form and no link, so nothing on it
+    can be pressed."""
+    assert page.status_code == 200, page.text
+    assert "location" not in page.headers
+    for pressed in ("<form", "<button", "<a ", "<input"):
+        assert pressed not in page.text
+    (content,) = re.findall(
+        r'<meta http-equiv="refresh" content="([^"]*)">', page.text,
+    )
+    seconds, _, address = html.unescape(content).partition(";url=")
+    assert seconds == "0"
+    return address
+
+
+async def _decide(
+    browser: AsyncClient, token: str, decision: str, rights: list[str],
+) -> Response:
+    """The decision as a browser makes it: the form, then the page between
+    followed."""
+    return await browser.get(
+        _next(await _post(browser, token, decision, rights)),
+    )
 
 
 async def _send(browser: AsyncClient, data: list[tuple[str, str]]) -> Response:
@@ -248,7 +293,7 @@ class TestThePage:
 
     async def test_nothing_to_grant(self, browser: AsyncClient) -> None:
         """No right of the request among the person's: the brand's word,
-        Deny alone, no right to post -- and Deny goes to the client too."""
+        Deny alone, no right to post."""
         await _client()
         await _signed_in(browser, scopes=("export",))
         page = await browser.get("/consent")
@@ -256,7 +301,7 @@ class TestThePage:
         assert "ru nothing_to_grant" in page.text
         assert 'value="deny"' in page.text and 'value="allow"' not in page.text
         assert _shown(page) == []
-        assert _form_action(page) == {"'self'", "https:"}
+        assert _form_action(page) == {"'self'"}
 
     @pytest.mark.parametrize("given", ["no-cookie", "unknown", "dead-session"])
     async def test_no_session_no_page(
@@ -294,6 +339,7 @@ class TestThePage:
             await session.commit()
         _begin_again(await browser.get("/consent"), "ru")
         _begin_again(await _post(browser, token, "allow", ["read"]), "ru")
+        _begin_again(await browser.get(_go(token, "allow", ["read"])), "ru")
         assert await _codes() == []
 
     async def test_a_person_no_longer_active(self, browser: AsyncClient) -> None:
@@ -324,34 +370,24 @@ class TestThePage:
 
 
 class TestWhereTheFormEnds:
-    """The page's `form-action`, which a browser holds the redirect after
-    the form to as well: read of the answer, whole -- the tests' client
-    enforces no policy."""
-
-    async def test_an_https_client(self, browser: AsyncClient) -> None:
-        """Mc13, Mc14. comms itself and any https address: the client's
-        redirect_uri, and where the client sends the browser from it. It
-        named comms and Telegram alone, and no Allow reached a client."""
+    @pytest.mark.parametrize("uri", [
+        "https://client.unit.example/cb", "http://localhost:53682/cb",
+        "http://[::1]:53682/cb",
+    ])
+    async def test_at_comms_itself(self, browser: AsyncClient, uri: str) -> None:
+        """Mc12. The page's `form-action` -- read of the answer: the tests'
+        client enforces no policy -- lets the form end at comms alone,
+        whatever the client: the form is answered by a page, and the client
+        is reached from that one. It named any https address and a loopback
+        client's origin while the form's own redirects led to the client."""
         await _client()
-        await _signed_in(browser)
+        _, token = await _signed_in(browser, redirect_uri=uri)
         page = await browser.get("/consent")
         assert page.status_code == 200
-        assert _form_action(page) == {"'self'", "https:"}
-
-    async def test_a_loopback_client(self, browser: AsyncClient) -> None:
-        """Mc12, Mc12b, Mc12c. A client on the person's machine: its own
-        origin besides, with its port -- of two requests alive at once,
-        each page names its own."""
-        await _client()
-        for request, uri, origin in (
-            ("A" * 43, "http://localhost:53682/cb?x=1", "http://localhost:53682"),
-            ("B" * 43, "http://127.0.0.1:8080/cb", "http://127.0.0.1:8080"),
-            ("C" * 43, "http://localhost/cb", "http://localhost"),
-        ):
-            await _signed_in(browser, redirect_uri=uri, request=request)
-            page = await browser.get("/consent")
-            assert page.status_code == 200
-            assert _form_action(page) == {"'self'", "https:", origin}
+        assert _form_action(page) == {"'self'"}
+        answer = await _decide(browser, token, "allow", _shown(page))
+        assert answer.status_code == 302
+        assert answer.headers["location"].startswith(f"{uri}?code=")
 
 
 # ---------------------------------------------------------------------------
@@ -370,7 +406,7 @@ class TestTheDecision:
         the state; kept as its SHA-256, with what it was given for, for 60
         seconds; the request and the session spent."""
         rid, token = await _signed_in(browser)
-        answer = await _post(browser, token, "allow", ["read", "diary:write"])
+        answer = await _decide(browser, token, "allow", ["read", "diary:write"])
         back = _back(answer)
         (code,) = back["code"]
         assert back["state"] == ["s-1"] and set(back) == {"code", "state"}
@@ -390,7 +426,7 @@ class TestTheDecision:
         """Mc8, Mc9. access_denied and the state; no code; the request and
         the session spent."""
         _, token = await _signed_in(browser)
-        back = _back(await _post(browser, token, "deny", ["read"]))
+        back = _back(await _decide(browser, token, "deny", ["read"]))
         assert back["error"] == ["access_denied"] and back["state"] == ["s-1"]
         assert back["error_description"][0].isascii()
         assert await _codes() == []
@@ -400,19 +436,19 @@ class TestTheDecision:
     async def test_no_state_none_given_back(self, browser: AsyncClient) -> None:
         """Mc7, the pair."""
         _, token = await _signed_in(browser, state=None)
-        back = _back(await _post(browser, token, "allow", ["read"]))
+        back = _back(await _decide(browser, token, "allow", ["read"]))
         assert set(back) == {"code"}
 
     async def test_never_more_than_the_roles(self, browser: AsyncClient) -> None:
         """Mc2. A right the form adds beyond the person's roles is not
         granted, though the request asked it."""
         _, token = await _signed_in(browser, scopes=("read", "export"))
-        _back(await _post(browser, token, "allow", ["read", "export"]))
+        _back(await _decide(browser, token, "allow", ["read", "export"]))
         (row,) = await _codes()
         assert row.scopes == ["read"]
 
     async def test_never_more_than_shown(self, browser: AsyncClient) -> None:
-        """Mc2b. A role that gained a right after the page was shown gives
+        """Mc2b, Mc22. A role that gained a right after the page was shown gives
         it not: only what was shown is granted."""
         rid, token = await _signed_in(browser, scopes=("read", "export"))
         page = await browser.get("/consent")
@@ -425,14 +461,15 @@ class TestTheDecision:
                 "roles": ("user", "admin"),
             })
             await session.commit()
-        _back(await _post(browser, token, "allow", shown))
+        _back(await _decide(browser, token, "allow", shown))
         (row,) = await _codes()
         assert row.scopes == ["read"]
 
     async def test_a_right_lost_meanwhile(self, browser: AsyncClient) -> None:
-        """A role lost after the page was shown: what is left is granted;
+        """A role lost after the form was posted: what is left is granted;
         nothing left -- access_denied, no code."""
         rid, token = await _signed_in(browser, scopes=("diary:write",))
+        way = _next(await _post(browser, token, "allow", ["diary:write"]))
         async with owner_session_factory()() as session:
             await upsert_snapshot(session, **{
                 "recipient_id": rid, "telegram_id": None, "email": None,
@@ -440,7 +477,7 @@ class TestTheDecision:
                 "roles": ("admin",),
             })
             await session.commit()
-        back = _back(await _post(browser, token, "allow", ["diary:write"]))
+        back = _back(await browser.get(way))
         assert back["error"] == ["access_denied"]
         assert await _codes() == []
 
@@ -455,39 +492,68 @@ class TestTheDecision:
                 "roles": ("user",),
             })
             await session.commit()
-        back = _back(await _post(browser, token, "allow", ["read"]))
+        back = _back(await _decide(browser, token, "allow", ["read"]))
         assert back["error"] == ["access_denied"] and back["state"] == ["s-1"]
         assert await _codes() == []
 
     @pytest.mark.parametrize("decision", ["allow", "deny"])
+    async def test_the_button_pressed_twice(
+        self, browser: AsyncClient, decision: str,
+    ) -> None:
+        """Mc19, Mc20, Mc23. The form posted twice before its answer came
+        -- a double click --: both are answered by the page between, and
+        nothing is decided yet; the browser follows the last one, once --
+        the decision reaches the client. The POST gave the code itself: the
+        second one cancelled the way of the first in the browser, was
+        refused, and the code was lost."""
+        await _client()
+        _, token = await _signed_in(browser)
+        first = await _post(browser, token, decision, ["read"])
+        second = await _post(browser, token, decision, ["read"])
+        assert _next(first) == _next(second) == _go(token, decision, ["read"])
+        assert "<h1>ru consent_heading Unit Client</h1>" in second.text
+        assert "set-cookie" not in second.headers
+        assert await _codes() == []
+        assert len(await _rows("oauth_authorization_requests")) == 1
+        assert len(await _rows("oauth_sessions")) == 1
+        back = _back(await browser.get(_next(second)))
+        assert ("code" in back) is (decision == "allow")
+        assert len(await _codes()) == (1 if decision == "allow" else 0)
+
+    @pytest.mark.parametrize("step", ["form", "go"])
     @pytest.mark.parametrize("cookie", ["gone", "kept"])
     async def test_once(
-        self, browser: AsyncClient, decision: str, cookie: str,
+        self, browser: AsyncClient, step: str, cookie: str,
     ) -> None:
-        """Mc5, Mc15, Mc16. A second POST of the same form after the
-        decision: the page to begin again, no second code. As a browser
-        sends it -- the answer to the first took the cookie away -- and with
-        the cookie, sent before that answer came. It was a 400 that the
-        client is not recognized."""
+        """Mc5, Mc15, Mc16. After the decision the form posted again, or
+        the page of the way opened again: the page to begin again, no
+        second code. As a browser sends it -- the answer that decided took
+        the cookie away -- and with the cookie, sent before that answer
+        came."""
         _, token = await _signed_in(browser)
-        _back(await _post(browser, token, decision, ["read"]))
-        codes = len(await _codes())
-        assert codes == (1 if decision == "allow" else 0)
+        _back(await _decide(browser, token, "allow", ["read"]))
+        assert len(await _codes()) == 1
         if cookie == "kept":
             browser.cookies.set(SESSION_COOKIE, token, domain="auth.unit.example")
         else:
             assert SESSION_COOKIE not in browser.cookies
-        _begin_again(await _post(browser, token, "allow", ["read"]), "en")
-        assert len(await _codes()) == codes
+        again = (
+            await _post(browser, token, "allow", ["read"]) if step == "form"
+            else await browser.get(_go(token, "allow", ["read"]))
+        )
+        _begin_again(again, "en")
+        assert len(await _codes()) == 1
 
+    @pytest.mark.parametrize("step", ["form", "go"])
     @pytest.mark.parametrize("given", ["none", "other", "no-cookie", "decision"])
     async def test_the_session_s_form_token(
-        self, browser: AsyncClient, given: str,
+        self, browser: AsyncClient, step: str, given: str,
     ) -> None:
-        """Mc1, Mc16: the form of another site -- or none -- is refused and
-        nothing is spent. Without the cookie, which a form of another site
-        comes without, it is told as a request decided: comms cannot tell
-        the two apart, and neither decides anything."""
+        """Mc1, Mc16, Mc21: the form of another site -- or none --, and its
+        link to the way itself, are refused and nothing is spent. Without
+        the cookie, which a form of another site comes without, it is told
+        as a request decided: comms cannot tell the two apart, and neither
+        decides anything."""
         _, token = await _signed_in(browser)
         data: list[tuple[str, str]] = [
             ("form", form_token(token)), ("decision", "allow"), ("right", "read"),
@@ -500,7 +566,10 @@ class TestTheDecision:
             data[1] = ("decision", "maybe")
         else:
             browser.cookies.clear()
-        answer = await _send(browser, data)
+        answer = (
+            await _send(browser, data) if step == "form"
+            else await browser.get(f"/consent/go?{urlencode(data)}")
+        )
         if given == "no-cookie":
             _begin_again(answer, "en")
         else:
@@ -606,7 +675,7 @@ class TestManyRights:
         _, token = await _signed_in(browser, scopes=door.grants.scopes)
         shown = _shown(await browser.get("/consent"))
         assert shown == sorted(door.grants.scopes)
-        answer = await _post(browser, token, decision, shown)
+        answer = await _decide(browser, token, decision, shown)
         back = _back(answer)
         if decision == "allow":
             (row,) = await _codes()
@@ -626,7 +695,7 @@ class TestManyRights:
         over = await _post(browser, token, "allow", [*rights, rights[0]])
         assert over.status_code == 400
         assert await _codes() == []
-        assert (await _post(browser, token, "allow", rights)).status_code == 302
+        assert (await _decide(browser, token, "allow", rights)).status_code == 302
 
 
 # ---------------------------------------------------------------------------

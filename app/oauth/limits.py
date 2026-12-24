@@ -47,7 +47,7 @@ from app.core.addresses import client_address_key
 REQUESTS = 20
 WINDOW_SECONDS = 600.0
 # The steps of the sign-in (app/oauth/signin.py), a limit of their own --
-# every page and form of it, 3 to 6 for a whole sign-in: 30 in 10 minutes
+# every page and form of it, 6 for a whole sign-in: 30 in 10 minutes
 # from one address (O-6b, the dispatcher's gate).
 SIGNIN_STEPS = 30
 # /token and /revoke together (O-8, the dispatcher's gate): 600 in 10

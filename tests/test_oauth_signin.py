@@ -17,7 +17,10 @@ breaks itself (Ms6), the one key of an address not by /64 (Ms7, in
 tests/test_oauth_authorize.py and tests/test_login_codes.py too),
 Telegram's state not held to the cookie (Ms8), the first of two people
 taken (Ms9), the address found without the rule of a code (Ms10), a cookie
-without one of its flags (Ms11), a forgotten person signed in (Ms12).
+without one of its flags (Ms11), a forgotten person signed in (Ms12), a
+sign-in finished or past its time told as a client not recognized: without
+the cookie (Ms13), with the cookie of a code taken (Ms14), of a request
+dead (Ms15), on the first page (Ms16), on Telegram's return (Ms17, Ms17b).
 """
 
 import asyncio
@@ -203,6 +206,17 @@ def _set_cookie(answer: Response, name: str) -> str:
     return line
 
 
+def _begin_again(answer: Response, status: int = 410) -> None:
+    """The page of a sign-in finished already, past its time or not
+    completed: the brand's word to try again, not that the client is not
+    recognized; nobody signed in by it."""
+    assert answer.status_code == status, answer.text
+    assert "en signin_retry" in answer.text
+    assert "client_error" not in answer.text
+    assert "<form" not in answer.text
+    assert "location" not in answer.headers
+
+
 # ---------------------------------------------------------------------------
 # the first page
 # ---------------------------------------------------------------------------
@@ -213,16 +227,17 @@ class TestTheFirstPage:
     async def test_no_request_alive_no_sign_in(
         self, browser: AsyncClient, request_token: str | None,
     ) -> None:
-        """Ms4: a request never kept, or of another form: comms' page, no
-        cookie."""
+        """Ms4, Ms16: a request never kept, or of another form: the page to
+        begin again, no cookie -- it was a 400 that the client is not
+        recognized."""
         params = {} if request_token is None else {"request": request_token}
         answer = await browser.get("/signin", params=params)
-        assert answer.status_code == 400
-        assert "<code>invalid_request</code>" in answer.text
+        _begin_again(answer)
         assert "set-cookie" not in answer.headers
 
     async def test_a_dead_request_is_not_read(self, browser: AsyncClient) -> None:
-        """Ms4: the request past its time, not yet purged."""
+        """Ms4, Ms16: the request past its time, not yet purged: the page
+        to begin again (was a 400, as above)."""
         request = await _request()
         async with owner_session_factory()() as session:
             await session.execute(text(
@@ -231,8 +246,7 @@ class TestTheFirstPage:
                 " expires_at = now() - interval '1 minute'",
             ))
             await session.commit()
-        answer = await browser.get("/signin", params={"request": request})
-        assert answer.status_code == 400
+        _begin_again(await browser.get("/signin", params={"request": request}))
 
     async def test_the_sign_ins_and_the_cookie(self, browser: AsyncClient) -> None:
         """Ms11. Both sign-ins on: their forms, the browser's form token;
@@ -280,8 +294,10 @@ class TestTheFormToken:
     async def test_refused_without_the_browsers_token(
         self, browser: AsyncClient, path: str, given: str,
     ) -> None:
-        """Ms1: a form whose token is not the cookie's -- a forged request
-        of another site -- is refused, and nothing is started."""
+        """Ms1, Ms13: a form whose token is not the cookie's -- a forged
+        request of another site -- is refused, and nothing is started.
+        Without the cookie it is told as a sign-in finished: comms cannot
+        tell the two apart, and neither starts anything."""
         _, form = await _signin(browser)
         data: dict[str, str] = {"address": _ADDRESS}
         if given == "other":
@@ -290,8 +306,11 @@ class TestTheFormToken:
             data["form"] = form
             browser.cookies.clear()
         answer = await browser.post(path, data=data)
-        assert answer.status_code == 400
-        assert "<code>invalid_request</code>" in answer.text
+        if given == "no-cookie":
+            _begin_again(answer)
+        else:
+            assert answer.status_code == 400
+            assert "<code>invalid_request</code>" in answer.text
         assert _CODES == []
         async with owner_session_factory()() as session:
             started = await session.scalar(text(
@@ -390,22 +409,36 @@ class TestTheCode:
         )
         assert answer.status_code == 302
 
-    async def test_a_code_taken_is_not_taken_again(self, browser: AsyncClient) -> None:
+    @pytest.mark.parametrize("cookie", ["gone", "kept"])
+    async def test_a_code_taken_is_not_taken_again(
+        self, browser: AsyncClient, cookie: str,
+    ) -> None:
+        """Ms13, Ms14. The form of the code posted again after the sign-in
+        -- as a browser sends it, the cookie taken away by the answer, and
+        with the cookie, sent before that answer came: the page to begin
+        again, one session. It was a 400 that the client is not
+        recognized."""
         await _person(email=_ADDRESS)
         _, form = await _signin(browser)
         await browser.post("/signin/email", data={"form": form, "address": _ADDRESS})
         code = _CODES[-1]
-        cookie = browser.cookies.get(SIGNIN_COOKIE)
-        await browser.post("/signin/email/code", data={"form": form, "code": code})
-        browser.cookies.set(SIGNIN_COOKIE, cookie, domain="auth.unit.example")
+        value = browser.cookies.get(SIGNIN_COOKIE)
+        signed = await browser.post(
+            "/signin/email/code", data={"form": form, "code": code},
+        )
+        assert signed.status_code == 302
+        assert SIGNIN_COOKIE not in browser.cookies
+        if cookie == "kept":
+            browser.cookies.set(SIGNIN_COOKIE, value, domain="auth.unit.example")
         again = await browser.post(
             "/signin/email/code", data={"form": form, "code": code},
         )
-        assert again.status_code == 400
+        _begin_again(again)
         assert len(await _sessions()) == 1
 
     async def test_the_request_died_meanwhile(self, browser: AsyncClient) -> None:
-        """Ms4: no session for a request that died before the code."""
+        """Ms4, Ms15: no session for a request that died before the code;
+        the page to begin again."""
         await _person(email=_ADDRESS)
         _, form = await _signin(browser)
         await browser.post("/signin/email", data={"form": form, "address": _ADDRESS})
@@ -419,7 +452,7 @@ class TestTheCode:
         answer = await browser.post(
             "/signin/email/code", data={"form": form, "code": _CODES[-1]},
         )
-        assert answer.status_code == 400
+        _begin_again(answer)
         assert await _sessions() == []
 
 
@@ -522,7 +555,11 @@ class TestTelegram:
     async def test_the_state_is_the_cookies(
         self, browser: AsyncClient, monkeypatch: pytest.MonkeyPatch, given: str,
     ) -> None:
-        """Ms8: Telegram's return is held to the state of this browser."""
+        """Ms8, Ms17: Telegram's return is held to the state of this
+        browser. Another state is refused as a forged one; without the
+        cookie -- the sign-in finished, the page opened again -- and without
+        a code -- the person refused at Telegram -- the page to begin
+        again."""
         await _person(telegram_id=_TELEGRAM_ID)
         state = await self._sent_to_telegram(browser)
         called: list[str] = []
@@ -542,27 +579,37 @@ class TestTelegram:
         else:
             browser.cookies.clear()
         answer = await browser.get("/signin/telegram/return", params=params)
-        assert answer.status_code == 400
+        if given in ("no-cookie", "no-code"):
+            _begin_again(answer)
+        else:
+            assert answer.status_code == 400
         assert called == [] and await _sessions() == []
 
     @pytest.mark.parametrize(("refusal", "status"), [
-        (Refusal.LOGIN_EXPIRED, 400), (Refusal.PROVIDER_UNAVAILABLE, 502),
+        (Refusal.LOGIN_EXPIRED, 410), (Refusal.LOGIN_REPLAYED, 410),
+        (Refusal.PROVIDER_UNAVAILABLE, 502),
     ])
     async def test_refused_by_the_sign_in(
         self, browser: AsyncClient, monkeypatch: pytest.MonkeyPatch,
         refusal: Refusal, status: int,
     ) -> None:
+        """Ms17b. The page to begin again; the class of the refusal is in
+        the log -- the page named it, under a text that the client is not
+        recognized."""
         state = await self._sent_to_telegram(browser)
 
         async def complete(*_: Any, **__: Any) -> SignInRefused:
             return SignInRefused(refusal, "word", 503)
 
         monkeypatch.setattr(auth, "complete_sign_in", complete)
-        answer = await browser.get(
-            "/signin/telegram/return", params={"state": state, "code": "c"},
-        )
-        assert answer.status_code == status
-        assert f"<code>{refusal.value}</code>" in answer.text
+        with capture_logs() as logs:
+            answer = await browser.get(
+                "/signin/telegram/return", params={"state": state, "code": "c"},
+            )
+        _begin_again(answer, status)
+        assert [line["reason"] for line in logs if "reason" in line] == [
+            refusal.value,
+        ]
 
     async def test_an_inactive_person(
         self, browser: AsyncClient, monkeypatch: pytest.MonkeyPatch,
@@ -603,7 +650,7 @@ class TestTheLimit:
         assert 1 <= int(answer.headers["retry-after"]) <= 600
         assert _CODES == []
         async with _browser("203.0.113.8") as other:
-            assert (await other.get("/signin")).status_code == 400
+            assert (await other.get("/signin")).status_code == 410
 
 
 class TestTheOneHandler:

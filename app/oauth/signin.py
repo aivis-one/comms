@@ -84,6 +84,9 @@ TOKEN_BYTES = 32
 _TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 # Where the person goes once signed in (O-7).
 CONSENT_PATH = "/consent"
+# Where the page that answers the consent's form sends the browser: the
+# decision is taken there (app/auth.py consent_go_route).
+CONSENT_GO_PATH = "/consent/go"
 # Where Telegram sends the browser back: the address the bot's Allowed URLs
 # must name, `<issuer>/signin/telegram/return`.
 TELEGRAM_RETURN_PATH = "/signin/telegram/return"

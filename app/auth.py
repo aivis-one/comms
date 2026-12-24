@@ -52,14 +52,31 @@
 # alive, its request alive, the person active -- shows the client by its
 # document's name and logo and the rights to grant, in the person's
 # language; none, the brand's word that there is nothing, and Deny. POST
-# /consent, held to the session's form token, decides in one transaction:
-# the request taken once, the session ended, and a code of authorization
-# with the rights granted -- or access_denied -- to the client's
-# redirect_uri, where the page's policy lets the browser follow
-# (app/oauth/page.py consent_page_headers). A request decided already or
-# past its time is 410 on both, the brand's word to try again (_over):
-# never the first answer again -- of the code only its SHA-256 is kept.
-# Each step is held to the sign-in's limit.
+# /consent, held to the session's form token, decides nothing: it answers
+# with a page that sends the browser on to GET /consent/go, the decision,
+# the rights shown and the form token in its address. That one, held to the
+# token again, decides in one transaction: the request taken once, the
+# session ended, and a code of authorization with the rights granted -- or
+# access_denied -- to the client's redirect_uri. TWO STEPS, because a
+# button may be pressed twice: a browser drops the way it is on for the
+# second press for as long as the page of the buttons is there, and what
+# was decided on that way is lost with it. The page between has nothing to
+# press, and the decision is taken only from it. (A redirect in its place
+# leaves the buttons there until the client's page comes.)
+#
+# FINISHED ALREADY, OR PAST ITS TIME: a step of the sign-in or of the
+# consent whose cookie, request, session, code or attempt is gone is 410,
+# the brand's word to try again (_over) -- never the first answer again:
+# of a code only its SHA-256 is kept. The word that the client is not
+# recognized (_page) stays for a form that is not one, or is another
+# browser's. Each step is held to the sign-in's limit.
+#
+# NO TEXTS OF THE CONSENT, NO PAGES: when the brand's texts lack one of the
+# consent's in the default language (app/profile/oauth.py
+# consent_texts_missing), /authorize, /signin and /consent with all under
+# them are 404, as with the option off, and the start says it, one line of
+# an error. The metadata, the keys, /token and /revoke show no page and
+# serve on: the connections given before live.
 #
 # THE TOKENS (O-8, app/oauth/tokens.py): POST /token exchanges a code
 # (authorization_code) or refreshes a connection (refresh_token); POST
@@ -125,7 +142,7 @@ import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from typing import Any
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 import structlog
 from fastapi import FastAPI, Request
@@ -169,7 +186,7 @@ from app.oauth.authorize import (
     RequestNotKept,
     authorize,
 )
-from app.oauth.cimd import Client
+from app.oauth.cimd import Client, NotAClient
 from app.oauth.consent import (
     LiveSession,
     asked,
@@ -190,6 +207,7 @@ from app.oauth.keys import (
 from app.oauth.limits import SIGNIN_STEPS, TOKEN_CALLS, AddressLimit
 from app.oauth.page import (
     ALLOW,
+    CONSENT_PAGE_HEADERS,
     DECISION_FIELD,
     DENY,
     FORM_FIELD,
@@ -199,13 +217,14 @@ from app.oauth.page import (
     choose_content,
     code_content,
     consent_content,
-    consent_page_headers,
     draw_page,
     error_content,
     page_language,
     text_content,
+    way_content,
 )
 from app.oauth.signin import (
+    CONSENT_GO_PATH,
     CONSENT_PATH,
     SESSION_COOKIE,
     SESSION_LIFETIME,
@@ -223,7 +242,7 @@ from app.oauth.signin import (
 )
 from app.oauth.tokens import INVALID_SCOPE, Issued, exchange, refresh, revoke
 from app.profile.loader import install_profile_from_settings
-from app.profile.oauth import OAuthDoor
+from app.profile.oauth import OAuthDoor, consent_texts_missing
 from app.profile.registry import registry
 
 logger = structlog.get_logger()
@@ -259,6 +278,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     if settings.oauth_enabled == "true":
         set_process_role(ProcessRole.AUTH)
         install_profile_from_settings()
+        missing = consent_texts_missing(_door(), settings.default_language)
+        if missing:
+            logger.error(
+                "oauth_pages_closed", language=settings.default_language,
+                missing=missing,
+            )
         await refuse_foreign_schema()
         await ensure_keys()
         keeper = asyncio.create_task(keep_the_keys())
@@ -331,6 +356,16 @@ def _door() -> OAuthDoor:
     return door
 
 
+def _door_of_pages() -> OAuthDoor:
+    """The door, for an address that shows a page or leads to one: the path
+    unknown, as with the option off, when the consent lacks its texts (the
+    header)."""
+    door = _door()
+    if consent_texts_missing(door, settings.default_language):
+        raise StarletteHTTPException(status_code=404)
+    return door
+
+
 async def metadata() -> dict[str, Any]:
     """The metadata of the authorization server (the header)."""
     issuer = _issuer()
@@ -388,6 +423,12 @@ def _page(
     )
 
 
+def _over(door: OAuthDoor, language: str, status: int = 410) -> HTMLResponse:
+    """The page of a step finished already, past its time or not completed
+    (the header): the brand's word to try again."""
+    return _drawn(door, language, status, text_content(door, language, "signin_retry"))
+
+
 def _redirect(location: str) -> RedirectResponse:
     return RedirectResponse(
         location, status_code=302,
@@ -399,7 +440,7 @@ def _redirect(location: str) -> RedirectResponse:
 
 async def authorize_route(request: Request) -> Response:
     """GET /authorize (the header): the limit, then the request."""
-    door = _door()
+    door = _door_of_pages()
     host = request.client.host if request.client is not None else None
     wait = LIMIT.call(host, time.monotonic())
     if wait is not None:
@@ -531,30 +572,34 @@ async def _form_step(
     request: Request, door: OAuthDoor,
 ) -> tuple[SignInCookie, list[tuple[str, str]]] | Response:
     """A form of the sign-in: the limit, the browser's cookie, the form's
-    token -- the cookie's, else refused --, the request alive."""
+    token -- the cookie's, else refused --, the request alive. No cookie
+    -- the sign-in finished takes it away -- or the request gone: over
+    (_over)."""
     held = _held(request, door)
     if held is not None:
         return held
     fields = await _form_fields(request)
-    cookie = SignInCookie.read(request.cookies.get(SIGNIN_COOKIE))
-    if (
-        fields is None or cookie is None
-        or not cookie.holds_form(_single(fields, FORM_FIELD))
-        or await live_request(cookie.request) is None
-    ):
+    if fields is None:
         return _page(request, door, 400, _REFUSED, "")
+    cookie = SignInCookie.read(request.cookies.get(SIGNIN_COOKIE))
+    if cookie is None:
+        return _over(door, _language(request))
+    if not cookie.holds_form(_single(fields, FORM_FIELD)):
+        return _page(request, door, 400, _REFUSED, "")
+    if await live_request(cookie.request) is None:
+        return _over(door, _language(request))
     return cookie, fields
 
 
 async def signin_route(request: Request) -> Response:
     """GET /signin?request=<token>: the sign-ins on, for a request alive."""
-    door = _door()
+    door = _door_of_pages()
     held = _held(request, door)
     if held is not None:
         return held
     token = _single(list(request.query_params.multi_items()), "request")
     if await live_request(token) is None:
-        return _page(request, door, 400, _REFUSED, "")
+        return _over(door, _language(request))
     assert token is not None
     cookie = SignInCookie(request=token, form=new_token())
     language = _language(request)
@@ -599,7 +644,7 @@ async def _signed_in(
     )
     if token is None:
         logger.info("oauth_signin_refused", provider=provider, reason="request_dead")
-        return _page(request, door, 400, _REFUSED, "")
+        return _over(door, language)
     logger.info("oauth_signin_completed", provider=provider)
     sent = _redirect(f"{_issuer()}{CONSENT_PATH}")
     _no_cookie(sent, SIGNIN_COOKIE)
@@ -610,7 +655,7 @@ async def _signed_in(
 async def signin_telegram_route(request: Request) -> Response:
     """POST /signin/telegram: an attempt of Telegram's sign-in, the browser
     sent to Telegram with its state in the cookie."""
-    door = _door()
+    door = _door_of_pages()
     step = await _form_step(request, door)
     if isinstance(step, Response):
         return step
@@ -632,8 +677,12 @@ async def signin_telegram_route(request: Request) -> Response:
 
 async def signin_telegram_return_route(request: Request) -> Response:
     """GET /signin/telegram/return: Telegram's code for the cookie's
-    state -- the sign-in completed as comms-app completes it."""
-    door = _door()
+    state -- the sign-in completed as comms-app completes it. No cookie
+    (finished already), no code (the person refused at Telegram) or a
+    sign-in not completed: the word to try again (_over), the class of the
+    refusal in the log; a state not the cookie's is refused as a forged
+    one."""
+    door = _door_of_pages()
     held = _held(request, door)
     if held is not None:
         return held
@@ -642,7 +691,9 @@ async def signin_telegram_return_route(request: Request) -> Response:
     cookie = SignInCookie.read(request.cookies.get(SIGNIN_COOKIE))
     if cookie is None or not cookie.holds_attempt(state) or not code:
         logger.info("oauth_signin_refused", provider="telegram", reason="not_bound")
-        return _page(request, door, 400, _REFUSED, "")
+        if cookie is not None and not cookie.holds_attempt(state):
+            return _page(request, door, 400, _REFUSED, "")
+        return _over(door, _language(request))
     assert state is not None
     outcome = await complete_sign_in(
         state, code, client_id=settings.telegram_bot_id,
@@ -653,9 +704,8 @@ async def signin_telegram_return_route(request: Request) -> Response:
             "oauth_signin_refused", provider="telegram",
             reason=outcome.refusal.value, telegram_status=outcome.telegram_status,
         )
-        return _page(
-            request, door, _STATUS_OF.get(outcome.refusal, 400),
-            outcome.refusal.value, "",
+        return _over(
+            door, _language(request), _STATUS_OF.get(outcome.refusal, 410),
         )
     found = await person_by_telegram(outcome.identity.telegram_id)
     return await _signed_in(request, door, cookie, found, "telegram")
@@ -667,7 +717,7 @@ async def signin_email_route(request: Request) -> Response:
     letter has no text (letter_ready) -- read and held as every form of the
     sign-in -- is answered as the path unknown, as with the option off: no
     page offers it (signin_route), no code is started."""
-    door = _door()
+    door = _door_of_pages()
     step = await _form_step(request, door)
     if isinstance(step, Response):
         return step
@@ -707,7 +757,7 @@ async def signin_email_route(request: Request) -> Response:
 
 async def signin_code_route(request: Request) -> Response:
     """POST /signin/email/code: the code checked as comms-app checks it."""
-    door = _door()
+    door = _door_of_pages()
     step = await _form_step(request, door)
     if isinstance(step, Response):
         return step
@@ -728,7 +778,7 @@ async def signin_code_route(request: Request) -> Response:
     if isinstance(outcome, CodeRefused) or outcome.purpose is not Purpose.SIGN_IN:
         reason = outcome.value if isinstance(outcome, CodeRefused) else "purpose"
         logger.info("oauth_signin_refused", provider="email", reason=reason)
-        return _page(request, door, 400, _REFUSED, "")
+        return _over(door, language)
     assert isinstance(outcome, CodeAccepted)
     found = await person_by_email(outcome.subject)
     return await _signed_in(request, door, cookie, found, "email")
@@ -739,16 +789,15 @@ async def signin_code_route(request: Request) -> Response:
 # ---------------------------------------------------------------------------
 
 
-def _over(request: Request, door: OAuthDoor, live: LiveSession | None) -> Response:
-    """The page of a request decided already or past its time, 410: in the
-    person's language while their session is known, else the browser's."""
-    language = _language(request) if live is None else live.language
-    return _drawn(door, language, 410, text_content(door, language, "signin_retry"))
+def _client_name(client: Client | NotAClient, client_id: str) -> str:
+    """What a page calls the client: its document's name, else its host."""
+    name = client.client_name if isinstance(client, Client) else None
+    return name or urlsplit(client_id).hostname or ""
 
 
 async def consent_route(request: Request) -> Response:
     """GET /consent: the client and the rights to grant, or a page."""
-    door = _door()
+    door = _door_of_pages()
     held = _held(request, door)
     if held is not None:
         return held
@@ -756,7 +805,7 @@ async def consent_route(request: Request) -> Response:
     live = await live_session(token)
     request_asked = None if live is None else await asked(live.request_key_hash)
     if live is None or request_asked is None:
-        return _over(request, door, live)
+        return _over(door, _language(request) if live is None else live.language)
     assert token is not None
     rights = await person_rights(live.recipient_id, door)
     if rights is None:
@@ -772,36 +821,28 @@ async def consent_route(request: Request) -> Response:
             door, live.language, 400,
             error_content(door, live.language, "invalid_client", ""),
         )
-    name = client.client_name or urlsplit(client.client_id).hostname or ""
     granted = to_grant(request_asked.scopes, rights)
     return _drawn(door, live.language, 200 if granted else 403, consent_content(
-        door, live.language, form_token(token), client=name,
+        door, live.language, form_token(token),
+        client=_client_name(client, client.client_id),
         logo=client.logo_uri, rights=granted,
-    ), consent_page_headers(request_asked.redirect_uri))
+    ), CONSENT_PAGE_HEADERS)
 
 
-async def consent_decided_route(request: Request) -> Response:
-    """POST /consent: the decision, in one transaction -- the code or
-    access_denied to the client. A form that is not one is 400; so is one
-    whose token is not the cookie's. Its token the cookie's and the session
-    or the request gone, the request is over (_over) -- and so with no
-    cookie at all: the answer to the first decision takes it away, so a
-    second press of the button comes without it."""
-    door = _door()
-    held = _held(request, door)
-    if held is not None:
-        return held
-    token = request.cookies.get(SESSION_COOKIE)
-    rights = len(door.grants.scopes)
-    fields = await _form_fields(
-        request, max_bytes=_CONSENT_FIXED_BYTES + rights * _CONSENT_RIGHT_BYTES,
-        max_fields=rights + 2,
-    )
+async def _decision(
+    request: Request, door: OAuthDoor, fields: list[tuple[str, str]] | None,
+) -> tuple[LiveSession, str, list[str]] | Response:
+    """The decision `fields` carry -- of the form, or of the address the
+    page between gave --: the session alive, the decision, the rights
+    shown. Fields that are no decision are 400; so is one whose token is
+    not the cookie's. The session gone, it is over (_over) -- and so with no
+    cookie at all: the answer that decided takes it away."""
     decision = None if fields is None else _single(fields, DECISION_FIELD)
     if fields is None or decision not in (ALLOW, DENY):
         return _page(request, door, 400, _REFUSED, "")
+    token = request.cookies.get(SESSION_COOKIE)
     if not token:
-        return _over(request, door, None)
+        return _over(door, _language(request))
     # KNOWN CEILING: the page of an earlier sign-in, left open in a tab
     # while another began in this browser, holds a token not the cookie's:
     # 400, as a forged form -- nothing kept tells the two apart.
@@ -809,12 +850,65 @@ async def consent_decided_route(request: Request) -> Response:
         return _page(request, door, 400, _REFUSED, "")
     live = await live_session(token)
     if live is None:
-        return _over(request, door, None)
-    shown = [value for key, value in fields if key == RIGHT_FIELD]
+        return _over(door, _language(request))
+    return live, decision, [value for key, value in fields if key == RIGHT_FIELD]
+
+
+async def consent_decided_route(request: Request) -> Response:
+    """POST /consent: the form of the consent, answered by the page that
+    sends the browser to the decision (the header); nothing is decided
+    here, so a second press is answered alike."""
+    door = _door_of_pages()
+    held = _held(request, door)
+    if held is not None:
+        return held
+    rights = len(door.grants.scopes)
+    fields = await _form_fields(
+        request, max_bytes=_CONSENT_FIXED_BYTES + rights * _CONSENT_RIGHT_BYTES,
+        max_fields=rights + 2,
+    )
+    step = await _decision(request, door, fields)
+    if isinstance(step, Response):
+        return step
+    live, decision, shown = step
+    request_asked = await asked(live.request_key_hash)
+    if request_asked is None:
+        return _over(door, live.language)
+    client = await client_of(
+        request_asked.client_id, settings.oauth_client_hosts.split(","),
+    )
+    # KNOWN CEILING: the rights shown travel in an address, which a proxy
+    # before comms-auth bounds (nginx: 8 KB a line by default) -- some 40
+    # rights of the longest names, hundreds of plain ones.
+    address = f"{CONSENT_GO_PATH}?" + urlencode([
+        (FORM_FIELD, form_token(request.cookies[SESSION_COOKIE])),
+        (DECISION_FIELD, decision), *[(RIGHT_FIELD, right) for right in shown],
+    ])
+    return _drawn(door, live.language, 200, way_content(
+        door, live.language, address=address,
+        client=_client_name(client, request_asked.client_id),
+    ))
+
+
+async def consent_go_route(request: Request) -> Response:
+    """GET /consent/go: the decision, in one transaction -- the code or
+    access_denied to the client. Its address is the page's between
+    (consent_decided_route), held to the session's form token as the form
+    is: a link of another site cannot make one."""
+    door = _door_of_pages()
+    held = _held(request, door)
+    if held is not None:
+        return held
+    step = await _decision(
+        request, door, list(request.query_params.multi_items()),
+    )
+    if isinstance(step, Response):
+        return step
+    live, decision, shown = step
     decided = await decide(live, allow=decision == ALLOW, shown=shown, door=door)
     if decided is None:
         logger.info("oauth_consent_refused", reason="request_taken")
-        return _over(request, door, live)
+        return _over(door, live.language)
     logger.info("oauth_consent_decided", granted=decided.granted)
     sent = _redirect(decided.location)
     _no_cookie(sent, SESSION_COOKIE)
@@ -965,6 +1059,7 @@ if settings.oauth_enabled == "true":
     app.add_api_route("/signin", signin_route, methods=["GET"])
     app.add_api_route(CONSENT_PATH, consent_route, methods=["GET"])
     app.add_api_route(CONSENT_PATH, consent_decided_route, methods=["POST"])
+    app.add_api_route(CONSENT_GO_PATH, consent_go_route, methods=["GET"])
     app.add_api_route("/token", token_route, methods=["POST"])
     app.add_api_route("/revoke", revoke_route, methods=["POST"])
     if settings.login_enabled == "true":

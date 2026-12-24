@@ -17,14 +17,19 @@ other than {client} taken (Mo11), the rule of one {content} dropped
 (Mo12), `validate --languages` without the coverage of the page (Mo13).
 """
 
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
 from structlog.testing import capture_logs
 
+import app.auth as auth
 from app.core.config import settings
 from app.core.exceptions import ProfileError
+from app.oauth.limits import AddressLimit
 from app.oauth.page import consent_content, page_text, scope_text
 from app.profile.email_html import email_html_problem
 from app.profile.loader import (
@@ -398,3 +403,184 @@ class TestATextTheSetLacks:
         ):
             assert words in found, found
         assert page_text(door, "ru", "title", "C") == "en title C"
+
+
+# =============================================================================
+# A set without the consent's texts in the default language: no pages
+# =============================================================================
+
+
+def _door_without(*missing: str, languages: tuple[str, ...] = ("en",)) -> OAuthDoor:
+    """The door of the profile, `missing` -- keys of the page,
+    `scopes.<right>` -- out of its texts in `languages`."""
+    texts = {}
+    for language in ("en", "ru"):
+        page = page_texts(language)
+        scopes = page.pop("scopes")
+        for key in missing if language in languages else ():
+            section, _, right = key.partition(".")
+            del (scopes if right else page)[right or section]
+        texts[language] = OAuthTexts(page=page, scopes=scopes)
+    return OAuthDoor(
+        grants=OAuthGrants(
+            scopes=tuple(VELO_SCOPES), roles={"user": tuple(VELO_SCOPES)},
+        ),
+        texts=texts, page=None,
+    )
+
+
+# Every address of the door that shows a person a page, or leads to one.
+_PAGES = [
+    ("GET", "/authorize"), ("GET", "/signin"), ("POST", "/signin/telegram"),
+    ("GET", "/signin/telegram/return"), ("POST", "/signin/email"),
+    ("POST", "/signin/email/code"), ("GET", "/consent"), ("POST", "/consent"),
+    ("GET", "/consent/go"),
+]
+_CONSENT_KEYS = [
+    "consent_heading", "consent_allow", "consent_deny", "scopes.diary:write",
+]
+
+
+class TestNoConsentTextsNoPages:
+    """Mutations: a page drawn without the consent's texts (Mo14), a right
+    out of what the consent needs (Mo15), the language of the page looked
+    at, not the default (Mo16), no line at the start (Mo17), a page's
+    address left open (Mo18), the clients' addresses closed too (Mo19)."""
+
+    @pytest.fixture(autouse=True)
+    def _box(self, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+        for name, value in {
+            "languages": "en,ru", "default_language": "en",
+            "oauth_enabled": "true", "oauth_issuer": "https://auth.unit.example/",
+            "oauth_resource_url": "https://api.unit.example/mcp",
+            "oauth_client_hosts": "claude.ai",
+        }.items():
+            monkeypatch.setattr(settings, name, value)
+        for limit in ("LIMIT", "SIGNIN_LIMIT", "TOKEN_LIMIT"):
+            monkeypatch.setattr(auth, limit, AddressLimit(requests=100))
+        yield
+        registry.register_oauth(None)
+
+    async def _answers(self, language: str = "en") -> dict[str, tuple[int, bytes]]:
+        application = FastAPI()
+        application.middleware("http")(auth.one_handler_of_errors)
+        for path, route, method in (
+            ("/authorize", auth.authorize_route, "GET"),
+            ("/signin", auth.signin_route, "GET"),
+            ("/signin/telegram", auth.signin_telegram_route, "POST"),
+            ("/signin/telegram/return", auth.signin_telegram_return_route, "GET"),
+            ("/signin/email", auth.signin_email_route, "POST"),
+            ("/signin/email/code", auth.signin_code_route, "POST"),
+            ("/consent", auth.consent_route, "GET"),
+            ("/consent", auth.consent_decided_route, "POST"),
+            ("/consent/go", auth.consent_go_route, "GET"),
+            ("/.well-known/oauth-authorization-server", auth.metadata, "GET"),
+            ("/token", auth.token_route, "POST"),
+            ("/revoke", auth.revoke_route, "POST"),
+        ):
+            application.add_api_route(path, route, methods=[method])
+        async with AsyncClient(
+            transport=ASGITransport(app=application, client=("203.0.113.7", 1)),
+            base_url="https://auth.unit.example",
+            headers={"Accept-Language": language},
+        ) as browser:
+            answers = {}
+            for method, path in [
+                *_PAGES, ("GET", "/no/such/thing"),
+                ("GET", "/.well-known/oauth-authorization-server"),
+                ("POST", "/token"), ("POST", "/revoke"),
+            ]:
+                answer = await browser.request(
+                    method, path, data={"x": "1"} if method == "POST" else None,
+                )
+                answers[f"{method} {path}"] = (answer.status_code, answer.content)
+        return answers
+
+    @pytest.mark.parametrize("language", ["en", "ru"])
+    @pytest.mark.parametrize("missing", _CONSENT_KEYS)
+    async def test_the_pages_are_the_unknown_path(
+        self, missing: str, language: str,
+    ) -> None:
+        """Mo14, Mo15, Mo16, Mo18, Mo19. One text of the consent lacking
+        in the default language: every page of the door answers as with the
+        option off -- to a browser of ru too, which has the text. What
+        shows no page -- the metadata, /token, /revoke -- serves on: the
+        connections given live. The consent was drawn of the names of its
+        texts, with Allow that worked."""
+        registry.register_oauth(_door_without(missing))
+        answers = await self._answers(language)
+        unknown = answers["GET /no/such/thing"]
+        assert unknown[0] == 404
+        for method, path in _PAGES:
+            assert answers[f"{method} {path}"] == unknown, path
+        assert answers["GET /.well-known/oauth-authorization-server"][0] == 200
+        assert answers["POST /token"][0] == answers["POST /revoke"][0] == 401
+
+    async def test_an_empty_set(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Mo14. The start on a set with nothing in it goes on, and the
+        pages are closed."""
+        root = make_profile(tmp_path / "p", VELO, templates=False)
+        (tmp_path / "texts").mkdir()
+        monkeypatch.setattr(settings, "templates_dir", str(root))
+        monkeypatch.setattr(settings, "templates_texts_dir", str(tmp_path / "texts"))
+        try:
+            assert install_profile_from_settings()
+            answers = await self._answers()
+        finally:
+            registry.reset()
+        for method, path in _PAGES:
+            assert answers[f"{method} {path}"] == answers["GET /no/such/thing"]
+        assert answers["POST /token"][0] == 401
+
+    @pytest.mark.parametrize(("missing", "languages"), [
+        ((), ("en",)),
+        (tuple(_CONSENT_KEYS), ("ru",)),
+        (("title", "nothing_to_grant", "signin_heading"), ("en",)),
+    ], ids=["whole", "another-language", "another-text"])
+    async def test_open_with_them(
+        self, missing: tuple[str, ...], languages: tuple[str, ...],
+    ) -> None:
+        """The pair, Mo16: the default has them -- another language lacks
+        them and takes the default's --, or lacks a text of no consent: the
+        pages are there."""
+        registry.register_oauth(_door_without(*missing, languages=languages))
+        answers = await self._answers("ru")
+        assert 404 not in {
+            answers[f"{method} {path}"][0] for method, path in _PAGES
+        }
+
+    @pytest.mark.parametrize("missing", [(), ("consent_deny", "scopes.read")])
+    async def test_said_at_the_start(
+        self, monkeypatch: pytest.MonkeyPatch, missing: tuple[str, ...],
+    ) -> None:
+        """Mo17. The start of comms-auth goes on, and one line of an error
+        names the language and the texts it lacks; none lacking, no line."""
+
+        def install() -> bool:
+            registry.register_oauth(_door_without(*missing))
+            return True
+
+        async def nothing(*_: Any) -> None:
+            return None
+
+        monkeypatch.setattr(settings, "comms_process", "auth")
+        monkeypatch.setattr(auth, "install_profile_from_settings", install)
+        monkeypatch.setattr(auth, "setup_logging", lambda: None)
+        monkeypatch.setattr(auth, "set_process_role", lambda _role: None)
+        for name in (
+            "refuse_foreign_schema", "ensure_keys", "keep_the_keys",
+            "dispose_engine",
+        ):
+            monkeypatch.setattr(auth, name, nothing)
+        with capture_logs() as logs:
+            async with auth.lifespan(auth.app):
+                pass
+        assert [line for line in logs if line["event"] == "comms_auth_started"]
+        said = [line for line in logs if line["log_level"] == "error"]
+        assert said == ([] if not missing else [{
+            "event": "oauth_pages_closed", "log_level": "error",
+            "language": "en",
+            "missing": ["oauth.consent_deny", "oauth.scopes.read"],
+        }])

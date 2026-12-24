@@ -19,7 +19,9 @@
 # chain): the page's language, then DEFAULT_LANGUAGE -- and a text neither
 # has is its name, {oauth.<key>} ({oauth.scopes.<right>} of a right): a
 # set of texts may lack one (TX-1, app/profile/loader.py
-# set_at_the_start), and the page shows the hole rather than hide it.
+# set_at_the_start), and the page shows the hole rather than hide it. But
+# a set without the texts of the consent in DEFAULT_LANGUAGE shows no page
+# at all (app/profile/oauth.py consent_texts_missing, app/auth.py).
 #
 # ITS DRAWING: the content comms writes -- every text of the brand escaped
 # (the texts are text, the header of app/profile/oauth.py), `{client}` in a
@@ -32,28 +34,14 @@
 #
 # WHERE ITS FORMS MAY END: a browser holds to the policy's `form-action`
 # every redirect after a form too. Of the sign-in, comms-auth and Telegram
-# (FORM_PAGE_HEADERS); of the consent, whose decision goes to the client,
-# comms-auth, any https address and the origin of a loopback client
-# (consent_page_headers).
-#   KNOWN CEILING: any https address, not the origin of the request's
-# redirect_uri. The redirects are held to the policy to the last, the
-# client's own among them: a client whose callback sends the browser on to
-# another origin would leave the person before a page that stands still,
-# its code already given, and comms cannot know where a client sends on.
-# It weakens nothing: `form-action` is against a form put into the page,
-# and nothing can put one into this one -- no script runs in it
-# (default-src 'none'), whatever the client gave is escaped --; comms
-# itself redirects to the kept redirect_uri alone.
-#   KNOWN CEILING: a redirect_uri on http://[::1] gets no source -- the
-# grammar of a policy has no IPv6 address, and a browser ignores one -- so
-# the browser does not follow the decision there. A loopback client names
-# localhost or 127.0.0.1.
+# (FORM_PAGE_HEADERS); of the consent, comms-auth alone
+# (CONSENT_PAGE_HEADERS): its form is answered by a page (way_content), and
+# the client is reached from that one, by no form.
 # =============================================================================
 
 import html
 import re
 from collections.abc import Mapping, Sequence
-from urllib.parse import urlsplit
 
 from app.core.config import TELEGRAM_LOGIN_ISSUER, settings
 from app.core.languages import chain, is_instance_language
@@ -77,32 +65,17 @@ PAGE_HEADERS: Mapping[str, str] = {
 }
 # The headers of a page of the sign-in (O-6b): its forms go to comms-auth
 # itself, and the form of Telegram's sign-in is answered by a redirect to
-# Telegram, which the policy of a form follows too. The consent's page has
-# its own (consent_page_headers).
+# Telegram, which the policy of a form follows too.
 FORM_PAGE_HEADERS: Mapping[str, str] = {
     **PAGE_HEADERS,
     "Content-Security-Policy": _POLICY.format(
         forms=f"'self' {TELEGRAM_LOGIN_ISSUER}",
     ),
 }
-# The hosts of a loopback redirect_uri a policy can name.
-_LOOPBACK_SOURCES = frozenset({"localhost", "127.0.0.1"})
-
-
-def consent_page_headers(redirect_uri: str) -> Mapping[str, str]:
-    """The headers of the consent's page (O-7) of a request with
-    `redirect_uri`: its form goes to comms-auth itself, and both decisions
-    are answered by a redirect to the client, which the policy of a form
-    follows too -- to any https address, and to the client's own origin
-    when it is on the person's machine (http, RFC 8252 section 7.3). Why any
-    https address, and what is left out: the header."""
-    forms = "'self' https:"
-    parts = urlsplit(redirect_uri)
-    if parts.scheme == "http" and parts.hostname in _LOOPBACK_SOURCES:
-        port = "" if parts.port is None else f":{parts.port}"
-        forms += f" {parts.scheme}://{parts.hostname}{port}"
-    return {**PAGE_HEADERS, "Content-Security-Policy": _POLICY.format(forms=forms)}
-
+# The headers of the consent's page (O-7): its form ends at comms-auth.
+CONSENT_PAGE_HEADERS: Mapping[str, str] = {
+    **PAGE_HEADERS, "Content-Security-Policy": _POLICY.format(forms="'self'"),
+}
 
 # One range of Accept-Language: a tag, then its parameters.
 _RANGE = re.compile(r"[A-Za-z]{1,8}(?:-[A-Za-z0-9]{1,8})*|\*")
@@ -255,13 +228,14 @@ def code_content(
 
 
 def text_content(door: OAuthDoor, language: str, key: str) -> str:
-    """A page of one text of the brand's (`not_in_product`; of a consent
-    decided or past its time, `signin_retry`)."""
+    """A page of one text of the brand's (`not_in_product`; `signin_retry`
+    of a sign-in or a consent finished already or past its time)."""
     return f"<p>{page_text(door, language, key)}</p>"
 
 
 # The form of the consent (O-7, app/auth.py): where it goes, the button's
-# field and its two values, the field of each right shown.
+# field and its two values, the field of each right shown. The page that
+# answers it (way_content) carries the same fields on.
 CONSENT_ACTION = "/consent"
 DECISION_FIELD = "decision"
 ALLOW = "allow"
@@ -304,3 +278,15 @@ def consent_content(
     parts.append(f"<ul>\n{items}</ul>")
     parts.append(_form_of(CONSENT_ACTION, form_token, hidden, allow + deny))
     return "\n".join(parts)
+
+
+def way_content(door: OAuthDoor, language: str, *, client: str, address: str) -> str:
+    """The page between the consent's form and the decision: it sends the
+    browser to `address` at once, and holds nothing to press -- no form, no
+    link. The browser is off the page of the buttons before the decision is
+    taken, so a second press cannot cancel the way of the first
+    (app/auth.py consent_decided_route)."""
+    return (
+        f'<meta http-equiv="refresh" content="0;url={html.escape(address)}">\n'
+        f"<h1>{page_text(door, language, 'consent_heading', client)}</h1>"
+    )
