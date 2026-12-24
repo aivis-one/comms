@@ -478,6 +478,15 @@ class Settings(BaseSettings):
         )
 
     @property
+    def inbound_link_prefix(self) -> str | None:
+        """`http://<INBOUND_STORAGE_ADDRESS>/`: what the link a person's file
+        is put by must begin with (TI-3), by the rule of body_link_prefix
+        below; None -- no address, or nothing is received."""
+        if not self.telegram_inbound_on or self.inbound_storage_address == "":
+            return None
+        return f"http://{self.inbound_storage_address}/"
+
+    @property
     def body_link_prefix(self) -> str | None:
         """`http://<PRODUCT_STORAGE_ADDRESS>/`: what a body link must
         begin with (app/core/channels.py body_link_allowed); None when the

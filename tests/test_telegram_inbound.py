@@ -275,13 +275,18 @@ class TestTheOption:
         async def inbound() -> None:
             started.append("inbound")
 
+        async def copies() -> None:
+            started.append("copies")
+
         _switch(monkeypatch, flag, telegram)
         monkeypatch.setattr(worker, "_poll_loop", nothing)
         monkeypatch.setattr(worker, "listen_for_wakes", nothing)
         monkeypatch.setattr(worker, "run_inbound", inbound)
+        monkeypatch.setattr(worker, "run_copies", copies)
         with capture_logs() as logs:
             await asyncio.wait_for(worker.run_worker_loop(), 10)
-        assert len(started) == polls
+        # Both loops of the inbound, or neither (the copies since TI-3).
+        assert started == ["inbound", "copies"] * polls
         assert [e["event"] for e in logs].count(
             "telegram_inbound_without_telegram",
         ) == said

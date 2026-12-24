@@ -37,6 +37,13 @@ dependencies = [
     # telegram would otherwise lose its mail client with it. Also a dev
     # dependency below (the API test client) -- same library, two roles.
     "httpx>=0.27.0,<1.0",
+    # A person's file from Telegram into the product's storage
+    # (app/inbound/transfer.py): it reads a refusal while it sends, which
+    # httpx does not; yarl is its address, sent as it was signed. Both
+    # already reach the image through aiogram; declared because comms calls
+    # them itself.
+    "aiohttp>=3.14.0,<4.0",
+    "yarl>=1.25.0,<2.0",
     "redis>=5.0.0,<6.0",
     # The signature of Telegram's id_token for the option `login` (RS256
     # or ES256, app/login/identity.py). PyJWT already reaches the image

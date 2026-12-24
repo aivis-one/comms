@@ -610,15 +610,17 @@ class TestTheBudgets:
         = 10 + 25.
 
         TI-1: the poll of the bot's updates holds one while it takes an
-        update: 25 + 9 + 1 + 1 = 10 + 26.
+        update: 25 + 9 + 1 + 1 = 10 + 26. TI-3: the copies of people's files
+        one a place: + 3 = 10 + 29.
         """
         held = (
             sum(LANE_CONCURRENCY.values())
             + sum(LANE_JOBS.values())
             + worker.MAINTENANCE_SESSIONS
             + worker.INBOUND_SESSIONS
+            + worker.COPY_SESSIONS
         )
-        assert held == 36
+        assert held == 39
         assert held <= POOLS[ProcessRole.WORKER].capacity
         assert get_engine().pool.size() == POOLS[ProcessRole.WORKER].size
         assert worker.MAINTENANCE_SESSIONS >= 1

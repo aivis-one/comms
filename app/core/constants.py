@@ -255,6 +255,12 @@ PUSH_RELAY_BATCH = 500
 # (deploy/contract/inbound-push.schema.json).
 INBOUND_STREAM_MAXLEN = 10_000
 
+# The longest link comms fetches or puts by: the event contract's, the audio
+# body's (TI-3 takes the same for a person's file).
+MAX_LINK_LEN = number(
+    prop("notification_request", "llm_audio", "url"), "maxLength",
+)
+
 # recipients.version is a BigInteger: the snapshot version's ceiling is
 # the column's (F1.4). The floor is 1 -- 0 marks rows written before
 # versions existed (migration 0014).

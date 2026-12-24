@@ -117,25 +117,26 @@ class TestTheSum:
     def test_it_fits(self) -> None:
         """comms-auth holds its pool (O-4); was 0 -- no database -- from
         O-1 until O-4 gave it its keys in the database. The worker's 36:
-        was 35 until TI-1 gave the poll of the bot's updates its session."""
+        was 35 until TI-1 gave the poll of the bot's updates its session, 36
+        until TI-3 gave the copies of people's files theirs."""
         held = _budget()
         assert held == {
             "comms-app": 2 * 20,
             "comms-auth": 4,
-            "comms-worker": 36,
+            "comms-worker": 39,
             "comms-worker listener": 1,
             "comms-worker probe": 1,
             "comms-consumer": 10,
             "comms-consumer probe": 1,
             "reserved": 3,
         }
-        assert sum(held.values()) == 96
+        assert sum(held.values()) == 99
         assert _max_connections() == 150
         assert sum(held.values()) <= _max_connections() - _SUPERUSER_RESERVED
 
     def test_how_far_the_api_can_grow(self) -> None:
-        """The edge, computed: two uvicorn workers more fit (136 of 147), a
-        third more does not (156). Was "one more would not": right while
+        """The edge, computed: two uvicorn workers more fit (139 of 147), a
+        third more does not (159). Was "one more would not": right while
         max_connections was 100 (97 to hold 95), until TI-1 raised it to
         150. The compose file still cannot grow a worker unseen: the sum of
         test_it_fits is exact."""

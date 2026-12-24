@@ -14,9 +14,10 @@
 #   - group memberships, category mutes, channel switch-offs (G1),
 #     section roles, thread read pointers, the roles of the AI clients'
 #     door (O-3) -- deleted;
-#   - what they sent the bot and the files' references (TI-2,
-#     app/inbound/feed.py erase_of), by the telegram_id the tombstone
-#     erased -- deleted, whatever the option `telegram_inbound`;
+#   - what they sent the bot, the files' references and their copies
+#     into the product's storage (TI-2, TI-3, app/inbound/feed.py erase_of),
+#     by the telegram_id the tombstone erased -- deleted, whatever the
+#     option `telegram_inbound`;
 #   - deliveries still waiting -> RECIPIENT_INACTIVE (SENT when the
 #     channel already accepted them), their jobs folded; error_message
 #     cleared on every delivery of theirs, and provider_text on every

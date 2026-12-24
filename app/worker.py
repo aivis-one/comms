@@ -25,7 +25,9 @@
 #     oauth.consent), the refresh tokens (oauth.tokens), the connections
 #     (oauth.connections);
 #   - with the option telegram_inbound and the channel telegram on, the
-#     poll of the bot's updates (inbound.poll.run_inbound, TI-1).
+#     poll of the bot's updates (inbound.poll.run_inbound, TI-1) and the
+#     copies of people's files into the product's storage
+#     (inbound.transfer.run_copies, TI-3).
 # Keeping the loops and both cadence gates here is what lets `engine`
 # stay MESSAGING-FREE (Phase 4b, edit 3 / the DAG hygiene of 3b): the
 # only place that imports both engine and messaging is this entrypoint.
@@ -126,6 +128,8 @@ from app.engine.worker import run_engine_maintenance
 from app.inbound.feed import PURGE_INTERVAL_SECONDS as INBOUND_PURGE_SECONDS
 from app.inbound.feed import purge_inbound
 from app.inbound.poll import run_inbound
+from app.inbound.transfer import PLACES as COPY_PLACES
+from app.inbound.transfer import run_copies
 from app.login.attempts import PURGE_INTERVAL_SECONDS, purge_login_attempts
 from app.login.codes import purge_login_codes
 from app.messaging.processor import AutoClosePassError, auto_close_idle_threads
@@ -255,6 +259,11 @@ MAINTENANCE_SESSIONS = 1
 # Sessions the poll of the bot's updates holds at once (TI-1): one, while it
 # takes an update; none while it waits for Telegram (app/inbound/poll.py).
 INBOUND_SESSIONS = 1
+
+# Sessions the copies of people's files hold at once (TI-3): one per place,
+# while a copy is claimed or its end is written; none while a file is on its
+# way (app/inbound/transfer.py).
+COPY_SESSIONS = COPY_PLACES
 
 
 async def run_maintenance_pass() -> int:
@@ -416,8 +425,8 @@ async def run_maintenance_pass() -> int:
     ) is not None:
         _last_connection_purge_at = now
 
-    # What people sent the bot, past its 7 days, and their files' references
-    # past 30 (TI-2), alike and on its own, whatever `telegram_inbound`.
+    # What people sent the bot, past its 7 days, their files' references and
+    # copies past 30 (TI-2, TI-3), alike and on its own, whatever `telegram_inbound`.
     now = time.monotonic()
     due = (
         _last_inbound_purge_at is None
@@ -572,9 +581,10 @@ async def _lane_loop(lane: Lane, wake: asyncio.Event) -> None:
 async def run_worker_loop() -> None:
     """The worker's loops: one per lane of this process and one for
     maintenance, each with its own interval, the listener that
-    wakes the lane loops (app/engine/wake.py), and the poll of the bot's
-    updates when the instance receives them (app/inbound/poll.py). Runs
-    until cancelled.
+    wakes the lane loops (app/engine/wake.py), and, when the
+    instance receives what people send its bot, the poll of it
+    (app/inbound/poll.py) and the copies of its files
+    (app/inbound/transfer.py). Runs until cancelled.
 
     In a task group: cancelling this cancels every loop; a loop that
     ends any other way (each catches Exception, so only a
@@ -679,6 +689,7 @@ async def run_worker_loop() -> None:
             group.create_task(listen_for_wakes(wakes))
             if settings.telegram_inbound_on:
                 group.create_task(run_inbound())
+                group.create_task(run_copies())
     except asyncio.CancelledError:
         logger.info("notification_worker_stopped")
         return

@@ -147,10 +147,11 @@ class TestTheEvents:
             {**common, "kind": "text", "text": _SECRET_TEXT},
             {**common, "kind": "file", "file_unique": "uniq-1", "as": "audio",
              "size": 12345, "mime_type": "audio/mpeg", "file_name": "a.mp3",
-             "title": "T", "performer": "P", "duration": 200},
+             "title": "T", "performer": "P", "duration": 200,
+             "caption": _SECRET_TEXT},
             {**common, "kind": "file", "file_unique": "uniq-2", "as": "document",
              "size": None, "mime_type": None, "file_name": None, "title": None,
-             "performer": None, "duration": None},
+             "performer": None, "duration": None, "caption": None},
             {**common, "kind": "other"},
         ]
         async with get_session_factory()() as session:

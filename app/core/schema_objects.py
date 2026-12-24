@@ -450,6 +450,15 @@ MIGRATION_OWNED_INDEXES: dict[str, IndexShape] = {
             "ON public.inbound_events USING btree (telegram_id, at)"
         ),
     ),
+    # The copies not ended, by when they are due (TI-3, migration 0063).
+    "ix_inbound_copies_due": IndexShape(
+        unique=False,
+        definition=(
+            "CREATE INDEX ix_inbound_copies_due "
+            "ON public.inbound_copies USING btree (due_at) "
+            "WHERE ((outcome)::text = 'pending'::text)"
+        ),
+    ),
 }
 
 # Migration-owned CHECK constraints. NOT in the filter list above, and
@@ -527,6 +536,9 @@ MIGRATION_OWNED_CHECKS = frozenset({
     "ck_llm_calls_letter_not_json_null",
     "ck_llm_calls_audio_not_json_null",
     "ck_inbound_events_payload_not_json_null",
+    # A signed link to the product's storage never outlives its copy (TI-3,
+    # migration 0063).
+    "ck_inbound_copies_link_while_pending",
     # A variant and its request (P5-4, migration 0033): a language is a
     # token of one form; a job key is never blank; a variant is exactly
     # one of its three forms, and its text is never blank.

@@ -25,8 +25,9 @@
 # Several with one telegram_id: null, comms does not choose.
 #
 # WHAT IS KEPT, HOW LONG (purge_inbound, the worker's, once an hour whatever
-# the option): an event 7 days, a file's reference 30. erase_of forgets a
-# person's both at once (app/forgetting.py).
+# the option): an event 7 days, a file's reference 30, how its copy ended 30
+# from the request. erase_of forgets a person's all at once
+# (app/forgetting.py).
 #
 # KNOWN CEILING (the forgetting, by the telegram_id of today):
 #   1. Mechanics: a person whose telegram_id the product changed before the
@@ -50,12 +51,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.audience.models import Recipient
 from app.core.database import get_session_factory
 from app.core.exceptions import CursorExpiredError, ValidationError
-from app.inbound.models import InboundEvent, InboundFile, InboundOutbox
+from app.inbound.models import InboundCopy, InboundEvent, InboundFile, InboundOutbox
 
 EVENT_KEPT = timedelta(days=7)
 FILE_KEPT = timedelta(days=30)
 CURSOR_KEPT = EVENT_KEPT - timedelta(hours=1)
+COPY_KEPT = FILE_KEPT
 PURGE_INTERVAL_SECONDS = 3600
+
+FILE_RESULT = "file_result"
+"""The kind of the event that ends a file's copy (app/inbound/copies.py):
+comms' own, not the person's."""
 
 # The key of the feed's advisory lock: "inbound" as a number.
 _LOCK = int.from_bytes(b"inbound", "big")
@@ -160,17 +166,24 @@ async def list_events(
 
 
 async def erase_of(session: AsyncSession, telegram_id: int) -> None:
-    """Every event and file of a person; the caller commits."""
-    await session.execute(
-        delete(InboundEvent).where(InboundEvent.telegram_id == telegram_id),
-    )
+    """Every file, copy and event of a person; the caller commits. IN THIS
+    ORDER, each statement a snapshot of its own: a copy being asked for
+    holds its file, one being ended its row (app/inbound/copies.py LOCKS) --
+    waited for here, and what it wrote is deleted by the next statement."""
     await session.execute(
         delete(InboundFile).where(InboundFile.telegram_id == telegram_id),
+    )
+    await session.execute(
+        delete(InboundCopy).where(InboundCopy.telegram_id == telegram_id),
+    )
+    await session.execute(
+        delete(InboundEvent).where(InboundEvent.telegram_id == telegram_id),
     )
 
 
 async def purge_inbound() -> int:
-    """Delete the events and the files past their time; how many."""
+    """Delete the events, the files and the copies past their time; how
+    many."""
     async with get_session_factory()() as session, session.begin():
         gone = 0
         for statement in (
@@ -179,6 +192,9 @@ async def purge_inbound() -> int:
             ),
             delete(InboundFile).where(
                 InboundFile.received_at < func.now() - FILE_KEPT,
+            ),
+            delete(InboundCopy).where(
+                InboundCopy.created_at < func.now() - COPY_KEPT,
             ),
         ):
             result = await session.execute(statement)

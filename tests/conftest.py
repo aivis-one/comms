@@ -131,7 +131,12 @@ from app.core.database import (
 from app.engine.formatters import reset_formatters
 from app.engine.models import IntakeOutcome, Notification, NotificationDelivery
 from app.engine.service import longest_attempt_hold
-from app.inbound.models import InboundCursor, InboundEvent, InboundFile
+from app.inbound.models import (
+    InboundCopy,
+    InboundCursor,
+    InboundEvent,
+    InboundFile,
+)
 from app.login.models import LoginAttempt, LoginCode, LoginCodeLockedStart
 from app.messaging.models import Message, Section, Thread, ThreadReadState
 from app.oauth.models import AuthorizationRequest, ClientDocument, SigningKey
@@ -325,6 +330,7 @@ async def clean_db(
         await session.execute(delete(InboundCursor))
         await session.execute(delete(InboundEvent))
         await session.execute(delete(InboundFile))
+        await session.execute(delete(InboundCopy))
         await session.commit()
     yield
 

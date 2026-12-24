@@ -62,7 +62,8 @@ from app.core.schema_objects import include_object
 # Phase 1: notification engine
 from app.engine.models import Notification, NotificationDelivery  # noqa: F401
 
-# v4.7: the cursor of the bot's updates (TI-1), what they bring (TI-2)
+# v4.7: the cursor of the bot's updates (TI-1), what they bring (TI-2),
+# the copies of its files (TI-3)
 from app.inbound.models import InboundCursor, InboundEvent  # noqa: F401
 
 # v4.2: the sign-in attempts of the option `login` (L-2)

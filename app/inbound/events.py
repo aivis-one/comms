@@ -11,7 +11,8 @@
 # `file` -- an audio or a document; `other` -- the rest, without content, so
 # the product can answer. A GIF is `other`: Telegram gives it a `document`
 # too, for old clients, so `animation` is asked first. A press is no event
-# yet (TI-4).
+# yet (TI-4). What a person wrote under a file is its `caption`, whole, a
+# command or not: the kind is `file`.
 #
 # READING IS PURE (read_message): no database, no clock. What cannot be read
 # is BadUpdateError -- the same update fails the same way every time, so the poll
@@ -21,7 +22,8 @@
 #
 # THE LIMIT: PER_MINUTE events of one person in one minute OF TELEGRAM'S
 # CLOCK, `other` counted as every kind. Not of ours: after an hour down the
-# messages of that hour come at once, and none of them is a flood. Over it
+# messages of that hour come at once, and none of them is a flood. The end of
+# a file's copy (feed.FILE_RESULT) is no act of the person. Over the limit
 # the update is passed over, said once per person and minute -- without the
 # person's id.
 # =============================================================================
@@ -36,7 +38,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.inbound.cursor import InboundUpdate
-from app.inbound.feed import add_event
+from app.inbound.feed import FILE_RESULT, add_event
 from app.inbound.models import InboundEvent, InboundFile
 
 logger = structlog.get_logger()
@@ -128,6 +130,7 @@ def _sent_file(
         "title": _text(given, "title"),
         "performer": _text(given, "performer"),
         "duration": _number(given, "duration"),
+        "caption": _text(message, "caption"),
     }
 
 
@@ -190,6 +193,7 @@ async def _over_the_limit(session: AsyncSession, message: Message) -> bool:
     count = await session.scalar(
         select(func.count()).select_from(InboundEvent).where(
             InboundEvent.telegram_id == message.telegram_id,
+            InboundEvent.kind != FILE_RESULT,
             InboundEvent.at >= minute,
             InboundEvent.at < minute + _MINUTE,
         )
