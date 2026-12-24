@@ -22,6 +22,7 @@ import time
 from collections.abc import AsyncGenerator, Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -1575,11 +1576,14 @@ class TestNoLetterInTheLog:
         sent: list[str] = []
 
         class _Bot:
+            id = 1
+
             def __init__(self, **kwargs: Any) -> None:
                 self.session = self
 
-            async def send_message(self, **kwargs: Any) -> None:
+            async def send_message(self, **kwargs: Any) -> Any:
                 sent.append("telegram")
+                return SimpleNamespace(message_id=1)
 
             async def close(self) -> None:
                 return None

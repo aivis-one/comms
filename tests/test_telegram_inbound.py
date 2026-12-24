@@ -266,27 +266,32 @@ class TestTheOption:
         self, monkeypatch: pytest.MonkeyPatch,
         flag: str, telegram: str, polls: int, said: int,
     ) -> None:
-        """M1."""
+        """M1. The changes of sent messages (TI-4) go with the poll."""
         started: list[str] = []
 
         async def nothing(*args: Any, **kwargs: Any) -> None:
             return None
 
-        async def inbound() -> None:
+        async def inbound(pressed: asyncio.Event) -> None:
             started.append("inbound")
 
         async def copies() -> None:
             started.append("copies")
+
+        async def changes(pressed: asyncio.Event) -> None:
+            started.append("changes")
 
         _switch(monkeypatch, flag, telegram)
         monkeypatch.setattr(worker, "_poll_loop", nothing)
         monkeypatch.setattr(worker, "listen_for_wakes", nothing)
         monkeypatch.setattr(worker, "run_inbound", inbound)
         monkeypatch.setattr(worker, "run_copies", copies)
+        monkeypatch.setattr(worker, "run_changes", changes)
         with capture_logs() as logs:
             await asyncio.wait_for(worker.run_worker_loop(), 10)
-        # Both loops of the inbound, or neither (the copies since TI-3).
-        assert started == ["inbound", "copies"] * polls
+        # Every loop of the inbound, or none (the copies since TI-3, the
+        # changes since TI-4).
+        assert started == ["inbound", "copies", "changes"] * polls
         assert [e["event"] for e in logs].count(
             "telegram_inbound_without_telegram",
         ) == said
@@ -367,7 +372,7 @@ class TestThePoll:
                 raise RuntimeError("after the write")
 
         for update_id in (1, 2):
-            found = InboundUpdate(update_id, "message", {})
+            found = InboundUpdate(_BOT_ID, update_id, "message", {})
             if update_id == 1:
                 with pytest.raises(RuntimeError):
                     await cursor.take(_BOT_ID, update_id, found, writes)
@@ -379,7 +384,7 @@ class TestThePoll:
     async def test_an_update_given_twice_is_taken_once(self) -> None:
         """M5: Telegram gives the batch again when the answer was lost."""
         taker = _Taker()
-        found = InboundUpdate(30, "message", {})
+        found = InboundUpdate(_BOT_ID, 30, "message", {})
         assert await cursor.take(_BOT_ID, 30, found, taker) is True
         assert await cursor.take(_BOT_ID, 30, found, taker) is False
         assert await cursor.take(_BOT_ID, 29, found, taker) is False
@@ -400,7 +405,7 @@ class TestThePoll:
         async def second(session: AsyncSession, found: InboundUpdate) -> None:
             got.append("second")
 
-        found = InboundUpdate(40, "message", {})
+        found = InboundUpdate(_BOT_ID, 40, "message", {})
         one = asyncio.create_task(cursor.take(_BOT_ID, 40, found, held))
         await asyncio.wait_for(inside.wait(), 5)
         two = asyncio.create_task(cursor.take(_BOT_ID, 40, found, second))
@@ -472,7 +477,7 @@ class TestThePoll:
             raise AssertionError(taker.ids)
 
         monkeypatch.setattr(poll, "_own_bot", own)
-        task = asyncio.create_task(poll.run_inbound(taker))
+        task = asyncio.create_task(poll.run_inbound(asyncio.Event(), taker))
         try:
             await taken(1)
             telegram.updates.append(_message(2))

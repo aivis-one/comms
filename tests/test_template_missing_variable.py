@@ -244,6 +244,8 @@ class TestTheGrid:
 class _Bot:
     """An aiogram Bot stand-in recording send_message kwargs."""
 
+    id = 1
+
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
 

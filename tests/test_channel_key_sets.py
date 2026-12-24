@@ -34,6 +34,7 @@
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 from uuid import UUID
@@ -630,12 +631,14 @@ class TestRequestedButUnconfigured:
         await db_session.commit()
 
         class _SendingBot:
+            id = 1
+
             def __init__(self) -> None:
                 self.calls: list[dict[str, Any]] = []
 
             async def send_message(self, **kwargs: Any) -> Any:
                 self.calls.append(kwargs)
-                return object()
+                return SimpleNamespace(message_id=1)
 
         bot = _SendingBot()
         registry = build_formatters(

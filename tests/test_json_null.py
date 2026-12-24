@@ -226,6 +226,7 @@ class TestTheDatabaseRefusesJsonNull:
             ("notifications", "channels"): ("id", job.id),
             ("notifications", "action_data"): ("id", job.id),
             ("notifications", "email"): ("id", job.id),
+            ("notifications", "telegram"): ("id", job.id),
             ("recipients", "allowed_windows"): ("id", recipient.id),
             ("llm_calls", "sets"): ("notification_id", call.notification_id),
             ("llm_calls", "letter"): ("notification_id", call.notification_id),

@@ -270,6 +270,15 @@ class Notification(UUIDMixin, Base):
         nullable=True,
     )
 
+    # The buttons of the Telegram message (TI-4): {buttons: rows of
+    # {name, data}, one_shot} -- part of the letter; NULL -- none. Its form
+    # is the intake's (app/transport/events.py validate_telegram_block). The
+    # buttons of a message SENT are the message's own (app/telegram/).
+    telegram: Mapped[dict[str, Any] | None] = mapped_column(
+        JSON_VALUE,
+        nullable=True,
+    )
+
     scheduled_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),

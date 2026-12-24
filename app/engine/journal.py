@@ -77,6 +77,7 @@ from app.engine.models import (
     PushOutbox,
 )
 from app.profile.registry import PushOn
+from app.telegram.models import TelegramMessage
 
 logger = structlog.get_logger()
 
@@ -375,6 +376,7 @@ async def record_channel_answer(
     answer: Answer,
     *,
     llm_answer: LLMAnswer | None = None,
+    message: TelegramMessage | None = None,
 ) -> bool:
     """Write one channel answer in its OWN transaction, now. Returns
     whether it committed.
@@ -409,6 +411,10 @@ async def record_channel_answer(
     torn attempt keeps the paid answer, and the next attempt, closing
     the delivery SENT from that row, finds the answer stored. Its
     insert takes the same FOR KEY SHARE and nothing else.
+
+    SO DOES THE TELEGRAM MESSAGE (TI-4): `message` -- where it is and its
+    buttons (app/telegram/messages.py) -- so a letter that is out is known
+    with its buttons whatever becomes of the attempt.
 
     A failure to write is logged loudly and does not fail the attempt:
     the answer is still applied to the delivery, and failing the attempt
@@ -461,7 +467,9 @@ async def record_channel_answer(
         error=answer.error,
         template_unresolved=list(answer.template_unresolved) or None,
     )
-    write = asyncio.ensure_future(_write_channel_answer(row, llm_answer, names))
+    write = asyncio.ensure_future(
+        _write_channel_answer(row, llm_answer, message, names),
+    )
     try:
         return await asyncio.shield(write)
     except asyncio.CancelledError:
@@ -472,15 +480,19 @@ async def record_channel_answer(
 async def _write_channel_answer(
     row: NotificationTransition,
     llm_answer: LLMAnswer | None,
+    message: TelegramMessage | None,
     names: dict[str, str],
 ) -> bool:
-    """The channel's answer (and the model's) in one transaction of its own."""
+    """The channel's answer (and the model's, and the message Telegram took)
+    in one transaction of its own."""
     factory = get_session_factory()
     async with factory() as session:
         try:
             session.add(row)
             if llm_answer is not None:
                 session.add(llm_answer)
+            if message is not None:
+                session.add(message)
             await session.commit()
         except Exception as exc:
             await session.rollback()

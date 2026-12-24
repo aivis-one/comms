@@ -68,6 +68,8 @@ _SENTINEL = "zq" + "LETTER" + "v7"
 
 
 class _Bot:
+    id = 1
+
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
 

@@ -197,6 +197,7 @@ async def _handle_notification_request(
             correlation=event.correlation,
             language=event.language,
             content_html=event.content_html,
+            telegram=event.telegram,
         )
     except ValidationError as exc:
         # The request cannot be accepted (undeclared type, an expiry

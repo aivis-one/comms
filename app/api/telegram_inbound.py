@@ -119,6 +119,25 @@ class FileEvent(InboundEventBase):
     )
 
 
+class PressEvent(InboundEventBase):
+    """A press of a button of your message."""
+
+    kind: Literal["press"]
+    at: datetime = Field(
+        description="When comms took the press, UTC: Telegram gives a press no "
+        "time of its own.",
+    )
+    data: str = Field(
+        description="The `data` of the button, as the request's "
+        "`telegram.buttons` gave it. Only a button of the message pressed: "
+        "anything else is dropped.",
+    )
+    message: str = Field(
+        description="comms' reference to the message: opaque, kept as long as "
+        "the job that sent it.",
+    )
+
+
 class OtherEvent(InboundEventBase):
     """Anything else in the private chat: a voice, a photo, a GIF, a sticker."""
 
@@ -150,7 +169,7 @@ class FileResultEvent(BaseModel):
 
 
 InboundItem = Annotated[
-    StartEvent | TextEvent | FileEvent | OtherEvent | FileResultEvent,
+    StartEvent | TextEvent | FileEvent | PressEvent | OtherEvent | FileResultEvent,
     Field(discriminator="kind"),
 ]
 
@@ -177,8 +196,10 @@ _INBOUND = (
     "(every read, an empty one too, refreshes the cursor). 422 `validation`: "
     "a limit out of its bounds, or a cursor malformed, of another listing or "
     "from the future. Over 30 events of one person in one minute the rest are "
-    "not in the feed; a `file_result` -- the end of a copy you asked for -- "
-    "is not counted among them. A deleted recipient's events are gone with them. Be "
+    "not in the feed; a press counts as an event, by the minute comms took "
+    "it, and a `file_result` -- the end of a copy you asked for -- is not "
+    "counted. A press after the first of a message sent with `one_shot` is no "
+    "event. A deleted recipient's events are gone with them. Be "
     "ready for a `kind` you do not know: pass over it. The route exists only "
     "with the option `telegram_inbound` on. Reads only."
 )

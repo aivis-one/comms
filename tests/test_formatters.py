@@ -48,6 +48,7 @@ from app.engine.formatters import (
     PermanentDeliveryError,
     RateLimitedError,
     TelegramFormatter,
+    TelegramSent,
     UnavailableChannelFormatter,
     build_formatters,
     close_formatters,
@@ -57,6 +58,7 @@ from app.engine.formatters import (
 from app.engine.models import Notification, NotificationDelivery
 from app.engine.service import _deliver_single
 from app.profile.registry import registry
+from app.telegram.messages import SentMessage
 from tests.helpers import next_telegram_id
 
 BOT_URL = "https://t.me/comms_testbot"
@@ -68,6 +70,8 @@ _NO_MODEL = UnavailableChannelFormatter("llm", "not configured")
 
 class _FakeBot:
     """Minimal aiogram Bot stand-in recording send_message kwargs."""
+
+    id = 7
 
     def __init__(self, error: Exception | None = None) -> None:
         self.error = error
@@ -293,7 +297,9 @@ class TestTelegramDeliver:
             _notification(action_data={"extra": "x"}), _delivery(), recipient,
         )
 
-        assert ok is True
+        # TI-4: a letter Telegram took says where its message is.
+        assert recipient.telegram_id is not None
+        assert ok == TelegramSent((), SentMessage(7, recipient.telegram_id, 1))
         (call,) = bot.calls
         assert call["chat_id"] == recipient.telegram_id
         # en fixture sheet: title "{title}", body "{body} [{extra}]".
@@ -417,7 +423,7 @@ class TestHtmlEscaping:
 
         ok = await fmt.deliver(notification, _delivery(), _recipient())
 
-        assert ok is True
+        assert isinstance(ok, TelegramSent) and ok.unresolved == ()
         (call,) = bot.calls
         assert call["text"] == (
             "<b>Баланс &lt; 0 &amp; просрочен</b>\n\na &gt; b &amp; c"
@@ -492,7 +498,7 @@ class TestRenderErrorFallback:
 
         ok = await fmt.deliver(notification, _delivery(), _recipient())
 
-        assert ok is True
+        assert isinstance(ok, TelegramSent) and ok.unresolved == ()
         (call,) = bot.calls
         # Stored body ("World") delivered instead of the broken template.
         assert "World" in call["text"]

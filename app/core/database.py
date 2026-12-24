@@ -114,12 +114,13 @@ class Pool:
 # whichever process asked next, under load, where it is hardest to see.
 # tests/test_connection_budget.py holds the sum against the compose
 # file, the uvicorn --workers count included.
-#   worker 10 + 29 -- its lanes' slots each hold a journal session while
+#   worker 10 + 30 -- its lanes' slots each hold a journal session while
 #       they call (app/engine/service.py LANE_CONCURRENCY), each of its
 #       lanes' places holds an attempt's session or a pass's selection
 #       (LANE_JOBS, P5-L), the maintenance loop holds one, the poll of the
 #       bot's updates one (TI-1), the copies of people's files three
-#       (TI-3): 25 + 9 + 1 + 1 + 3, the whole of it at once
+#       (TI-3), the changes of sent messages one (TI-4):
+#       25 + 9 + 1 + 1 + 3 + 1, the whole of it at once
 #       (tests/test_lanes.py). Its wake listener holds one more, on its own
 #       engine outside this pool
 #       (app/engine/wake.py).
@@ -133,7 +134,7 @@ class Pool:
 #   PROBE_CONNECTIONS): one probe in flight per process at a time.
 POOLS: dict[ProcessRole, Pool] = {
     ProcessRole.API: Pool(size=10, overflow=10),
-    ProcessRole.WORKER: Pool(size=10, overflow=29),
+    ProcessRole.WORKER: Pool(size=10, overflow=30),
     ProcessRole.CONSUMER: Pool(size=5, overflow=5),
     ProcessRole.AUTH: Pool(size=2, overflow=2),
 }

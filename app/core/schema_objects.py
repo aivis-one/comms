@@ -459,6 +459,16 @@ MIGRATION_OWNED_INDEXES: dict[str, IndexShape] = {
             "WHERE ((outcome)::text = 'pending'::text)"
         ),
     ),
+    # One row per message of a bot's chat (TI-4, migration 0064), and the
+    # look-up of a press (app/telegram/messages.py pressed_message).
+    "uq_telegram_messages_place": IndexShape(
+        unique=True,
+        definition=(
+            "CREATE UNIQUE INDEX uq_telegram_messages_place "
+            "ON public.telegram_messages USING btree "
+            "(bot_id, chat_id, message_id)"
+        ),
+    ),
 }
 
 # Migration-owned CHECK constraints. NOT in the filter list above, and
@@ -539,6 +549,10 @@ MIGRATION_OWNED_CHECKS = frozenset({
     # A signed link to the product's storage never outlives its copy (TI-3,
     # migration 0063).
     "ck_inbound_copies_link_while_pending",
+    # The buttons of a Telegram message (TI-4, migration 0064): on the job
+    # SQL NULL or a value; the one press only of a `one_shot` message.
+    "ck_notifications_telegram_not_json_null",
+    "ck_telegram_messages_pressed",
     # A variant and its request (P5-4, migration 0033): a language is a
     # token of one form; a job key is never blank; a variant is exactly
     # one of its three forms, and its text is never blank.

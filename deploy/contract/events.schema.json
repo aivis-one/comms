@@ -245,6 +245,50 @@
             "type": ["string", "null"],
             "x-maxUtf8Bytes": 100000
           },
+          "telegram": {
+            "description": "Letter, optional: the buttons of the message in Telegram whose press comes back to you as the event `press` of GET /api/v1/inbound. Only for a type with telegram among its channels -- refused for any other, an llm type included -- and only on an instance with the option `telegram_inbound` on: without it nobody would hear a press. The link button of `action_data` stays and is the last row. One block per job: every recipient of the job gets the same buttons. comms remembers the buttons of a message as long as its job (NOTIFICATION_RETENTION_DAYS); a later press is dropped. null is no block.",
+            "type": ["object", "null"],
+            "additionalProperties": false,
+            "required": ["buttons"],
+            "properties": {
+              "buttons": {
+                "description": "The rows from the top, the buttons of a row from the left; at most x-maxButtons in all the rows together.",
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 12,
+                "x-maxButtons": 12,
+                "items": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 12,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["name", "data"],
+                    "properties": {
+                      "name": {
+                        "description": "Names the label: the field `buttons.<name>` of the type's telegram sheet (profile.schema.json, channelSheet). With no such text the name itself is the label.",
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 32,
+                        "pattern": "^[a-z0-9_]+$"
+                      },
+                      "data": {
+                        "description": "Yours, opaque: comes back with the press as it is. At most x-maxUtf8Bytes in UTF-8 -- longer refuses the request, nothing is cut.",
+                        "type": "string",
+                        "minLength": 1,
+                        "x-maxUtf8Bytes": 64
+                      }
+                    }
+                  }
+                }
+              },
+              "one_shot": {
+                "description": "true: the first press of any button is the only one that comes to you, and comms takes every button of the message away, the link button too. false or absent: every press comes.",
+                "type": "boolean"
+              }
+            }
+          },
           "llm_audio": {
             "description": "Envelope, an llm type only: the signed link to the letter's audio body, beside the letter and never inside it. Whether the link is on the product's storage (PRODUCT_STORAGE_ADDRESS) is decided at intake. The body reaches the model as ONE MORE user message at the end of `messages` -- a content part of type input_audio, the raw bytes in base64 with `format` -- and nothing of the letter is changed: write the prompt knowing the audio comes last.",
             "type": "object",

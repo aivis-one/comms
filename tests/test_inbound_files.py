@@ -54,7 +54,7 @@ from tests.test_inbound_events import (  # noqa: F401 -- a fixture among them
     _sent,
     api,
 )
-from tests.test_telegram_inbound import _TOKEN, _stop, _switch
+from tests.test_telegram_inbound import _BOT_ID, _TOKEN, _stop, _switch
 
 MB = 1024 * 1024
 _SIGN = "zq7" + "SIGNATURE"
@@ -750,7 +750,7 @@ class TestTheEnd:
                 ))
         async with get_session_factory()() as session, session.begin():
             await events.record_update(session, events.InboundUpdate(
-                1, "message", _sent(1, text="x", date=_AT)["message"],
+                _BOT_ID, 1, "message", _sent(1, text="x", date=_AT)["message"],
             ))
         async with get_session_factory()() as session:
             kinds = (await session.scalars(select(InboundEvent.kind))).all()

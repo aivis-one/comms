@@ -9,9 +9,9 @@
 # bad and takes it with nothing to hand over; a restart in the middle of a batch
 # goes on from the first one not taken.
 #
-# LOCKS: the bot's row first, then whatever the handler locks (the feed's
-# lock, app/inbound/feed.py). Nobody else
-# writes the row, but the note of a conflict, in a transaction of its own.
+# LOCKS: the bot's row first, then whatever the handler locks (a message
+# pressed, app/telegram/messages.py; the feed's lock, app/inbound/feed.py).
+# Nobody else writes the row, but the note of a conflict, in a transaction of its own.
 #
 # A CURSOR GROWS OLD (CURSOR_TRUSTED). Telegram numbers updates one after
 # another -- but after a week without one the next number is random (the Bot
@@ -46,6 +46,7 @@ class InboundUpdate:
     """One update of a private chat, as Telegram sent it: `body` is the
     object under the name `kind`, not read further here."""
 
+    bot_id: int
     update_id: int
     kind: UpdateKind
     body: dict[str, Any]

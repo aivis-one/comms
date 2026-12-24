@@ -27,7 +27,8 @@
 #   - with the option telegram_inbound and the channel telegram on, the
 #     poll of the bot's updates (inbound.poll.run_inbound, TI-1) and the
 #     copies of people's files into the product's storage
-#     (inbound.transfer.run_copies, TI-3).
+#     (inbound.transfer.run_copies, TI-3), and the changes of sent messages
+#     a press owes (telegram.changes.run_changes, TI-4).
 # Keeping the loops and both cadence gates here is what lets `engine`
 # stay MESSAGING-FREE (Phase 4b, edit 3 / the DAG hygiene of 3b): the
 # only place that imports both engine and messaging is this entrypoint.
@@ -150,6 +151,7 @@ from app.profile.loader import (
     install_profile_from_settings,
     lanes_mixing_llm,
 )
+from app.telegram.changes import run_changes
 
 logger = structlog.get_logger()
 
@@ -264,6 +266,10 @@ INBOUND_SESSIONS = 1
 # while a copy is claimed or its end is written; none while a file is on its
 # way (app/inbound/transfer.py).
 COPY_SESSIONS = COPY_PLACES
+
+# Sessions the changes of sent messages hold at once (TI-4): one, while a
+# change is taken or closed; none during its call (app/telegram/changes.py).
+CHANGES_SESSIONS = 1
 
 
 async def run_maintenance_pass() -> int:
@@ -581,10 +587,11 @@ async def _lane_loop(lane: Lane, wake: asyncio.Event) -> None:
 async def run_worker_loop() -> None:
     """The worker's loops: one per lane of this process and one for
     maintenance, each with its own interval, the listener that
-    wakes the lane loops (app/engine/wake.py), and, when the
-    instance receives what people send its bot, the poll of it
-    (app/inbound/poll.py) and the copies of its files
-    (app/inbound/transfer.py). Runs until cancelled.
+    wakes the lane loops (app/engine/wake.py), and, when the instance
+    receives what people send its bot, the poll of it (app/inbound/poll.py),
+    the copies of its files (app/inbound/transfer.py) and the changes of
+    sent messages a press owes (app/telegram/changes.py). Runs until
+    cancelled.
 
     In a task group: cancelling this cancels every loop; a loop that
     ends any other way (each catches Exception, so only a
@@ -688,8 +695,10 @@ async def run_worker_loop() -> None:
             )
             group.create_task(listen_for_wakes(wakes))
             if settings.telegram_inbound_on:
-                group.create_task(run_inbound())
+                pressed = asyncio.Event()
+                group.create_task(run_inbound(pressed))
                 group.create_task(run_copies())
+                group.create_task(run_changes(pressed))
     except asyncio.CancelledError:
         logger.info("notification_worker_stopped")
         return

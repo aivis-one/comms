@@ -73,7 +73,7 @@ class InboundEvent(Base):
     )
     event_id: Mapped[UUID] = mapped_column(nullable=False, default=uuid4)
     kind: Mapped[str] = mapped_column(String(16), nullable=False)
-    # Telegram's time; received_at is the database's.
+    # Telegram's time, of a press ours; received_at is the database's.
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     telegram_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     received_at: Mapped[datetime] = mapped_column(

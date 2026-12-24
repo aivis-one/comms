@@ -88,6 +88,7 @@ from app.core.constants import (
 )
 from app.core.contract import (
     EVENT_NAMES,
+    ITEMS,
     SCHEMA,
     ContractError,
     fields,
@@ -177,6 +178,9 @@ class NotificationRequest:
     # validate_content_html): part of the letter; None -- the email is
     # composed as before.
     content_html: str | None = None
+    # The buttons of the Telegram message (TI-4, validate_telegram_block):
+    # {buttons: rows of {name, data}, one_shot}; None -- no such buttons.
+    telegram: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -653,6 +657,80 @@ def validate_content_html(
             f"the HTML of a letter"
         )
     return value
+
+
+_TELEGRAM = prop(EVENT_NOTIFICATION_REQUEST, "telegram")
+_ROWS = prop(EVENT_NOTIFICATION_REQUEST, "telegram", "buttons")
+_BUTTON = prop(EVENT_NOTIFICATION_REQUEST, "telegram", "buttons", ITEMS, ITEMS)
+_BUTTON_NAME = _BUTTON["properties"]["name"]
+_BUTTON_NAME_FORM = re.compile(_BUTTON_NAME["pattern"])
+MAX_BUTTONS = number(_ROWS, "x-maxButtons")
+MAX_BUTTON_DATA_BYTES = number(_BUTTON["properties"]["data"], "x-maxUtf8Bytes")
+
+
+def _telegram_button(button: Any, event: str) -> dict[str, str]:
+    where = "telegram.buttons"
+    if not isinstance(button, dict):
+        raise ValidationError(f"{event}: a button of {where} must be a JSON object")
+    _refuse_unknown(
+        f"{event}: a button of {where} has", button, _BUTTON["properties"].keys(),
+    )
+    name, data = button.get("name"), button.get("data")
+    if (
+        not isinstance(name, str)
+        or len(name) > number(_BUTTON_NAME, "maxLength")
+        or not _BUTTON_NAME_FORM.fullmatch(name)
+    ):
+        raise ValidationError(
+            f"{event}: {where}[].name must be 1 to "
+            f"{_BUTTON_NAME['maxLength']} characters of a-z, 0-9 and _"
+        )
+    if not isinstance(data, str) or not data:
+        raise ValidationError(f"{event}: {where}[].data must be a non-empty string")
+    if len(data.encode("utf-8")) > MAX_BUTTON_DATA_BYTES:
+        raise ValidationError(
+            f"{event}: {where}[].data exceeds {MAX_BUTTON_DATA_BYTES} bytes "
+            f"in UTF-8"
+        )
+    return {"name": name, "data": data}
+
+
+def validate_telegram_block(
+    block: Any, *, event: str = EVENT_NOTIFICATION_REQUEST,
+) -> dict[str, Any]:
+    """The FORM of the buttons of a Telegram message (TI-4): rows of
+    buttons, none empty, at most MAX_BUTTONS in all; `one_shot` false when
+    absent. Whose data it is comms does not ask: a refusal names the field,
+    never a value."""
+    if not isinstance(block, dict):
+        raise ValidationError(f"{event}: telegram must be a JSON object")
+    _refuse_unknown(
+        f"{event}: telegram has", block, _TELEGRAM["properties"].keys(),
+    )
+    rows = block.get("buttons")
+    if (
+        not isinstance(rows, list)
+        or not rows
+        or not all(isinstance(row, list) and row for row in rows)
+    ):
+        raise ValidationError(
+            f"{event}: telegram.buttons must be a non-empty list of non-empty "
+            f"rows of buttons"
+        )
+    count = sum(len(row) for row in rows)
+    if count > MAX_BUTTONS:
+        raise ValidationError(
+            f"{event}: telegram.buttons has {count} buttons; the limit is "
+            f"{MAX_BUTTONS}"
+        )
+    return {
+        "buttons": [
+            [_telegram_button(button, event) for button in row] for row in rows
+        ],
+        "one_shot": _bool(
+            block.get("one_shot", False), "telegram.one_shot", event,
+        ),
+    }
 
 
 def validate_action_data(
@@ -1201,6 +1279,9 @@ def _parse_notification_request(
                 f"'body' with more than whitespace in it: the text part of "
                 f"the email"
             )
+    telegram: dict[str, Any] | None = None
+    if data.get("telegram") is not None:
+        telegram = validate_telegram_block(data["telegram"])
     llm_audio: dict[str, Any] | None = None
     if "llm_audio" in data:
         llm_audio = validate_llm_audio(data["llm_audio"])
@@ -1240,6 +1321,7 @@ def _parse_notification_request(
         llm_audio=llm_audio,
         language=language,
         content_html=content_html,
+        telegram=telegram,
     )
 
 

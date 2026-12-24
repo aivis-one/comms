@@ -190,9 +190,11 @@ class TestTheEvents:
             "name": "A", "language": None, "text": "x",
         }
 
-    async def test_a_press_and_a_group_leave_no_event(
+    async def test_a_strangers_press_and_a_group_leave_no_event(
         self, telegram: _Telegram,  # noqa: F811
     ) -> None:
+        """No press was an event until TI-4; now one of a message comms sent
+        is (tests/test_telegram_buttons.py), and this one is of none."""
         group = _sent(2, text="x")
         group["message"]["chat"]["type"] = "group"
         await _receive(telegram, _press(1), group)

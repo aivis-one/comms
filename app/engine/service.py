@@ -119,6 +119,7 @@ from app.engine.formatters import (
     PermanentDeliveryError,
     RateLimitedError,
     Sent,
+    TelegramSent,
     get_formatter,
     get_model_channel,
     has_address,
@@ -149,6 +150,8 @@ from app.profile.registry import (
     RecipientSchedule,
     registry,
 )
+from app.telegram.messages import remembered
+from app.telegram.models import TelegramMessage
 
 logger = structlog.get_logger()
 
@@ -837,6 +840,7 @@ async def create_notification(
     address_target: bool = False,
     language: str | None = None,
     content_html: str | None = None,
+    telegram: dict[str, Any] | None = None,
 ) -> Notification:
     """Create a new Notification record.
 
@@ -895,6 +899,10 @@ async def create_notification(
             `email`). Only for a type with email among its channels, with
             the frame of a letter in the installed texts, and never to the
             target address; kept in email_contents beside the job.
+        telegram: The buttons of the Telegram message (TI-4), their form
+            checked at the stream boundary. Only for a type with telegram
+            among its channels, and only with the option
+            `telegram_inbound` on: a press nobody hears is a dead button.
 
     Returns:
         The created Notification (flushed, not committed).
@@ -939,6 +947,19 @@ async def create_notification(
             f"type {type} has no email channel: the request may not "
             f"carry 'email'"
         )
+    if telegram is not None:
+        if DeliveryChannel.TELEGRAM not in record.value("channels"):
+            raise ValidationError(
+                f"type {type} has no telegram channel: the request may not "
+                f"carry 'telegram'"
+            )
+        # The option, not telegram_inbound_on: with the channel telegram off
+        # the job is taken and ends in its outcome, as any other.
+        if settings.telegram_inbound_enabled != "true":
+            raise ValidationError(
+                "the option telegram_inbound is off, nothing would hear a "
+                "press: the request may not carry 'telegram.buttons'"
+            )
     if content_html is not None:
         # The HTML of the content goes only into the brand's frame (M-3):
         # by the type's channels and the texts in effect now, as the
@@ -1081,6 +1102,7 @@ async def create_notification(
         target_value=target_value,
         action_data=action_data,
         email=email,
+        telegram=telegram,
         channels=channels,
         category=category,
         push_on=push_on,
@@ -2171,6 +2193,7 @@ async def _deliver_single(
     the brand's frame (ContentChannel.deliver_content).
     """
     llm_answer: LLMAnswer | None = None
+    message: TelegramMessage | None = None
     timeout: float
     if call is None:
         timeout = settings.lane_deliver_timeout(Lane(notification.lane))
@@ -2283,6 +2306,16 @@ async def _deliver_single(
                 error=journal.answer_text(answer, exc),
             )
         else:
+            if isinstance(success, TelegramSent):
+                # Where the message is, and its buttons (TI-4): kept with
+                # the channel's answer.
+                assert isinstance(recipient, Recipient)
+                message = remembered(
+                    success.message,
+                    notification_id=notification.id,
+                    recipient_id=recipient.id,
+                    block=notification.telegram,
+                )
             outcome = _DeliveryOutcome(
                 success=bool(success),
                 in_app=success if isinstance(success, InAppLetter) else None,
@@ -2297,7 +2330,7 @@ async def _deliver_single(
                 else journal.Answer(outcome=ChannelAnswer.TRANSIENT)
             )
         stored = await journal.record_channel_answer(
-            delivery, answer, llm_answer=llm_answer,
+            delivery, answer, llm_answer=llm_answer, message=message,
         )
         if llm_answer is not None and not stored:
             # The model answered and the answer could not be kept: not a

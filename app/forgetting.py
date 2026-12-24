@@ -18,6 +18,11 @@
 #     into the product's storage (TI-2, TI-3, app/inbound/feed.py erase_of),
 #     by the telegram_id the tombstone erased -- deleted, whatever the
 #     option `telegram_inbound`;
+#   - the messages sent to them in Telegram, as comms remembers them, and
+#     the removals of buttons still owed (TI-4, app/telegram/messages.py
+#     erase_of) -- deleted, by the recipient, AFTER withdraw_recipient: it
+#     holds every job of theirs by then, so no attempt in flight writes one
+#     more. A press after it is a stranger's;
 #   - deliveries still waiting -> RECIPIENT_INACTIVE (SENT when the
 #     channel already accepted them), their jobs folded; error_message
 #     cleared on every delivery of theirs, and provider_text on every
@@ -126,6 +131,7 @@ from app.messaging.models import SectionMember, ThreadReadState
 from app.oauth.consent import erase_codes_of
 from app.oauth.signin import erase_sessions_of
 from app.oauth.tokens import erase_of_person, revoke_of_person
+from app.telegram.messages import erase_of as erase_messages_of
 
 logger = structlog.get_logger()
 
@@ -160,6 +166,7 @@ async def forget_recipient(
     if telegram_id is not None:
         await erase_of(session, telegram_id)
     closed = await withdraw_recipient(session, recipient_id)
+    await erase_messages_of(session, recipient_id)
     await erase_codes_of(session, recipient_id)
     await erase_sessions_of(session, recipient_id)
     await erase_of_person(session, recipient_id)

@@ -116,6 +116,7 @@ from app.profile.telegram_html import (
     telegram_is_empty,
     telegram_text_length,
 )
+from app.telegram.messages import SentMessage
 
 if TYPE_CHECKING:
     from aiogram import Bot
@@ -206,15 +207,28 @@ class Sent:
     unresolved: tuple[str, ...]
 
 
-def sent_letter(rendered: Sequence[RenderedField | None]) -> bool | Sent:
-    """What a channel returns for a letter it sent: True, or Sent with
-    every path that did not resolve in its fields, once, in order."""
+@dataclass(frozen=True)
+class TelegramSent(Sent):
+    """A letter Telegram took (TI-4), and where its message is."""
+
+    message: SentMessage
+
+
+def _unresolved(rendered: Sequence[RenderedField | None]) -> tuple[str, ...]:
+    """Every path that did not resolve in the fields, once, in order."""
     unresolved: list[str] = []
     for field_ in rendered:
         for path in () if field_ is None else field_.unresolved:
             if path not in unresolved:
                 unresolved.append(path)
-    return Sent(tuple(unresolved)) if unresolved else True
+    return tuple(unresolved)
+
+
+def sent_letter(rendered: Sequence[RenderedField | None]) -> bool | Sent:
+    """What a channel returns for a letter it sent: True, or Sent with
+    every path that did not resolve in its fields, once, in order."""
+    unresolved = _unresolved(rendered)
+    return Sent(unresolved) if unresolved else True
 
 
 class ChannelFormatter(Protocol):
@@ -236,10 +250,11 @@ class ChannelFormatter(Protocol):
         Returns:
             True if delivery succeeded, False otherwise -- or Sent: the
             letter went, and fields of its template did not resolve
-            (TPL-1; the service writes their paths with the channel's
-            answer). Two forms on purpose: a channel without templates
-            (in_app) and every stand-in that returns True stay what they
-            are, and Sent is truthy wherever the answer is only "sent".
+            (TPL-1), or Telegram said where the message is (TelegramSent,
+            TI-4); the service writes both with the channel's answer. Two
+            forms on purpose: a channel without templates (in_app) and
+            every stand-in that returns True stay what they are, and Sent
+            is truthy wherever the answer is only "sent".
 
         Raises:
             PermanentDeliveryError: If delivery failed permanently.
@@ -747,7 +762,8 @@ class TelegramFormatter:
         PRESENTATION (Phase 3a item 1): button_text / disable_preview
         / silent come from the template sheet (localizable default),
         else the channel's default; the deep-link button appears when
-        action_data carries an action.
+        action_data carries an action, under the rows of the request's
+        own buttons (TI-4).
 
         Raises:
             PermanentDeliveryError: If the recipient has no telegram_id,
@@ -823,9 +839,31 @@ class TelegramFormatter:
         if refusal is not None:
             raise MessageRejectedError(refusal)
 
-        # Build inline keyboard if a deep link is available.
+        # THE REQUEST'S BUTTONS (TI-4), row by row: the label is the sheet's
+        # `buttons.<name>`, rendered as button_text below -- plain text, RAW
+        # variables -- or the name: with no text, and when the text comes
+        # out blank, which Telegram refuses with the whole message.
+        rows: list[list[InlineKeyboardButton]] = []
+        for row in (notification.telegram or {}).get("buttons", ()):
+            keys = []
+            for button in row:
+                label = render_field(
+                    notification_type=notification.type,
+                    channel=DeliveryChannel.TELEGRAM,
+                    field=f"buttons.{button['name']}",
+                    locale=locale,
+                    variables=raw_variables,
+                )
+                rendered.append(label)
+                keys.append(InlineKeyboardButton(
+                    text=(label.text if label is not None else "").strip()
+                    or button["name"],
+                    callback_data=button["data"],
+                ))
+            rows.append(keys)
+
+        # The link, the last row, if a deep link is available.
         deep_link = self.format_deep_link(notification.action_data)
-        keyboard = None
         if deep_link:
             # BUTTON TEXT (Phase 3a item 1 / fix A), priority low ->
             # high: hardcoded "Open" < template sheet field
@@ -851,11 +889,8 @@ class TelegramFormatter:
             if rendered_button is not None:
                 button_text = rendered_button.text
             rendered.append(rendered_button)
-            keyboard = InlineKeyboardMarkup(
-                inline_keyboard=[
-                    [InlineKeyboardButton(text=button_text, url=deep_link)]
-                ]
-            )
+            rows.append([InlineKeyboardButton(text=button_text, url=deep_link)])
+        keyboard = InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
 
         # PRESENTATION FLAGS (Phase 3a item 1), priority low -> high:
         # channel default < template sheet flag (bool leaf, resolved
@@ -871,7 +906,7 @@ class TelegramFormatter:
         silent = False if sheet_silent is None else sheet_silent
 
         try:
-            await self._bot.send_message(
+            message = await self._bot.send_message(
                 chat_id=chat_id,
                 text=text,
                 parse_mode=ParseMode.HTML,
@@ -879,7 +914,10 @@ class TelegramFormatter:
                 disable_web_page_preview=disable_preview,
                 disable_notification=silent,
             )
-            return sent_letter(rendered)
+            return TelegramSent(
+                _unresolved(rendered),
+                SentMessage(self._bot.id, chat_id, message.message_id),
+            )
 
         except TelegramAPIError as exc:
             # 429 first: TelegramRetryAfter IS-A TelegramAPIError, and

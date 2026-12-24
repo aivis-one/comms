@@ -145,6 +145,8 @@ class TestKeysAreEscaped:
         sent: list[dict[str, Any]] = []
 
         class _Bot:
+            id = 1
+
             async def send_message(self, **kwargs: Any) -> Any:
                 sent.append(kwargs)
                 return SimpleNamespace(message_id=1)

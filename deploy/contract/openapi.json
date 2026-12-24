@@ -1444,6 +1444,7 @@
                   "file": "#/components/schemas/FileEvent",
                   "file_result": "#/components/schemas/FileResultEvent",
                   "other": "#/components/schemas/OtherEvent",
+                  "press": "#/components/schemas/PressEvent",
                   "start": "#/components/schemas/StartEvent",
                   "text": "#/components/schemas/TextEvent"
                 },
@@ -1458,6 +1459,9 @@
                 },
                 {
                   "$ref": "#/components/schemas/FileEvent"
+                },
+                {
+                  "$ref": "#/components/schemas/PressEvent"
                 },
                 {
                   "$ref": "#/components/schemas/OtherEvent"
@@ -2617,6 +2621,85 @@
           }
         },
         "title": "PreferencesPatch",
+        "type": "object"
+      },
+      "PressEvent": {
+        "properties": {
+          "at": {
+            "description": "When comms took the press, UTC: Telegram gives a press no time of its own.",
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "data": {
+            "description": "The `data` of the button, as the request's `telegram.buttons` gave it. Only a button of the message pressed: anything else is dropped.",
+            "title": "Data",
+            "type": "string"
+          },
+          "event_id": {
+            "description": "The event's own id: an event read twice is one event.",
+            "format": "uuid",
+            "title": "Event Id",
+            "type": "string"
+          },
+          "kind": {
+            "const": "press",
+            "title": "Kind",
+            "type": "string"
+          },
+          "language": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Telegram's language_code, as it is.",
+            "title": "Language"
+          },
+          "message": {
+            "description": "comms' reference to the message: opaque, kept as long as the job that sent it.",
+            "title": "Message",
+            "type": "string"
+          },
+          "name": {
+            "description": "First and last name as Telegram gives them. Written by the person: escape it where you show it.",
+            "title": "Name",
+            "type": "string"
+          },
+          "recipient_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The recipient with this telegram_id in comms' address book at the moment of the read; null when there is none, or more than one.",
+            "title": "Recipient Id"
+          },
+          "telegram_id": {
+            "description": "The person's id in Telegram.",
+            "title": "Telegram Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "event_id",
+          "at",
+          "telegram_id",
+          "recipient_id",
+          "name",
+          "language",
+          "kind",
+          "data",
+          "message"
+        ],
+        "title": "PressEvent",
         "type": "object"
       },
       "Purpose": {
@@ -4302,7 +4385,7 @@
     },
     "/api/v1/inbound": {
       "get": {
-        "description": "What people sent the instance's Telegram bot in private chats, in the order it came: a person's `start` is before their `file`. Without a cursor the feed starts at the beginning of what comms keeps -- 7 days; the same cursor answers the same events. Read on until `items` is empty; then follow the stream `comms:events:inbound` (deploy/contract/inbound-push.schema.json) or ask again later. 410 `cursor_expired`: the cursor was read almost 7 days ago or more, and some events after it may be deleted -- start again without a cursor (every read, an empty one too, refreshes the cursor). 422 `validation`: a limit out of its bounds, or a cursor malformed, of another listing or from the future. Over 30 events of one person in one minute the rest are not in the feed; a `file_result` -- the end of a copy you asked for -- is not counted among them. A deleted recipient's events are gone with them. Be ready for a `kind` you do not know: pass over it. The route exists only with the option `telegram_inbound` on. Reads only.",
+        "description": "What people sent the instance's Telegram bot in private chats, in the order it came: a person's `start` is before their `file`. Without a cursor the feed starts at the beginning of what comms keeps -- 7 days; the same cursor answers the same events. Read on until `items` is empty; then follow the stream `comms:events:inbound` (deploy/contract/inbound-push.schema.json) or ask again later. 410 `cursor_expired`: the cursor was read almost 7 days ago or more, and some events after it may be deleted -- start again without a cursor (every read, an empty one too, refreshes the cursor). 422 `validation`: a limit out of its bounds, or a cursor malformed, of another listing or from the future. Over 30 events of one person in one minute the rest are not in the feed; a press counts as an event, by the minute comms took it, and a `file_result` -- the end of a copy you asked for -- is not counted. A press after the first of a message sent with `one_shot` is no event. A deleted recipient's events are gone with them. Be ready for a `kind` you do not know: pass over it. The route exists only with the option `telegram_inbound` on. Reads only.",
         "operationId": "read_inbound_api_v1_inbound_get",
         "parameters": [
           {

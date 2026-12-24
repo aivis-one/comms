@@ -362,6 +362,8 @@ class TestLocaleFallbackChain:
         calls: list[dict[str, Any]] = []
 
         class _FakeBot:
+            id = 1
+
             async def send_message(self, **kwargs: Any) -> Any:
                 calls.append(kwargs)
                 return SimpleNamespace(message_id=1)

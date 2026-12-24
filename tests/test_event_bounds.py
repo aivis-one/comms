@@ -205,6 +205,18 @@ _BUILD: dict[tuple[str, str], tuple[str, Build]] = {
     # tests/test_content_html.py's (test_the_bound_in_bytes).
     ("notification_request", "content_html"): (
         "content_html", lambda n: _request(content_html="h" * n)),
+    ("notification_request", "telegram.buttons"): (
+        "telegram.buttons", lambda n: _request(
+            telegram={"buttons": [[{"name": "b", "data": "d"}]] * n})),
+    ("notification_request", "telegram.buttons[]"): (
+        "telegram.buttons", lambda n: _request(
+            telegram={"buttons": [[{"name": "b", "data": "d"}] * n]})),
+    ("notification_request", "telegram.buttons[][].name"): (
+        "telegram.buttons[].name", lambda n: _request(
+            telegram={"buttons": [[{"name": "b" * n, "data": "d"}]]})),
+    ("notification_request", "telegram.buttons[][].data"): (
+        "telegram.buttons[].data", lambda n: _request(
+            telegram={"buttons": [[{"name": "b", "data": "d" * n}]]})),
     ("notification_request", "llm_audio.url"): ("llm_audio.url", lambda n: _request(
         llm_audio={"url": "http://h/" + "p" * (n - 9), "format": "wav"})),
     ("notification_request", "llm_audio.format"): (
@@ -366,7 +378,9 @@ _SAMPLES: dict[str, list[dict[str, Any]]] = {
                  correlation="c", action_data={"action": "a", "params": {}},
                  email={"subject": "s", "text": "t"}),
         _request(llm=_letter(), llm_audio={"url": "http://h/a", "format": "wav"},
-                 content_html="<p>x</p>"),
+                 content_html="<p>x</p>",
+                 telegram={"buttons": [[{"name": "b", "data": "d"}]],
+                           "one_shot": True}),
     ],
     "reminder_cancel": [_cancel(target_type="group", target_value="g")],
     "user_upserted": [_snapshot(roles=["r"])],

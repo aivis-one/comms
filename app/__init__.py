@@ -10,8 +10,10 @@
 #   rank 0  core                         settings, database, sanitizer,
 #                                        the closed sets (channels, lanes)
 #   rank 1  profile                      the product's types and templates
-#   rank 2  audience, messaging, login   recipients and groups; threads;
-#                                        the sign-in attempts (v4.2)
+#   rank 2  audience, messaging, login,  recipients and groups; threads;
+#           telegram                     the sign-in attempts (v4.2); the
+#                                        messages sent to Telegram (v4.7):
+#                                        engine writes them, inbound reads
 #   rank 3  engine, oauth, inbound       intake, pipeline, journal; the
 #                                        AI clients' documents (v4.6);
 #                                        what people send the bot (v4.7)

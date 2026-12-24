@@ -10,9 +10,20 @@
 # /start alone or with a code of Telegram's form; `text` -- any other text;
 # `file` -- an audio or a document; `other` -- the rest, without content, so
 # the product can answer. A GIF is `other`: Telegram gives it a `document`
-# too, for old clients, so `animation` is asked first. A press is no event
-# yet (TI-4). What a person wrote under a file is its `caption`, whole, a
-# command or not: the kind is `file`.
+# too, for old clients, so `animation` is asked first. What a person wrote
+# under a file is its `caption`, whole, a command or not: the kind is `file`.
+# A press is `press`.
+#
+# A PRESS (_record_press) is an event when its `data` is of the buttons of
+# that very message, as comms remembers it (app/telegram/messages.py); any
+# other is dropped -- a stranger's, a game's, one of a message whose job
+# retention took -- with one line per person and minute, nothing of it in it.
+# Then the limit, and only then the one press of a `one_shot` message: a
+# press over the limit does not spend it.
+#
+# ITS TIME IS OURS, the database's: Telegram gives a press none, and the date
+# of its message is the message's (0 for an old one) -- by it a menu pressed
+# 30 times would be over the limit of that minute for ever.
 #
 # READING IS PURE (read_message): no database, no clock. What cannot be read
 # is BadUpdateError -- the same update fails the same way every time, so the poll
@@ -21,11 +32,19 @@
 # good.
 #
 # THE LIMIT: PER_MINUTE events of one person in one minute OF TELEGRAM'S
-# CLOCK, `other` counted as every kind. Not of ours: after an hour down the
-# messages of that hour come at once, and none of them is a flood. The end of
-# a file's copy (feed.FILE_RESULT) is no act of the person. Over the limit
-# the update is passed over, said once per person and minute -- without the
-# person's id.
+# CLOCK, `other` counted as every kind (a press by its time, above). Not of
+# ours: after an hour down the messages of that hour come at once, and none
+# of them is a flood. The end of a file's copy (feed.FILE_RESULT) is no act
+# of the person. Over the limit the update is passed over, said once per
+# person and minute -- without the person's id.
+#
+# KNOWN CEILING (presses after a time down):
+#   1. Mechanics: the presses of that time come at once and are of one minute
+#      of ours: over PER_MINUTE of one person are dropped.
+#   2. Status: acknowledged by design (the dispatcher's gate of TI-4).
+#   3. Promotion trigger: `telegram_inbound_limited` right after a start.
+#   4. Agreed fix: none; a limit of presses apart from messages.
+#   5. Rejected: the time of the message pressed (above).
 # =============================================================================
 
 import re
@@ -40,6 +59,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.inbound.cursor import InboundUpdate
 from app.inbound.feed import FILE_RESULT, add_event
 from app.inbound.models import InboundEvent, InboundFile
+from app.telegram.messages import SentMessage, pressed_message, take_press
 
 logger = structlog.get_logger()
 
@@ -134,20 +154,25 @@ def _sent_file(
     }
 
 
+def _sender(holder: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    """Who sent a message or pressed a button: the id, and the fields of
+    every event."""
+    person = _object(holder, "from")
+    names = (_text(person, "first_name"), _text(person, "last_name"))
+    return _required(_number(person, "id"), "from.id"), {
+        "name": " ".join(name for name in names if name),
+        "language": _text(person, "language_code"),
+    }
+
+
 def read_message(message: dict[str, Any]) -> Message:
     """The event a message is (the header), or BadUpdateError."""
-    person = _object(message, "from")
-    telegram_id = _required(_number(person, "id"), "from.id")
+    telegram_id, payload = _sender(message)
     date = _required(_number(message, "date"), "date")
     try:
         at = datetime.fromtimestamp(date, UTC)
     except (OverflowError, ValueError, OSError):
         raise BadUpdateError("date is out of range") from None
-    names = (_text(person, "first_name"), _text(person, "last_name"))
-    payload: dict[str, Any] = {
-        "name": " ".join(name for name in names if name),
-        "language": _text(person, "language_code"),
-    }
     kind, file = "other", None
     text = _text(message, "text")
     if text is not None:
@@ -186,13 +211,20 @@ class _Said:
 
 
 _said = _Said()
+_said_dropped = _Said()
 
 
-async def _over_the_limit(session: AsyncSession, message: Message) -> bool:
-    minute = message.at.replace(second=0)
+def _minute_of(at: datetime) -> datetime:
+    return at.replace(second=0, microsecond=0)
+
+
+async def _over_the_limit(
+    session: AsyncSession, telegram_id: int, at: datetime,
+) -> bool:
+    minute = _minute_of(at)
     count = await session.scalar(
         select(func.count()).select_from(InboundEvent).where(
-            InboundEvent.telegram_id == message.telegram_id,
+            InboundEvent.telegram_id == telegram_id,
             InboundEvent.kind != FILE_RESULT,
             InboundEvent.at >= minute,
             InboundEvent.at < minute + _MINUTE,
@@ -200,17 +232,46 @@ async def _over_the_limit(session: AsyncSession, message: Message) -> bool:
     )
     if (count or 0) < PER_MINUTE:
         return False
-    if _said.first((message.telegram_id, minute)):
+    if _said.first((telegram_id, minute)):
         logger.warning("telegram_inbound_limited", per_minute=PER_MINUTE)
     return True
 
 
+async def _record_press(
+    session: AsyncSession, bot_id: int, press: dict[str, Any],
+) -> None:
+    """A press as an event of the feed (the header)."""
+    telegram_id, payload = _sender(press)
+    shown = _object(press, "message")
+    place = SentMessage(
+        bot_id=bot_id,
+        chat_id=_required(_number(_object(shown, "chat"), "id"), "chat.id"),
+        message_id=_required(_number(shown, "message_id"), "message_id"),
+    )
+    data = _text(press, "data")
+    at = (await session.execute(select(func.clock_timestamp()))).scalar_one()
+    message = await pressed_message(session, place, data)
+    if message is None:
+        if _said_dropped.first((telegram_id, _minute_of(at))):
+            logger.info("telegram_press_dropped")
+        return
+    if await _over_the_limit(session, telegram_id, at):
+        return
+    if not await take_press(session, message):
+        return
+    await add_event(
+        session, kind="press", at=at, telegram_id=telegram_id,
+        payload={**payload, "data": data, "message": str(message.ref)},
+    )
+
+
 async def record_update(session: AsyncSession, found: InboundUpdate) -> None:
     """The poll's handler: the update as an event of the feed (the header)."""
-    if found.kind != "message":
+    if found.kind == "callback_query":
+        await _record_press(session, found.bot_id, found.body)
         return
     message = read_message(found.body)
-    if await _over_the_limit(session, message):
+    if await _over_the_limit(session, message.telegram_id, message.at):
         return
     payload = message.payload
     if message.file is not None:

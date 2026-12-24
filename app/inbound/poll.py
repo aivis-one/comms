@@ -18,6 +18,13 @@
 # ONLY PRIVATE CHATS: a message, or a press, of any other chat is passed
 # over; the cursor moves past it.
 #
+# A PRESS IS ANSWERED (answerCallbackQuery), so the person's button stops
+# waiting: every press of a private chat, a stranger's and one that is no
+# event too, right after its transaction and beside the poll -- a slow answer
+# holds nothing up. One that fails is not repeated: Telegram lets the button
+# go by itself. Not answered: a press whose update was not taken; it comes
+# again.
+#
 # WHAT A REFUSAL DOES (_judge). None ends the loop, and none reaches the
 # lanes: it waits and asks again, so the inbound comes back by itself.
 #   409 -- another receiver: a webhook, or another poll of the same bot.
@@ -69,7 +76,7 @@ from aiogram.exceptions import (
     TelegramRetryAfter,
     TelegramServerError,
 )
-from aiogram.methods import TelegramMethod
+from aiogram.methods import AnswerCallbackQuery, TelegramMethod
 from asyncpg.exceptions import PostgresError
 from sqlalchemy.exc import DBAPIError
 
@@ -101,6 +108,9 @@ FIRST_PAUSE_SECONDS = 1.0
 QUIET_SECONDS = 180.0
 """Without a failure so long, the next one is said again."""
 
+ANSWER_SECONDS = 5
+"""The client's bound of the answer to a press."""
+
 TRIES = 3
 """How often an update is tried that fails neither by its form nor by the
 database."""
@@ -119,7 +129,7 @@ class GetRawUpdates(TelegramMethod[list[dict[str, Any]]]):
     allowed_updates: list[str]
 
 
-def private_update(raw: dict[str, Any]) -> InboundUpdate | None:
+def private_update(raw: dict[str, Any], bot_id: int) -> InboundUpdate | None:
     """The update to hand over, or None: not a private chat's, or of a kind
     not asked for."""
     for kind in _KINDS:
@@ -129,7 +139,7 @@ def private_update(raw: dict[str, Any]) -> InboundUpdate | None:
         # A press of an inline message has no `message`, so no chat.
         message = body if kind == "message" else body.get("message") or {}
         if message.get("chat", {}).get("type") == "private":
-            return InboundUpdate(raw["update_id"], kind, body)
+            return InboundUpdate(bot_id, raw["update_id"], kind, body)
     return None
 
 
@@ -175,10 +185,18 @@ def _own_bot() -> Bot:
 class Poll:
     """The loop's state: the bot, the handler, the pause, what was said."""
 
-    def __init__(self, bot: Bot, bot_id: int, handler: Handler) -> None:
+    def __init__(
+        self,
+        bot: Bot,
+        bot_id: int,
+        handler: Handler,
+        pressed: asyncio.Event | None = None,
+    ) -> None:
         self._bot = bot
         self._bot_id = bot_id
         self._handler = handler
+        self._pressed = pressed
+        self._answers: set[asyncio.Task[None]] = set()
         self._pause = FIRST_PAUSE_SECONDS
         self._said: str | None = None
         self._failed_at = 0.0
@@ -214,13 +232,14 @@ class Poll:
         update_id: int = raw["update_id"]
         found = None
         try:
-            found = private_update(raw)
+            found = private_update(raw, self._bot_id)
             taken = await take(self._bot_id, update_id, found, self._handler)
         except Exception as exc:
             reason = self._bad(update_id, exc)
             if reason is None:
                 raise
             await take(self._bot_id, update_id, None, self._handler)
+            self._answer(found)
             logger.error(
                 "telegram_inbound_dropped",
                 update_id=update_id,
@@ -229,7 +248,40 @@ class Poll:
                 error=pipeline_error_of(exc),
             )
             return None
-        return found is not None if taken else None
+        if not taken:
+            return None
+        self._answer(found)
+        return found is not None
+
+    def _answer(self, found: InboundUpdate | None) -> None:
+        """A press was taken: its answer to Telegram, beside the poll (A
+        PRESS IS ANSWERED, the header), and the word to whoever takes the
+        buttons away."""
+        if found is None or found.kind != "callback_query":
+            return
+        if self._pressed is not None:
+            self._pressed.set()
+        task = asyncio.create_task(self._answer_press(str(found.body.get("id"))))
+        self._answers.add(task)
+        task.add_done_callback(self._answers.discard)
+
+    async def _answer_press(self, query_id: str) -> None:
+        try:
+            await self._bot(
+                AnswerCallbackQuery(callback_query_id=query_id),
+                request_timeout=ANSWER_SECONDS,
+            )
+        except Exception as exc:
+            logger.info(
+                "telegram_press_not_answered", error=pipeline_error_of(exc),
+            )
+
+    async def close(self) -> None:
+        """Cancel the answers still on their way."""
+        answers = list(self._answers)
+        for task in answers:
+            task.cancel()
+        await asyncio.gather(*answers, return_exceptions=True)
 
     def _bad(self, update_id: int, exc: Exception) -> str | None:
         """Why the update is dropped, or None: it is asked for again."""
@@ -270,10 +322,15 @@ class Poll:
         return pause
 
 
-async def run_inbound(handler: Handler = record_update) -> None:
-    """The loop, until cancelled; its bot's session closed however it ends."""
+async def run_inbound(
+    pressed: asyncio.Event, handler: Handler = record_update,
+) -> None:
+    """The loop, until cancelled; its bot's session closed however it ends.
+    `pressed` is set after every press taken."""
     bot = _own_bot()
-    poll = Poll(bot, int(telegram_bot_id(settings.telegram_bot_token)), handler)
+    poll = Poll(
+        bot, int(telegram_bot_id(settings.telegram_bot_token)), handler, pressed,
+    )
     try:
         with liveness.watched("telegram_inbound", poll_step_bound()):
             while True:
@@ -283,4 +340,5 @@ async def run_inbound(handler: Handler = record_update) -> None:
                     liveness.rest(pause)
                     await asyncio.sleep(pause)
     finally:
+        await poll.close()
         await bot.session.close()

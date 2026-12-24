@@ -55,6 +55,9 @@ _RANKS: dict[str, int] = {
     "core": 0,
     "profile": 1,
     "audience": 2, "messaging": 2, "login": 2,
+    # TI-4: the messages sent to Telegram -- engine writes them, inbound
+    # reads them.
+    "telegram": 2,
     "engine": 3,
     # O-5: the door's knowledge of the AI clients (app/oauth/).
     "oauth": 3,
