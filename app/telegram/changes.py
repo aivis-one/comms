@@ -162,7 +162,10 @@ async def change_once(bot: Bot) -> bool:
             )
             await _again(due.change, pause)
             return True
-        if _NOT_MODIFIED not in str(exc).lower():
+        if not (
+            isinstance(exc, TelegramAPIError)
+            and _NOT_MODIFIED in exc.message.lower()
+        ):
             logger.info(
                 "telegram_buttons_unreachable", error=pipeline_error_of(exc),
             )
