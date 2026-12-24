@@ -31,11 +31,122 @@
 # send, where "can't parse entities" stays a refusal of the one letter.
 # =============================================================================
 
-from app.core.profile_contract import names, profile_def
+import re
+import string
+from html import unescape
+
+from app.core.profile_contract import names, number, profile_def
 
 # The tags Telegram supports: the profile contract's (deploy/contract/
 # profile.schema.json $defs/channelSheet x-telegramTags, CT-3).
 TELEGRAM_HTML_TAGS = frozenset(names(profile_def("channelSheet"), "x-telegramTags"))
+
+# THE TELEGRAM LETTER'S LIMITS, and the one count of a letter (CH-1), for
+# the two places that hold them: the send, on the letter as rendered
+# (app/engine/formatters.py _telegram_text_refusal), and the load, on the
+# templates (never_fits, TX-2). Here, not beside the send: the loader runs
+# with no settings (`comms validate`).
+#
+# KNOWN CEILING -- the limits are Telegram's, copied.
+#   1. Mechanics: TELEGRAM_MAX_TEXT_CHARS is the server option
+#      message_text_length_max (TDLib OptionManager.cpp, default 4096)
+#      and TELEGRAM_MAX_TEXT_BYTES the Bot API's 1 << 15 (Client.cpp
+#      get_formatted_text). If Telegram raises either, comms refuses
+#      letters Telegram would now take; if it lowers either, the letters
+#      between go to Telegram and come back refused -- its answers
+#      (app/engine/formatters.py _PERMANENT_ERRORS) make that a
+#      message_rejected on the first attempt.
+#   2. Status: acknowledged by design.
+#   3. Task: none -- the Bot API does not report the option to a bot.
+#   4. Unfreeze trigger: a Telegram delivery refused here while the same
+#      text goes through the Bot API by hand, or a "message is too long"
+#      answer for a letter this check let through by more than the
+#      lower-bound gap described in telegram_text_length.
+#   5. Agreed fix: the new numbers in deploy/contract/profile.schema.json
+#      ($defs/channelSheet).
+#   6. Rejected: refusing at profile load a telegram type whose
+#      max_body_chars is above the limit (the template adds text, so it
+#      proves nothing, and every profile without max_body_chars -- 5000
+#      by default -- would refuse the start); splitting a long letter
+#      into several messages (how a text is cut is the product's call).
+TELEGRAM_MAX_TEXT_CHARS: int = number(
+    profile_def("channelSheet"), "x-telegramMaxChars",
+)
+TELEGRAM_MAX_TEXT_BYTES: int = number(
+    profile_def("channelSheet"), "x-telegramMaxUtf8Bytes",
+)
+# A tag of the HTML parse mode; a quoted attribute may hold ">".
+_TAG_RE = re.compile(r"<(?:[^>\"']|\"[^\"]*\"|'[^']*')*>")
+# What TDLib deletes from a text (tdutils misc.cpp clean_input_string):
+# \r, U+2028..U+202E, and the combining U+0333, U+033F, U+030A ...
+_DROPPED_RE = re.compile("[\r\u2028-\u202e\u0333\u033f\u030a]")
+# ... and the control characters it turns into a space (\n stays).
+_CONTROL_RE = re.compile("[\x00-\x09\x0b\x0c\x0e-\x1f]")
+
+
+def telegram_read_text(text: str) -> str:
+    """The text as Telegram is left with once the markup is read and the
+    text cleaned -- before trimming: tags out, entities in (unescape
+    reads every entity Telegram reads, and more), the dropped characters
+    out, the control characters a space."""
+    read = unescape(_TAG_RE.sub("", text))
+    return _CONTROL_RE.sub(" ", _DROPPED_RE.sub("", read))
+
+
+def telegram_text_length(text: str) -> int:
+    """A LOWER BOUND of the characters Telegram counts for `text` (code
+    points, TDLib utf8_length -- not UTF-16): every step can only make
+    it shorter than Telegram's count -- str.strip trims a superset of
+    the spaces and newlines Telegram trims, and an entity Telegram does
+    not know stays longer there. So a count above the limit is certain,
+    and a letter refused for it is one Telegram refuses too; the gap
+    goes to Telegram and its own answer (_PERMANENT_ERRORS)."""
+    return len(telegram_read_text(text).strip())
+
+
+# Where a variable stands in a template being counted, and an entity it
+# may complete: `&{x};` is one character when x is "amp", so all that may
+# belong to the entity counts as one.
+_FIELD = "\x00"
+_MAYBE_ENTITY_RE = re.compile(rf"&[^\t\n\f <&;]*{_FIELD}[^\t\n\f <&;]*;?")
+
+
+def never_fits(*templates: str) -> str | None:
+    """Why Telegram refuses EVERY letter with these templates -- a title,
+    a body, or both, joined as the send joins them --, or None: their own
+    text alone, each variable empty, is over a limit, and no value makes
+    it shorter. A length that hangs on a variable is the send's to judge.
+
+    KNOWN CEILING: two texts nobody writes are counted a little longer
+    than they may be sent -- a tag opened in the title and closed by the
+    body's own ">", a variable cut by a precision in the middle of its
+    escaped character (`{x:.1}amp;`). Fix it when a brand has one; until
+    then the count stays the send's, one for both."""
+    marked = "\n\n".join(
+        "".join(
+            literal.replace(_FIELD, " ") + ("" if name is None else _FIELD)
+            for literal, name, _, _ in string.Formatter().parse(template)
+        )
+        for template in templates
+    )
+    size = len(marked.replace(_FIELD, "").encode("utf-8"))
+    if size > TELEGRAM_MAX_TEXT_BYTES:
+        return (
+            f"Telegram would refuse every letter -- the text is {size} bytes "
+            f"before any variable, the limit is {TELEGRAM_MAX_TEXT_BYTES}"
+        )
+    # The tags first: a variable of an address (`?a=1&{x}`) is no entity
+    # of the text.
+    read = _MAYBE_ENTITY_RE.sub("x", _TAG_RE.sub("", marked))
+    length = telegram_text_length(read.replace(_FIELD, ""))
+    if length > TELEGRAM_MAX_TEXT_CHARS:
+        return (
+            f"Telegram would refuse every letter -- the text is at least "
+            f"{length} characters once its markup is read, before any "
+            f"variable, the limit is {TELEGRAM_MAX_TEXT_CHARS}"
+        )
+    return None
+
 
 # TDLib's is_space (tdutils/td/utils/misc.h); the end of the text is its
 # terminating NUL, which is_space counts too.

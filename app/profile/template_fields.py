@@ -19,7 +19,7 @@
 #     the string comms builds.
 #   - NO WIDTH OR PRECISION ABOVE MAX_TEMPLATE_SPEC_WIDTH. A width wider
 #     than a whole letter means nothing to the person (a telegram text is
-#     4096 characters, app/engine/formatters.py; an email body 5000,
+#     4096 characters, app/profile/telegram_html.py; an email body 5000,
 #     MAX_BODY_LEN) and costs the worker the memory of it.
 #
 # ONE SPEC OF COMMS' OWN (G2): `{x:mask_email}` prints an e-mail address

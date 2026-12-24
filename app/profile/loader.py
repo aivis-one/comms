@@ -29,7 +29,8 @@
 # templates/ and checked by every check of templates/ below, findings
 # naming TEMPLATES_TEXTS_DIR/<locale>.yaml. At the start a set is read
 # TOLERANTLY (TX-1, set_at_the_start): a piece of it found wrong is left
-# out and is a line of the log, never a refusal of the start -- and its
+# out and is a line of the log (at most MAX_GAP_LINES of them), never a
+# refusal of the start, whatever the set holds (TX-2) -- and its
 # coverage of the instance (texts_coverage_problems: every language of
 # LANGUAGES has every type and channel the set has templates of) is a
 # line of the log per piece missing. An instance on the profile's
@@ -202,9 +203,10 @@
 # A broken profile raises ProfileError -> the service does not start.
 # =============================================================================
 
+import dataclasses
 import re
 import string
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
@@ -245,7 +247,7 @@ from app.core.profile_contract import (
     record_field,
     resolved,
 )
-from app.core.sanitize import exception_text
+from app.core.sanitize import cut_text, exception_text
 from app.profile.email_html import (
     FRAME_FILE,
     FRAME_KEY,
@@ -263,6 +265,7 @@ from app.profile.oauth import (
     OAuthDoor,
     OAuthGrants,
     OAuthTexts,
+    cut_key,
     grants_problems,
     missing_texts,
     oauth_texts_problems,
@@ -280,7 +283,7 @@ from app.profile.registry import (
     TypeRecord,
     registry,
 )
-from app.profile.telegram_html import telegram_html_problem
+from app.profile.telegram_html import never_fits, telegram_html_problem
 from app.profile.template_fields import MASK_EMAIL_SPEC, field_problem
 
 logger = structlog.get_logger()
@@ -502,6 +505,10 @@ def checked_against(deploy: ProfileDeploy) -> Iterator[None]:
 # -----------------------------------------------------------------------------
 
 
+# The longest line of a finding (TX-2).
+_SAID_LINE_MAX = 1000
+
+
 @dataclass(frozen=True, order=True)
 class Violation:
     """One problem in the profile.
@@ -509,28 +516,50 @@ class Violation:
     Field order IS the report order: file, type, field, then the
     message -- deterministic whatever order the source produced the
     data in. `message` names the type, the field, what was found and
-    what was expected.
+    what was expected; a line of a finding, its place included, is at most
+    _SAID_LINE_MAX characters.
+
+    `path` is the piece of a sheet the problem is in, as the start on a set
+    of texts leaves it out (set_at_the_start): the KEYS that lead to it
+    from the root of the file, () the whole file, None -- no piece of a
+    sheet. The keys themselves, never a string of them: a key may hold a
+    dot, and be no string (TX-2). `telegram_pair` -- the piece is the
+    telegram title and body of the type `path`, taken by the send's chain
+    (_telegram_left_out). Neither is part of the order or of equality.
     """
 
     where: str
     type_key: str
     field: str
     message: str
+    path: tuple[Any, ...] | None = dataclasses.field(default=None, compare=False)
+    telegram_pair: bool = dataclasses.field(default=False, compare=False)
+
+    def __post_init__(self) -> None:
+        # Cut as it is made, not as it is logged: thousands of findings
+        # may each carry one text of the brand's.
+        room = _SAID_LINE_MAX - len(self.where) - len(": ")
+        object.__setattr__(self, "message", cut_text(self.message, room))
 
     def render(self) -> str:
         return f"{self.where}: {self.message}"
 
 
-def _raise_if_any(
-    violations: list[Violation], subject: str = "The product profile",
-) -> None:
+def _distinct(violations: Iterable[Violation]) -> list[Violation]:
+    """Every violation once, in the report's order. Two of one text and of
+    two pieces are two: keys alike up to where a finding cuts them read
+    the same, and each is a piece of its own."""
+    return sorted({(v, v.path): v for v in violations}.values())
+
+
+def _raise_if_any(violations: list[Violation]) -> None:
     """One refusal naming every violation, sorted."""
     if not violations:
         return
-    ordered = sorted(set(violations))
+    ordered = _distinct(violations)
     noun = "problem" if len(ordered) == 1 else "problems"
     raise ProfileError(
-        f"{subject} is invalid ({len(ordered)} {noun}); the "
+        f"The product profile is invalid ({len(ordered)} {noun}); the "
         f"service does not start until every one is fixed:\n"
         + "\n".join(f"  - {v.render()}" for v in ordered),
         tuple(v.render() for v in ordered),
@@ -599,18 +628,30 @@ class ProfileSource(Protocol):
 # types of 3 channels of 3 fields hold about 6 000. 100 000 is orders
 # above any of them and still walked in a fraction of a second.
 MAX_EXPANDED_NODES: int = PROFILE_SCHEMA["x-maxExpandedNodes"]
+# THE DEPTH (TX-2), measured by the same pass: a file a few levels deep to
+# its parser may be thousands deep unfolded (an anchor nested 200 levels,
+# thirty of them one in another), and comms' walks of what is read are
+# recursive -- a RecursionError of the start. A sheet is 4 levels deep, a
+# types.yaml 5. A file nested deeper than the parser itself can go never
+# comes to this pass: _read_yaml names it.
+MAX_NODE_DEPTH: int = PROFILE_SCHEMA["x-maxDepth"]
+# Half a character of UTF-16: YAML's "\ud800" makes one, and no text with
+# it can be written as UTF-8 -- to Telegram, a letter or the database.
+_SURROGATE_RE = re.compile("[\ud800-\udfff]")
 
 
 def _unfolded_problem(root: yaml.Node) -> str | None:
     """Why the graph of nodes under `root` is refused, or None: more than
-    MAX_EXPANDED_NODES nodes once every alias is unfolded, or an alias
-    inside the node it names. One pass, each node once (the memory of
+    MAX_EXPANDED_NODES nodes once every alias is unfolded, more than
+    MAX_NODE_DEPTH levels, an alias inside the node it names, or half a
+    character (_SURROGATE_RE). One pass, each node once (the memory of
     `unfolded`), no recursion of Python (a deep file is no RecursionError
     here). What bounds the work is the refusal at MAX_EXPANDED_NODES,
     checked as each node is done: even unfolded node by node the pass
     stops within that many visits; the memory makes it the number of
     distinct nodes."""
     unfolded: dict[int, int] = {}
+    depth: dict[int, int] = {}
     on_path: set[int] = set()
     stack: list[tuple[yaml.Node, bool]] = [(root, False)]
     while stack:
@@ -627,9 +668,24 @@ def _unfolded_problem(root: yaml.Node) -> str | None:
                     f"aliases"
                 )
             unfolded[key] = size
+            depth[key] = 1 + max(
+                (depth[id(child)] for child in _children(node)), default=0,
+            )
+            if depth[key] > MAX_NODE_DEPTH:
+                return (
+                    f"the YAML, its aliases unfolded, is nested deeper than "
+                    f"{MAX_NODE_DEPTH} levels -- a profile is a few levels "
+                    f"deep"
+                )
             continue
         if key in unfolded:
             continue
+        if isinstance(node, yaml.ScalarNode) and _SURROGATE_RE.search(node.value):
+            return (
+                f"line {node.start_mark.line + 1} holds half a character "
+                f"(\\ud800..\\udfff), which is no text -- write the "
+                f"character itself"
+            )
         on_path.add(key)
         stack.append((node, True))
         for child in _children(node):
@@ -680,7 +736,7 @@ class _DuplicateKeyLoader(yaml.SafeLoader):
             key = self.construct_object(key_node)
             line = key_node.start_mark.line + 1
             if key in seen:
-                self.duplicates.append((repr(key), line, seen[key]))
+                self.duplicates.append((cut_key(repr(key)), line, seen[key]))
             else:
                 seen[key] = line
         return super().construct_mapping(node, deep=deep)
@@ -847,7 +903,13 @@ class FileProfileSource:
     def _read_yaml(
         path: Path, where: str, violations: list[Violation],
     ) -> Any:
-        """Safe-load a file, recording keys declared twice."""
+        """Safe-load a file, recording keys declared twice. Whatever of the
+        file cannot be read is a ProfileError naming the file: PyYAML lets
+        out its own errors and, building objects, any other -- a ValueError
+        of a date that is none, a KeyError of `!!bool x`, a RecursionError
+        of a deep file, a UnicodeDecodeError of a file in cp1251 --, so all
+        are taken (TX-2), named by the class: the text of one may quote
+        the file."""
         try:
             with path.open(encoding="utf-8") as fh:
                 loader = _DuplicateKeyLoader(fh)
@@ -869,10 +931,16 @@ class FileProfileSource:
                     loader.dispose()
         except yaml.YAMLError as exc:
             raise ProfileError(
-            f"Invalid YAML in {path}: {exception_text(exc)}"
-        ) from exc
+                f"Invalid YAML in {path}: {exception_text(exc)}"
+            ) from exc
         except OSError as exc:
             raise ProfileError(f"Cannot read {path}: {exception_text(exc)}") from exc
+        except ProfileError:
+            raise
+        except Exception as exc:
+            raise ProfileError(
+                f"Cannot read {path} as YAML in UTF-8 ({type(exc).__name__})"
+            ) from exc
         for key, line, first in loader.duplicates:
             violations.append(Violation(
                 where, "", f"line {line:06d}",
@@ -956,6 +1024,9 @@ LLM_CHANNEL = "llm"
 _LLM_ROUTE = LLM_ROUTE
 # The channel of the sign-in's letter (A-3, login_letter_problems).
 _EMAIL_CHANNEL = "email"
+_TELEGRAM_CHANNEL = "telegram"
+# The fields of a telegram sheet that are the letter's text.
+_TELEGRAM_FIELDS = ("title", "body")
 
 # How long an llm answer is kept when the type does not say (P5-1,
 # spec §14.12 item 5: "a short default"): a day covers a product that
@@ -1359,7 +1430,7 @@ def _checked(
     the rules of a hole that exist because `comms validate` knows no
     LANGUAGES (_language_problems, a string of the frame missing in the
     default, the page in every language of the profile) are not asked --
-    the start on a set of texts asks LANGUAGES instead (_set_at_the_start).
+    the start on a set of texts asks LANGUAGES instead (set_at_the_start).
     Raises ProfileError at once for a missing or wrong schema version."""
     body = _versioned_body(raw.types)
     violations: list[Violation] = list(raw.problems)
@@ -1398,6 +1469,7 @@ def _checked(
                         f"{SCOPES}.{right}",
                         f"{OAUTH_KEY}.{SCOPES}.{right}: no right of "
                         f"{_TYPES_FILE} {OAUTH_KEY}.{SCOPES}",
+                        path=(OAUTH_KEY, SCOPES, right),
                     ))
         # The page in every language of the profile (R-E2), once it is in
         # one: the rule of the sheets ("every language of the profile has
@@ -1503,11 +1575,12 @@ def _parse_templates(
             Violation(f"{label}/{PAGE_FILE}", "", "", f"{PAGE_FILE} {problem}")
             for problem in page_problems(raw.oauth_page)
         )
-    for locale, default, type_key, problem in _telegram_markup_problems(templates):
+    for locale, default, type_key, problem in _telegram_problems(templates):
         violations.append(Violation(
             f"{label}/{locale}.yaml", type_key, _TELEGRAM_TEXT,
-            f"{type_key}.{_TELEGRAM_TEXT} for "
+            f"{cut_key(type_key)}.{_TELEGRAM_TEXT} for "
             f"{_recipient(locale, default)}: {problem}",
+            path=(type_key,), telegram_pair=True,
         ))
     if holes:
         violations.extend(_language_problems(templates, label))
@@ -1526,18 +1599,28 @@ def _parse_oauth_texts(
     where = f"{label}/{locale}.yaml"
     if isinstance(section, dict):
         # The fence text by text, each named by its own place: a set read
-        # at the start leaves out that text alone (_set_at_the_start).
+        # at the start leaves out that text alone (set_at_the_start).
         for key, value in section.items():
             if key == SCOPES and isinstance(value, dict):
                 for right, text in value.items():
-                    place = f"{OAUTH_KEY}.{SCOPES}.{right}"
-                    _fence(violations, where, OAUTH_KEY, place, text, place)
+                    place = f"{OAUTH_KEY}.{SCOPES}.{cut_key(right)}"
+                    _fence(
+                        violations, where, OAUTH_KEY, place, text, place,
+                        (OAUTH_KEY, SCOPES, right),
+                    )
             else:
-                place = f"{OAUTH_KEY}.{key}"
-                _fence(violations, where, OAUTH_KEY, place, value, place)
+                place = f"{OAUTH_KEY}.{cut_key(key)}"
+                _fence(
+                    violations, where, OAUTH_KEY, place, value, place,
+                    (OAUTH_KEY, key),
+                )
     texts, problems = texts_problems(section)
     violations.extend(
-        Violation(where, OAUTH_KEY, place, problem) for place, problem in problems
+        Violation(
+            where, OAUTH_KEY, ".".join(cut_key(key) for key in path), problem,
+            path=path,
+        )
+        for path, problem in problems
     )
     return texts
 
@@ -1555,14 +1638,16 @@ def _parse_frame_strings(
             where, FRAME_KEY, "",
             f"{FRAME_KEY} must map names to strings, got "
             f"{type(section).__name__}",
+            path=(FRAME_KEY,),
         ))
         return {}
     strings: dict[str, str] = {}
     for name, value in section.items():
         if not isinstance(name, str) or not FRAME_NAME.fullmatch(name):
             violations.append(Violation(
-                where, FRAME_KEY, str(name),
-                f"{FRAME_KEY}: the name {name!r} is no [a-z0-9_]+",
+                where, FRAME_KEY, cut_key(name),
+                f"{FRAME_KEY}: the name {cut_key(repr(name))} is no [a-z0-9_]+",
+                path=(FRAME_KEY, name),
             ))
             continue
         complaint = _leaf_complaint(name, value)
@@ -1574,7 +1659,9 @@ def _parse_frame_strings(
             )
         if complaint is not None:
             violations.append(Violation(
-                where, FRAME_KEY, name, f"{FRAME_KEY}.{name} {complaint}",
+                where, FRAME_KEY, cut_key(name),
+                f"{FRAME_KEY}.{cut_key(name)} {complaint}",
+                path=(FRAME_KEY, name),
             ))
             continue
         strings[name] = value
@@ -1626,14 +1713,16 @@ def _frame_violations(
             f"{label}/{locale}.yaml", FRAME_KEY, "",
             f"{FRAME_KEY}: strings of a frame, and {label}/ has no "
             f"{FRAME_FILE}",
+            path=(FRAME_KEY,),
         ))
     for locale in sorted(templates):
         for type_key in sorted(templates[locale]):
             if HTML_FIELD in templates[locale][type_key].get("email", {}):
                 out.append(Violation(
                     f"{label}/{locale}.yaml", type_key, f"email.{HTML_FIELD}",
-                    f"{type_key}.email.{HTML_FIELD} needs the frame of a "
-                    f"letter, {FRAME_FILE}, in {label}/ -- there is none",
+                    f"{cut_key(type_key)}.email.{HTML_FIELD} needs the frame "
+                    f"of a letter, {FRAME_FILE}, in {label}/ -- there is none",
+                    path=(type_key, _EMAIL_CHANNEL, HTML_FIELD),
                 ))
     return out
 
@@ -1667,7 +1756,7 @@ def _language_problems(
             ))
             violations.append(Violation(
                 f"{label}/{locale}.yaml", type_key, "",
-                f"{type_key} has no sheet in {locale} and has one in "
+                f"{cut_key(type_key)} has no sheet in {locale} and has one in "
                 f"{others}: every language of the profile has every type, "
                 f"for whichever of them is an instance's default language",
             ))
@@ -1696,6 +1785,8 @@ def _language_problems(
 # profile is checked as the default (_defaults, W4-1). A field no locale
 # of the chain has stands as what the formatter puts there (the stored
 # title in <b>, the stored body); a template field as _FIELD_STANDS_AS.
+# The two together are held to Telegram's limits too (never_fits, TX-2):
+# the limit is the letter's, and each may be within it alone.
 _TELEGRAM_TEXT = "telegram.title+body"
 # What a field stands as: a value the way it reaches the text -- escaped
 # ("&amp;") and with the characters of a link (":", "/"). Text and a
@@ -1713,12 +1804,14 @@ def _defaults(templates: Mapping[str, TemplateTree]) -> list[str]:
     return [known] if known is not None else sorted(templates)
 
 
-def _telegram_markup_problems(
+def _telegram_problems(
     templates: Mapping[str, TemplateTree],
 ) -> list[tuple[str, str, str, str]]:
     """(locale, default, type, why) for every telegram text Telegram
-    would refuse to parse, the title and the body of each taken by the
-    send's chain -- under every default of _defaults."""
+    would refuse on every letter -- it does not parse, or a title and a
+    body, each within the limits alone, are over them together
+    (never_fits, TX-2) --, the two taken by the send's chain, under
+    every default of _defaults."""
     problems: list[tuple[str, str, str, str]] = []
     for default in _defaults(templates):
         for locale in sorted(templates):
@@ -1744,6 +1837,10 @@ def _telegram_markup_problems(
                         f"Telegram would not parse the HTML of every letter -- "
                         f"{problem}",
                     ))
+                elif title is not None and body is not None:
+                    problem = never_fits(title, body)
+                    if problem is not None:
+                        problems.append((locale, default, type_key, problem))
     return problems
 
 
@@ -2090,12 +2187,14 @@ def _fence(
     field_name: str,
     value: Any,
     path: str,
+    piece: tuple[Any, ...] | None = None,
 ) -> None:
     """Domain fence over a YAML fragment (decision 13 extended to data).
 
     External domains must not live in profile YAML: links are assembled
     at the edge from env-held domains, so a domain baked into the
-    profile dies with the domain (the t.me incident class). Walks every
+    profile dies with the domain (the t.me incident class). `piece` --
+    the piece of a sheet `value` is (Violation.path). Walks every
     string, including x- extension values. YAML comments never reach
     here: safe_load drops them.
     """
@@ -2104,15 +2203,16 @@ def _fence(
         if complaint is not None:
             violations.append(Violation(
                 where, type_key, field_name, f"{path} {complaint}",
+                path=piece,
             ))
     elif isinstance(value, dict):
         for key, item in value.items():
             _fence(violations, where, type_key, field_name, item,
-                   f"{path}.{key}")
+                   f"{path}.{cut_key(key)}", piece)
     elif isinstance(value, list):
         for index, item in enumerate(value):
             _fence(violations, where, type_key, field_name, item,
-                   f"{path}[{index}]")
+                   f"{path}[{index}]", piece)
 
 
 def _domain_literal(value: str) -> str | None:
@@ -2153,56 +2253,67 @@ def _parse_template_tree(
             where, "", "",
             f"must be a mapping {{type: {{channel: {{field: str}}}}}}, "
             f"got {type(doc).__name__}",
+            path=(),
         ))
         return {}
 
     tree: TemplateTree = {}
     for type_key, channels in doc.items():
+        # The key as a finding names it, once: every finding under it does.
+        said = cut_key(type_key)
         if not isinstance(type_key, str) or not type_key:
             violations.append(Violation(
-                where, str(type_key), "",
-                f"type key must be a non-empty string, got {type_key!r}",
+                where, said, "",
+                f"type key must be a non-empty string, got "
+                f"{cut_key(repr(type_key))}",
+                path=(type_key,),
             ))
             continue
         if types is not None and type_key not in types:
             violations.append(Violation(
-                where, type_key, "",
-                f"template for type {type_key!r}, which types.yaml does "
-                f"not declare; declare the type, or fix the key -- a "
-                f"template under an undeclared key is never rendered",
+                where, said, "",
+                f"template for type {cut_key(repr(type_key))}, which "
+                f"types.yaml does not declare; declare the type, or fix the "
+                f"key -- a template under an undeclared key is never rendered",
+                path=(type_key,),
             ))
         if not isinstance(channels, dict):
             violations.append(Violation(
-                where, type_key, "",
-                f"{type_key} must map channels to fields, "
+                where, said, "",
+                f"{said} must map channels to fields, "
                 f"got {type(channels).__name__}",
+                path=(type_key,),
             ))
             continue
         tree_channels: dict[str, dict[str, str | bool]] = {}
         for channel, fields in channels.items():
             if not isinstance(channel, str) or channel not in TEMPLATE_CHANNELS:
                 violations.append(Violation(
-                    where, type_key, str(channel),
-                    f"{type_key}: channel key {channel!r} is not a channel "
-                    f"of this service that renders a template; expected one "
-                    f"of: {', '.join(TEMPLATE_CHANNELS)}",
+                    where, said, cut_key(channel),
+                    f"{said}: channel key {cut_key(repr(channel))} is not a "
+                    f"channel of this service that renders a template; "
+                    f"expected one of: {', '.join(TEMPLATE_CHANNELS)}",
+                    path=(type_key, channel),
                 ))
                 continue
             if not isinstance(fields, dict):
                 violations.append(Violation(
-                    where, type_key, channel,
-                    f"{type_key}.{channel} must map fields to template "
+                    where, said, channel,
+                    f"{said}.{channel} must map fields to template "
                     f"strings, got {type(fields).__name__}",
+                    path=(type_key, channel),
                 ))
                 continue
             tree_fields: dict[str, str | bool] = {}
             for fname, template in fields.items():
-                path = f"{channel}.{fname}"
+                said_field = f"{channel}.{cut_key(fname)}"
+                path = (type_key, channel, fname)
                 if not isinstance(fname, str) or not fname:
                     violations.append(Violation(
-                        where, type_key, path,
-                        f"field key under {type_key}.{channel} must be a "
-                        f"non-empty string, got {fname!r}",
+                        where, said, said_field,
+                        f"field key under {said}.{channel} must be a "
+                        f"non-empty string, got {cut_key(repr(fname))}",
+                        path=path,
                     ))
                     continue
                 complaint = _leaf_complaint(fname, template)
@@ -2233,10 +2344,21 @@ def _parse_template_tree(
                     domain = _domain_literal(template)
                     if domain is not None:
                         complaint = f"{domain}"
+                if (
+                    complaint is None and isinstance(template, str)
+                    and channel == _TELEGRAM_CHANNEL
+                    and fname in _TELEGRAM_FIELDS
+                ):
+                    # TX-2: over Telegram's limits whatever the variables
+                    # carry -- refused here, never at each send.
+                    complaint = never_fits(template)
+                    if complaint is not None:
+                        complaint = f"is too long: {complaint}"
                 if complaint is not None:
                     violations.append(Violation(
-                        where, type_key, path,
-                        f"{type_key}.{channel}.{fname} {complaint}",
+                        where, said, said_field,
+                        f"{said}.{said_field} {complaint}",
+                        path=path,
                     ))
                     continue
                 tree_fields[fname] = template
@@ -2388,9 +2510,12 @@ def load_profile(
 # out is sent to nobody, so the rules of what a person gets hold. A piece
 # left out may uncover another (the frame gone, its `html` fields and
 # strings lean on nothing): the checks run again on what is left until
-# nothing of the set is named. Two refusals stay -- a set that is not there
-# (an error of the deploy) and templates/ beside a set (of the product's
-# code) -- and the profile itself, types.yaml, is as strict as ever.
+# nothing of the set is named. A finding carries its piece as the keys
+# that lead to it (Violation.path), so a piece is taken out at once, not
+# looked for: a set of 49 000 keys wrong is seconds (TX-2). Two refusals
+# stay -- a set that is not there (an error of the deploy) and templates/
+# beside a set (of the product's code) -- and the profile itself,
+# types.yaml, is as strict as ever.
 # `comms validate --texts` and `--profile --texts` stay strict, word for
 # word: the machine prints their exit as a warning.
 
@@ -2410,13 +2535,14 @@ def set_at_the_start(
         locale: _unshared(doc) for locale, doc in raw.templates_by_locale.items()
     }
     frame, page = raw.email_frame, raw.oauth_page
-    gaps: dict[str, None] = {}
+    # Findings by their piece, not by their text (_distinct).
+    gaps: dict[tuple[Violation, tuple[Any, ...] | None], str] = {}
     kept: list[Violation] = []
     for violation in raw.problems:
         if not violation.where.startswith(in_set):
             kept.append(violation)
             continue
-        gaps[violation.render()] = None
+        gaps[violation, violation.path] = violation.render()
         # A file read with a key twice: which of the two was meant is not
         # known -- the language is left out whole. A file not read is not
         # among `docs`.
@@ -2430,20 +2556,27 @@ def set_at_the_start(
         )
         profile, violations = _checked(current, llm_set_names, holes=False)
         _raise_if_any([v for v in violations if not v.where.startswith(in_set)])
-        found = sorted({v for v in violations if v.where.startswith(in_set)})
+        found = _distinct(v for v in violations if v.where.startswith(in_set))
         if not found:
-            return profile, list(gaps)
+            return profile, list(gaps.values())
         left_out = False
         for violation in found:
-            gaps[violation.render()] = None
+            gaps[violation, violation.path] = violation.render()
             frame, page, dropped = _left_out(
                 docs, frame, page, violation, violation.where[len(in_set):],
             )
             left_out = left_out or dropped
         if not left_out:
-            # Every check of a set names a piece to leave out; one that
-            # does not is a fault of this module, never installed past.
-            _raise_if_any(found, "The set of texts")
+            # THE END OF THE LOOP: a pass that left nothing out would find
+            # the same for ever. Every check of a set names its piece, so
+            # nothing of a brand's is known to come here; a check that
+            # did not is a fault of this module, and the start goes on
+            # what parsed, said in the log -- never refused, never hung.
+            return profile, [
+                *gaps.values(),
+                f"{raw.templates_label}: the reading of the set stopped with "
+                f"{len(found)} of its problems left in no piece to leave out",
+            ]
 
 
 def _unshared(value: Any) -> Any:
@@ -2476,55 +2609,64 @@ def _left_out(
     doc = docs.get(locale) if name.endswith(".yaml") else None
     if doc is None:
         return frame, page, False
-    if not isinstance(doc, dict) or not violation.type_key:
+    path = violation.path
+    if path is None:
+        return frame, page, False
+    if not path:
         del docs[locale]
         return frame, page, True
-    if violation.type_key == OAUTH_KEY:
-        place = violation.field.removeprefix(OAUTH_KEY).removeprefix(".")
-        path = [OAUTH_KEY, *(place.split(".", 1) if place else [])]
-    elif violation.type_key == FRAME_KEY:
-        path = [FRAME_KEY, *([violation.field] if violation.field else [])]
-    elif violation.field == _TELEGRAM_TEXT:
-        return frame, page, _telegram_left_out(docs, locale, violation.type_key)
-    else:
-        path = [violation.type_key, *(
-            violation.field.split(".", 1) if violation.field else []
-        )]
+    if violation.telegram_pair:
+        return frame, page, _telegram_left_out(docs, locale, path[0])
     return frame, page, _pop(doc, path)
 
 
 def _telegram_left_out(docs: dict[str, Any], locale: str, type_key: str) -> bool:
-    """A telegram title and body Telegram would not parse for a recipient
+    """A telegram title and body Telegram would not take for a recipient
     of `locale`: the two of the first step of its chain that has either --
     its own, else the default's --, left out; the chain falls further."""
     for step in chain(locale, _deploy().default_language or locale):
         sheet = docs.get(step)
         sheet = sheet.get(type_key) if isinstance(sheet, dict) else None
-        sheet = sheet.get("telegram") if isinstance(sheet, dict) else None
-        if isinstance(sheet, dict) and any(f in sheet for f in ("title", "body")):
-            sheet.pop("title", None)
-            sheet.pop("body", None)
+        sheet = sheet.get(_TELEGRAM_CHANNEL) if isinstance(sheet, dict) else None
+        if isinstance(sheet, dict) and any(f in sheet for f in _TELEGRAM_FIELDS):
+            for name in _TELEGRAM_FIELDS:
+                sheet.pop(name, None)
             return True
     return False
 
 
-def _pop(doc: dict[Any, Any], path: Sequence[str]) -> bool:
-    """The key at `path` taken out of `doc`, each step a key whose str() is
-    the step (a violation names a key that is no string by its str());
-    whether there was one."""
+def _pop(doc: dict[Any, Any], path: tuple[Any, ...]) -> bool:
+    """The piece at the keys `path` taken out of `doc`; whether it was
+    there -- not when another finding of the pass took it, or a piece it
+    was in, and then nothing more goes."""
     node: Any = doc
-    for step in path[:-1]:
-        if not isinstance(node, dict):
-            return False
-        node = next(
-            (item for key, item in node.items() if str(key) == step), None,
-        )
-    if not isinstance(node, dict):
+    for key in path[:-1]:
+        node = node.get(key) if isinstance(node, dict) else None
+    if not isinstance(node, dict) or path[-1] not in node:
         return False
-    keys = [key for key in node if str(key) == path[-1]]
-    for key in keys:
-        del node[key]
-    return bool(keys)
+    del node[path[-1]]
+    return True
+
+
+# How many lines a start says of a set of texts (profile_texts_gap): a
+# set with ordinary mistakes is named whole, and one that is no set of
+# texts does not fill the log of every process (TX-2).
+MAX_GAP_LINES = 100
+
+
+def _log_gaps(gaps: Sequence[str]) -> None:
+    """The problems of a set as lines of the log: the first MAX_GAP_LINES,
+    and one more with the number of the rest."""
+    for line in gaps[:MAX_GAP_LINES]:
+        logger.warning("profile_texts_gap", problem=line)
+    if len(gaps) > MAX_GAP_LINES:
+        logger.warning(
+            "profile_texts_gap",
+            problem=(
+                f"and {len(gaps) - MAX_GAP_LINES} more problems of the set of "
+                f"texts, not shown"
+            ),
+        )
 
 
 def validate_profile(
@@ -2635,7 +2777,7 @@ def texts_coverage_problems(
         for channel in channels
     })
     problems = [
-        f"{_TEXTS_LABEL}/{language}.yaml: {type_key}.{channel} is missing "
+        f"{_TEXTS_LABEL}/{language}.yaml: {cut_key(type_key)}.{channel} is missing "
         f"-- every language of LANGUAGES has every type and channel the "
         f"set has templates of"
         for language in languages
@@ -2651,8 +2793,8 @@ def texts_coverage_problems(
     strings = frame_strings or {}
     named = sorted(frame_strings_named(frame))
     return problems + [
-        f"{_TEXTS_LABEL}/{language}.yaml: {FRAME_KEY}.{name} is missing -- "
-        f"{FRAME_FILE} names {{frame_{name}}}, every language of LANGUAGES "
+        f"{_TEXTS_LABEL}/{language}.yaml: {FRAME_KEY}.{cut_key(name)} is missing -- "
+        f"{FRAME_FILE} names {{frame_{cut_key(name)}}}, every language of LANGUAGES "
         f"has it"
         for language in languages
         for name in named
@@ -2841,7 +2983,8 @@ def install_profile_from_settings() -> bool:
     """Startup entry point: load the profile from TEMPLATES_DIR -- its
     templates from TEMPLATES_TEXTS_DIR instead when that is set (D), the
     set then read tolerantly (set_at_the_start) and its coverage of every
-    language of LANGUAGES said in the log, line by line (profile_texts_gap).
+    language of LANGUAGES said in the log (profile_texts_gap), a line each
+    up to MAX_GAP_LINES.
 
     Returns True when a profile was installed. An empty TEMPLATES_DIR
     is a deploy error -> ProfileError, in every environment (LEG-1:
@@ -2929,8 +3072,7 @@ def install_profile_from_settings() -> bool:
                 + "\n  ".join(problems),
                 tuple(problems),
             )
-    for line in gaps:
-        logger.warning("profile_texts_gap", problem=line)
+    _log_gaps(gaps)
     for line in unsent:
         logger.error("profile_texts_gap", problem=line)
     install_profile(profile)

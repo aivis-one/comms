@@ -436,6 +436,16 @@ def exception_text(exc: BaseException) -> str:
     return sanitize_text(text)[:2000]
 
 
+def cut_text(text: str, limit: int) -> str:
+    """`text` whole when it is at most `limit` characters; a longer one
+    sanitized FIRST, then its beginning and "...", `limit` characters
+    together: a secret cut in two would be one no pattern knows."""
+    if len(text) <= limit:
+        return text
+    text = sanitize_text(text)
+    return text if len(text) <= limit else f"{text[:limit - 3]}..."
+
+
 def unreadable_value(value: object) -> str:
     """What stands in a log or a record for a value that cannot be read
     -- its str or repr raises, it is nested past the walk: its type,

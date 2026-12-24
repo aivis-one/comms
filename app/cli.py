@@ -59,7 +59,8 @@
 # the profile with the set as its templates, every check of the start
 # with no instance. Both STRICT: every problem of the set refuses, exit
 # 1 -- the start reads a set tolerantly (TX-1, app/profile/loader.py
-# set_at_the_start: the same problems, lines of its log), and the machine
+# set_at_the_start: the same problems, lines of its log up to a number of
+# them -- all of them are named here), and the machine
 # prints this exit as a warning. One of the two at least; the instance's
 # LANGUAGES only the start knows, and says -- or a product's CI that
 # names them:

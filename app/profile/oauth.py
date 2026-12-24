@@ -51,6 +51,7 @@ from typing import Any, TypeGuard
 from app.core.constants import MAX_OAUTH_NAME_LEN
 from app.core.contract import number, the
 from app.core.profile_contract import names, profile_def
+from app.core.sanitize import cut_text
 from app.profile.email_html import CONTENT, email_html_problem, placeholders
 
 # The section's name: of types.yaml, of a sheet -- no type takes it.
@@ -180,6 +181,16 @@ def grants_problems(section: Any) -> tuple[OAuthGrants | None, list[str]]:
     return OAuthGrants(scopes=tuple(scopes), roles=roles), []
 
 
+# The longest a key of a sheet stands in a finding (TX-2): a key is the
+# brand's, of any length, and is named in every finding under it.
+_SAID_KEY_MAX = 80
+
+
+def cut_key(key: object) -> str:
+    """A key of a sheet, or its repr, as a finding names it."""
+    return cut_text(str(key), _SAID_KEY_MAX)
+
+
 def _text_problem(value: Any, names: frozenset[str]) -> str | None:
     """Why a text of the page is refused: not a string with words, a brace
     that does not parse, a name it may not take, a format."""
@@ -200,40 +211,47 @@ def _text_problem(value: Any, names: frozenset[str]) -> str | None:
     return None
 
 
-def texts_problems(section: Any) -> tuple[OAuthTexts, list[tuple[str, str]]]:
+def texts_problems(
+    section: Any,
+) -> tuple[OAuthTexts, list[tuple[tuple[Any, ...], str]]]:
     """The section `oauth:` of one sheet: its good texts, and every problem
-    as (its place, the problem)."""
+    as (the keys that lead to its piece from the root of the sheet, the
+    problem) -- the keys themselves, never joined: a key may hold a dot."""
     if not isinstance(section, dict):
         return OAuthTexts(), [(
-            OAUTH_KEY,
+            (OAUTH_KEY,),
             f"{OAUTH_KEY} must map the keys of the page to texts, got "
             f"{type(section).__name__}",
         )]
-    problems: list[tuple[str, str]] = []
+    problems: list[tuple[tuple[Any, ...], str]] = []
     page: dict[str, str] = {}
     scopes: dict[str, str] = {}
     for key, value in section.items():
-        where = f"{OAUTH_KEY}.{key}"
+        path = (OAUTH_KEY, key)
+        where = f"{OAUTH_KEY}.{cut_key(key)}"
         if key == SCOPES:
             if not isinstance(value, dict):
-                problems.append((where, f"{where} must map rights to texts"))
+                problems.append((path, f"{where} must map rights to texts"))
                 continue
             for right, text in value.items():
-                at = f"{where}.{right}"
+                at = f"{where}.{cut_key(right)}"
                 if not is_name(right):
-                    problems.append((at, f"{at}: {right!r} is no name of a right"))
+                    problems.append((
+                        (*path, right),
+                        f"{at}: {cut_key(repr(right))} is no name of a right",
+                    ))
                 elif (problem := _text_problem(text, frozenset())) is not None:
-                    problems.append((at, f"{at} {problem}"))
+                    problems.append(((*path, right), f"{at} {problem}"))
                 else:
                     scopes[right] = text
         elif key not in PAGE_TEXTS:
             problems.append((
-                where,
-                f"{OAUTH_KEY}: unknown key {key!r}; expected only: "
+                path,
+                f"{OAUTH_KEY}: unknown key {cut_key(repr(key))}; expected only: "
                 f"{', '.join((*PAGE_TEXTS, SCOPES))}",
             ))
         elif (problem := _text_problem(value, frozenset({CLIENT}))) is not None:
-            problems.append((where, f"{where} {problem}"))
+            problems.append((path, f"{where} {problem}"))
         else:
             page[key] = value
     return OAuthTexts(page=page, scopes=scopes), problems
