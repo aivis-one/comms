@@ -641,8 +641,10 @@ async def _row_counts(session: AsyncSession) -> dict[str, int]:
 # after the failures. What it is for stays: the counts never reach
 # /health. The whole body can no longer be equal -- `uptime_s` and the
 # checks are measured anew -- so the protocol's keys and the channel map
-# are compared, the one place a count could leak into.
-_HEALTH_KEYS = set(Health.model_fields)
+# are compared, the one place a count could leak into. Without `warnings`
+# (TI-1; every field of the model until then): the key is there only when
+# comms has a line to say, and a channel's failures are none.
+_HEALTH_KEYS = set(Health.model_fields) - {"warnings"}
 
 
 class TestHealthUnchanged:
