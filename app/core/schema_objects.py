@@ -441,6 +441,15 @@ MIGRATION_OWNED_INDEXES: dict[str, IndexShape] = {
             "'next'::character varying])::text[]))"
         ),
     ),
+    # A person's events by Telegram's time (TI-2, migration 0062): the limit
+    # a minute (app/inbound/events.py) and the forgetting.
+    "ix_inbound_events_person_at": IndexShape(
+        unique=False,
+        definition=(
+            "CREATE INDEX ix_inbound_events_person_at "
+            "ON public.inbound_events USING btree (telegram_id, at)"
+        ),
+    ),
 }
 
 # Migration-owned CHECK constraints. NOT in the filter list above, and
@@ -517,6 +526,7 @@ MIGRATION_OWNED_CHECKS = frozenset({
     "ck_llm_calls_sets_not_json_null",
     "ck_llm_calls_letter_not_json_null",
     "ck_llm_calls_audio_not_json_null",
+    "ck_inbound_events_payload_not_json_null",
     # A variant and its request (P5-4, migration 0033): a language is a
     # token of one form; a job key is never blank; a variant is exactly
     # one of its three forms, and its text is never blank.

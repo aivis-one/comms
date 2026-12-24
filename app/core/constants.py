@@ -250,6 +250,11 @@ REDIS_HEALTH_CHECK_SECONDS = 30.0
 PUSH_RELAY_INTERVAL_SECONDS = 1.0
 PUSH_RELAY_BATCH = 500
 
+# About how many entries the stream of the inbound's hints keeps (TI-2,
+# app/transport/inbound_relay.py). The number the contract names
+# (deploy/contract/inbound-push.schema.json).
+INBOUND_STREAM_MAXLEN = 10_000
+
 # recipients.version is a BigInteger: the snapshot version's ceiling is
 # the column's (F1.4). The floor is 1 -- 0 marks rows written before
 # versions existed (migration 0014).

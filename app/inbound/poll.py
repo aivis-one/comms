@@ -25,12 +25,26 @@
 #       (app/inbound/warnings.py), asked again in RETRY_SECONDS.
 #   429 -- Telegram's own wait, no longer than
 #       NOTIFICATION_MAX_RETRY_AFTER_SECONDS.
-#   5xx, the network, an answer that is no JSON, a failure of the database
-#       or of the handler -- a pause doubled to RETRY_SECONDS.
+#   5xx, the network, an answer that is no JSON, an update not taken for
+#       now (below) -- a pause doubled to RETRY_SECONDS.
 #   anything else (401, 404: the token) -- RETRY_SECONDS.
 # Said once per turn: again after another failure's kind, or after
 # QUIET_SECONDS without one. The class and the place, never the text: an
 # aiogram error's may carry the token's URL.
+#
+# ONE UPDATE NEVER STOPS THE POLL, AND NONE IS LOST TO A FAILURE THAT PASSES
+# (_bad). A failure while an update is taken is one of the two:
+#   THE UPDATE'S -- it cannot be read (app/inbound/events.py BadUpdateError), or
+#       the database refuses its data (SQLSTATE of class 22 or 23): the same
+#       every time. Dropped at once: said (telegram_inbound_dropped: the
+#       update's number, its kind, the class and place of the failure --
+#       never the text or the names), and the cursor moves past it;
+#   COMMS' -- any other failure of the database, a table missing or a disk
+#       full included: the cursor stays, asked again without a count. A
+#       count would drop every update of an outage, one after another;
+#   of anything else in the code nobody knows whose it is: TRIES times with
+#       the pauses, then the update's. The count is the process's own: a
+#       restart begins it again.
 #
 # KNOWN CEILING: one poll per bot is one comms-worker. A second worker
 # container of a deploy (COMMS_WORKER_LANES) would poll too, and the two
@@ -41,7 +55,6 @@
 
 import asyncio
 import time
-from collections import Counter
 from dataclasses import dataclass
 from typing import Any
 
@@ -57,11 +70,13 @@ from aiogram.exceptions import (
     TelegramServerError,
 )
 from aiogram.methods import TelegramMethod
-from sqlalchemy.ext.asyncio import AsyncSession
+from asyncpg.exceptions import PostgresError
+from sqlalchemy.exc import DBAPIError
 
 from app.core import liveness
 from app.core.channels import telegram_bot_id
 from app.core.config import settings
+from app.core.database import is_refused_data, is_transient_db_error
 from app.core.sanitize import pipeline_error_of
 from app.inbound.cursor import (
     Handler,
@@ -71,6 +86,7 @@ from app.inbound.cursor import (
     note_conflict,
     take,
 )
+from app.inbound.events import BadUpdateError, record_update
 
 logger = structlog.get_logger()
 
@@ -85,6 +101,10 @@ FIRST_PAUSE_SECONDS = 1.0
 QUIET_SECONDS = 180.0
 """Without a failure so long, the next one is said again."""
 
+TRIES = 3
+"""How often an update is tried that fails neither by its form nor by the
+database."""
+
 _KINDS: tuple[UpdateKind, ...] = ("message", "callback_query")
 
 
@@ -97,15 +117,6 @@ class GetRawUpdates(TelegramMethod[list[dict[str, Any]]]):
     offset: int | None = None
     timeout: int
     allowed_updates: list[str]
-
-
-counted: Counter[str] = Counter()
-"""The updates handed over in this process, by kind."""
-
-
-async def count_update(session: AsyncSession, found: InboundUpdate) -> None:
-    """The handler until the events are written (TI-2): counts."""
-    counted[found.kind] += 1
 
 
 def private_update(raw: dict[str, Any]) -> InboundUpdate | None:
@@ -171,6 +182,7 @@ class Poll:
         self._pause = FIRST_PAUSE_SECONDS
         self._said: str | None = None
         self._failed_at = 0.0
+        self._tried: tuple[int, int] = (0, 0)  # an update_id, how often
 
     async def once(self) -> float:
         """One request and the updates it brought; the seconds to wait
@@ -190,12 +202,47 @@ class Poll:
         handed = passed = 0
         for raw in updates:
             liveness.step()
-            found = private_update(raw)
-            if await take(self._bot_id, raw["update_id"], found, self._handler):
-                handed += found is not None
-                passed += found is None
+            found = await self._one(raw)
+            handed += found is True
+            passed += found is False
         if updates:
             logger.info("telegram_inbound_taken", handed=handed, passed_over=passed)
+
+    async def _one(self, raw: dict[str, Any]) -> bool | None:
+        """Take one update: whether it was handed over; None -- taken before,
+        or dropped (the header). Raises what the poll has to wait out."""
+        update_id: int = raw["update_id"]
+        found = None
+        try:
+            found = private_update(raw)
+            taken = await take(self._bot_id, update_id, found, self._handler)
+        except Exception as exc:
+            reason = self._bad(update_id, exc)
+            if reason is None:
+                raise
+            await take(self._bot_id, update_id, None, self._handler)
+            logger.error(
+                "telegram_inbound_dropped",
+                update_id=update_id,
+                kind=found.kind if found else None,
+                reason=reason,
+                error=pipeline_error_of(exc),
+            )
+            return None
+        return found is not None if taken else None
+
+    def _bad(self, update_id: int, exc: Exception) -> str | None:
+        """Why the update is dropped, or None: it is asked for again."""
+        if isinstance(exc, BadUpdateError):
+            return f"unreadable: {exc}"
+        if is_refused_data(exc):
+            return "refused by the database"
+        if isinstance(exc, (DBAPIError, PostgresError)) or is_transient_db_error(exc):
+            return None
+        last, count = self._tried
+        count = count + 1 if last == update_id else 1
+        self._tried = (update_id, count)
+        return f"failed {count} times" if count >= TRIES else None
 
     async def _refused(self, exc: Exception) -> float:
         refusal = _judge(exc)
@@ -223,7 +270,7 @@ class Poll:
         return pause
 
 
-async def run_inbound(handler: Handler = count_update) -> None:
+async def run_inbound(handler: Handler = record_update) -> None:
     """The loop, until cancelled; its bot's session closed however it ends."""
     bot = _own_bot()
     poll = Poll(bot, int(telegram_bot_id(settings.telegram_bot_token)), handler)

@@ -58,9 +58,10 @@ _RANKS: dict[str, int] = {
     "engine": 3,
     # O-5: the door's knowledge of the AI clients (app/oauth/).
     "oauth": 3,
+    # What people send the bot (app/inbound/): was 4 in TI-1; the
+    # forgetting erases it since TI-2, and it needs nothing above 2.
+    "inbound": 3,
     "forgetting": 4, "notifier": 4, "variants": 4,
-    # TI-1: what people send the bot (app/inbound/).
-    "inbound": 4,
     "api": 5, "transport": 5,
     "main": 6, "worker": 6, "consumer": 6, "cli": 6,
     # O-1: comms-auth, a process of its own (app/auth.py).

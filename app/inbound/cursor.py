@@ -5,10 +5,12 @@
 # AN UPDATE IS TAKEN ONCE: one update, one transaction (take) -- the bot's
 # row held FOR NO KEY UPDATE, the handler, the cursor past the update, the
 # commit. A handler or a commit that fails leaves the cursor where it was,
-# and Telegram gives the update again; a restart in the middle of a batch
+# and Telegram gives the update again -- unless the poll judges the update
+# bad and takes it with nothing to hand over; a restart in the middle of a batch
 # goes on from the first one not taken.
 #
-# LOCKS: the bot's row first, then whatever the handler locks. Nobody else
+# LOCKS: the bot's row first, then whatever the handler locks (the feed's
+# lock, app/inbound/feed.py). Nobody else
 # writes the row, but the note of a conflict, in a transaction of its own.
 #
 # A CURSOR GROWS OLD (CURSOR_TRUSTED). Telegram numbers updates one after
@@ -52,7 +54,8 @@ class InboundUpdate:
 Handler = Callable[[AsyncSession, InboundUpdate], Awaitable[None]]
 """Takes an update into the database, in the transaction that moves the
 cursor past it: it never commits and never calls the network. What it
-raises rolls both back, and the update comes again."""
+raises rolls both back; whether the update comes again or is dropped is
+the poll's to judge (app/inbound/poll.py)."""
 
 _TRUSTED = InboundCursor.taken_at > func.now() - CURSOR_TRUSTED
 

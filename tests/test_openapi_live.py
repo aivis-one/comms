@@ -164,6 +164,7 @@ def _url(path: str) -> str:
 _LISTING_QUERY: dict[str, dict[str, Any]] = {
     "/api/v1/notifications/by-key/deliveries": {"key": "oa"},
     "/api/v1/notifications/by-key/path": {"key": "oa"},
+    "/api/v1/inbound": {},
     "/api/v1/notifications/changes": {},
     "/api/v1/oauth/connections": {"recipient_id": str(uuid4())},
     "/api/v1/recipients": {},

@@ -73,6 +73,7 @@
 # =============================================================================
 
 import asyncio
+from collections.abc import Awaitable, Callable
 
 import structlog
 from redis.asyncio import Redis
@@ -178,7 +179,15 @@ async def relay_once(redis: Redis) -> int:
 
 
 async def run_push_relay(redis: Redis) -> None:
-    """Relay forever: a tick that published and deleted a full batch is
+    """The relay of the pushes: relay_once for ever (run_relay)."""
+    await run_relay(lambda: relay_once(redis), "push_relay")
+
+
+async def run_relay(
+    tick: Callable[[], Awaitable[int]], name: str,
+) -> None:
+    """Run a relay's `tick` for ever, its lines named `name` (this one and
+    app/transport/inbound_relay.py): a tick that published and deleted a full batch is
     followed at once by the next, any other tick by a pause. A failed
     tick is retried after the pause; it is logged on the turn into
     failure and the way back, not on every tick. It never ends the loop
@@ -190,17 +199,17 @@ async def run_push_relay(redis: Redis) -> None:
     while True:
         liveness.step()
         try:
-            progress = await relay_once(redis)
+            progress = await tick()
         except Exception as exc:
             if failed_ticks == 0:
                 logger.error(
-                    "push_relay_error", exception=sanitized_traceback(exc),
+                    f"{name}_error", exception=sanitized_traceback(exc),
                 )
             failed_ticks += 1
             progress = 0
         else:
             if failed_ticks:
-                logger.info("push_relay_recovered", failed_ticks=failed_ticks)
+                logger.info(f"{name}_recovered", failed_ticks=failed_ticks)
             failed_ticks = 0
         if progress < PUSH_RELAY_BATCH:
             await asyncio.sleep(PUSH_RELAY_INTERVAL_SECONDS)

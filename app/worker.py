@@ -123,6 +123,8 @@ from app.engine.service import (
 )
 from app.engine.wake import listen_for_wakes
 from app.engine.worker import run_engine_maintenance
+from app.inbound.feed import PURGE_INTERVAL_SECONDS as INBOUND_PURGE_SECONDS
+from app.inbound.feed import purge_inbound
 from app.inbound.poll import run_inbound
 from app.login.attempts import PURGE_INTERVAL_SECONDS, purge_login_attempts
 from app.login.codes import purge_login_codes
@@ -165,6 +167,7 @@ _last_session_purge_at: float | None = None
 _last_code_purge_at: float | None = None
 _last_token_purge_at: float | None = None
 _last_connection_purge_at: float | None = None
+_last_inbound_purge_at: float | None = None
 
 
 def reset_retention_gate() -> None:
@@ -225,6 +228,12 @@ def reset_connection_purge_gate() -> None:
     _last_connection_purge_at = None
 
 
+def reset_inbound_purge_gate() -> None:
+    """Reset the cadence gate of the purge of the inbound (tests)."""
+    global _last_inbound_purge_at
+    _last_inbound_purge_at = None
+
+
 def reset_session_purge_gate() -> None:
     """Reset the cadence gate of the purge of the sessions of the door's
     page (tests)."""
@@ -269,6 +278,7 @@ async def run_maintenance_pass() -> int:
     global _last_login_code_purge_at, _last_document_purge_at
     global _last_request_purge_at, _last_session_purge_at, _last_code_purge_at
     global _last_token_purge_at, _last_connection_purge_at
+    global _last_inbound_purge_at
 
     # EACH PASS ON ITS OWN (TX-3): a pass that fails is logged with its
     # class and place and the others still run in this cycle -- before,
@@ -405,6 +415,16 @@ async def run_maintenance_pass() -> int:
         "connection_purge", purge_connections,
     ) is not None:
         _last_connection_purge_at = now
+
+    # What people sent the bot, past its 7 days, and their files' references
+    # past 30 (TI-2), alike and on its own, whatever `telegram_inbound`.
+    now = time.monotonic()
+    due = (
+        _last_inbound_purge_at is None
+        or now - _last_inbound_purge_at >= INBOUND_PURGE_SECONDS
+    )
+    if due and await _isolated("inbound_purge", purge_inbound) is not None:
+        _last_inbound_purge_at = now
 
     return done
 
@@ -553,7 +573,8 @@ async def run_worker_loop() -> None:
     """The worker's loops: one per lane of this process and one for
     maintenance, each with its own interval, the listener that
     wakes the lane loops (app/engine/wake.py), and the poll of the bot's
-    updates when the instance receives them (app/inbound/poll.py). Runs until cancelled.
+    updates when the instance receives them (app/inbound/poll.py). Runs
+    until cancelled.
 
     In a task group: cancelling this cancels every loop; a loop that
     ends any other way (each catches Exception, so only a

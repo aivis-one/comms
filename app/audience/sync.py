@@ -405,13 +405,15 @@ async def recipient_roles(
 
 async def _tombstone_once(
     session: AsyncSession, *, recipient_id: UUID, version: int,
-) -> tuple[Recipient, bool]:
+) -> tuple[Recipient, bool, int | None]:
     """Turn the recipient into a tombstone by the snapshot rule's order.
 
-    Returns (recipient, forgotten_now). A recipient comms never heard
-    of becomes a tombstone too -- otherwise a snapshot still on its way
-    would create, after the deletion, a person the product no longer
-    has. A repeated deletion is not an error: (row, False).
+    Returns (recipient, forgotten_now, the telegram_id erased here -- what
+    else is kept by it is forgotten by it, app/inbound/feed.py). A
+    recipient comms never heard of becomes a tombstone too --
+    otherwise a snapshot still on its way would create, after the deletion,
+    a person the product no longer has. A repeated deletion is not an
+    error: (row, False, None).
 
     Only the recipient row is touched here; what else is forgotten (the
     audience rows, the messaging rows, the deliveries) is orchestrated
@@ -432,9 +434,9 @@ async def _tombstone_once(
         )
         session.add(recipient)
         await session.flush()
-        return recipient, True
+        return recipient, True, None
     if recipient.deleted_at is not None:
-        return recipient, False
+        return recipient, False, None
     if version < recipient.version:
         raise StaleSnapshotError(
             f"recipient {recipient.id}: deletion version {version} is "
@@ -447,7 +449,7 @@ async def _tombstone_once(
         )
     recipient.version = version
     recipient.snapshot_fingerprint = _TOMBSTONE_FINGERPRINT
-    recipient.telegram_id = None
+    telegram_id, recipient.telegram_id = recipient.telegram_id, None
     recipient.email = None
     recipient.locale = None
     recipient.timezone = None
@@ -455,7 +457,7 @@ async def _tombstone_once(
     recipient.active = False
     recipient.deleted_at = now
     await session.flush()
-    return recipient, True
+    return recipient, True, telegram_id
 
 
 # The fingerprint a tombstone carries: never equal to a snapshot's.
@@ -579,7 +581,7 @@ async def apply_snapshot(
 
 async def tombstone(
     session: AsyncSession, *, recipient_id: UUID, version: int,
-) -> tuple[Recipient, bool]:
+) -> tuple[Recipient, bool, int | None]:
     """Tombstone a recipient (_tombstone_once), surviving the insert
     race -- a deletion of an id comms never saw inserts its tombstone.
 

@@ -338,6 +338,12 @@ class Settings(BaseSettings):
         """The push stream's name, derived from the inbound stream."""
         return f"{self.comms_events_stream}:changes"
 
+    @property
+    def inbound_stream(self) -> str:
+        """The stream of "something came from Telegram" (TI-2,
+        app/transport/inbound_relay.py), derived alike."""
+        return f"{self.comms_events_stream}:inbound"
+
     # -- Service-to-service authorization (Phase 3b item 1) --
     # The comms API is INTERNAL (arch decision 14): only the product
     # backend calls it, over the shared Docker network, presenting this

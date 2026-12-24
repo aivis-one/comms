@@ -10,8 +10,8 @@
 #             &cursor=<the previous page's next_cursor, opaque>
 #   response  {"items": [...], "next_cursor": "<opaque>" | null}
 #             (the inbox adds its `unread` badge beside them; the
-#             changes feed's next_cursor is never null -- an empty page
-#             still says where to continue)
+#             next_cursor of the changes feed and of the inbound is never
+#             null -- an empty page still says where to continue)
 #
 # A LIMIT OUTSIDE THE BOUNDS IS REFUSED (422, class `validation`), not
 # clamped. A clamp silently changes the request: a typo of 1000 returns
@@ -28,7 +28,10 @@
 #       journal's identity (P2-2; timestamps tie inside a transaction);
 #   a commit position -- "chg:{xact}:{id}:{read_at}": the changes feed
 #       (P2-3, app/engine/changes.py list_changes) -- the journal's
-#       (writing transaction, identity) and the moment it was read.
+#       (writing transaction, identity) and the moment it was read;
+#   a place in the inbound's feed -- "inb:{id}:{read_at}" (TI-2,
+#       app/inbound/feed.py list_events), its numbers committed in their
+#       order, and the moment it was read.
 # Each decoder refuses the others' cursors (422): a cursor carried from
 # one listing to another is malformed, not silently reinterpreted.
 #
@@ -63,12 +66,15 @@ from app.core.sanitize import exception_text
 
 __all__ = [
     "ChangesCursor",
+    "FeedCursor",
     "Page",
     "decode_changes_cursor",
     "decode_cursor",
+    "decode_feed_cursor",
     "decode_seq_cursor",
     "encode_changes_cursor",
     "encode_cursor",
+    "encode_feed_cursor",
     "encode_seq_cursor",
     "page",
     "page_by_seq",
@@ -88,6 +94,7 @@ class Page[T](BaseModel):
 
 _SEQ_PREFIX = "seq:"
 _CHANGES_PREFIX = "chg:"
+_FEED_PREFIX = "inb:"
 
 # The ceiling of a bigint column: the journal's identity, which "seq:"
 # and the changes id are compared with. Its decimal form has 19 digits.
@@ -247,5 +254,35 @@ def decode_changes_cursor(value: str | None) -> ChangesCursor | None:
         return ChangesCursor(
             _counter(xact_text), _bigint(ident_text), _instant(read_text),
         )
+    except (ValueError, binascii.Error, UnicodeDecodeError) as exc:
+        raise ValidationError(f"Malformed cursor: {exception_text(exc)}") from exc
+
+
+@dataclass(frozen=True)
+class FeedCursor:
+    """A place in the inbound's feed -- the number of the last event the
+    product was given, 0 before the first -- and the moment of the read that
+    handed it out (app/inbound/feed.py list_events)."""
+
+    ident: int
+    read_at: datetime
+
+
+def encode_feed_cursor(cursor: FeedCursor) -> str:
+    raw = f"{_FEED_PREFIX}{cursor.ident}:{cursor.read_at.isoformat()}"
+    return base64.urlsafe_b64encode(raw.encode("utf-8")).decode("ascii")
+
+
+def decode_feed_cursor(value: str | None) -> FeedCursor | None:
+    """Decode a cursor of the inbound's feed; any malformation ->
+    ValidationError (422) -- including a cursor of another listing."""
+    if value is None:
+        return None
+    try:
+        raw = base64.urlsafe_b64decode(value.encode("ascii")).decode("utf-8")
+        if not raw.startswith(_FEED_PREFIX):
+            raise ValueError("not a cursor of the inbound")
+        ident_text, read_text = raw.removeprefix(_FEED_PREFIX).split(":", 1)
+        return FeedCursor(_bigint(ident_text), _instant(read_text))
     except (ValueError, binascii.Error, UnicodeDecodeError) as exc:
         raise ValidationError(f"Malformed cursor: {exception_text(exc)}") from exc

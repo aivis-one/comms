@@ -60,6 +60,7 @@ from app.api.recipients import router as recipients_router
 from app.api.report import REDIS, Report, commit_from_environment
 from app.api.request_id import RequestId
 from app.api.service_auth import RequireServiceToken
+from app.api.telegram_inbound import router as telegram_inbound_router
 from app.core.config import settings
 from app.core.database import (
     ProcessRole,
@@ -128,12 +129,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 # The options whose routes the application has (app/core/modules.py): the
 # sign-in through Telegram (`login`), the sign-in by a code sent by e-mail
 # (`login_email`), the public signing keys of the door of the AI clients
-# (`oauth`) -- each router exists only with its option on
+# (`oauth`), what people send the bot (`telegram_inbound`) -- each router
+# exists only with its option on
 # (tests/test_options_off.py).
 OPTION_ROUTERS: tuple[tuple[str, APIRouter], ...] = (
     ("login", login_router),
     ("login_email", login_email_router),
     ("oauth", oauth_router),
+    ("telegram_inbound", telegram_inbound_router),
 )
 
 

@@ -664,6 +664,14 @@ def _sqlstate(exc: BaseException) -> str | None:
     return code if isinstance(code, str) else None
 
 
+def is_refused_data(exc: BaseException) -> bool:
+    """Whether the database refused WHAT IT WAS GIVEN: SQLSTATE of class 22
+    (a value it cannot hold) or 23 (a constraint). The same data is refused
+    the same way every time."""
+    code = _sqlstate(exc)
+    return code is not None and code[:2] in {"22", "23"}
+
+
 def is_transient_db_error(exc: BaseException) -> bool:
     """Whether a failure is one the same request, repeated unchanged, may
     get past: the database or the way to it, not the request. ONE RULE

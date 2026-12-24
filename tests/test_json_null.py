@@ -20,7 +20,7 @@ from uuid import UUID, uuid4
 import fakeredis.aioredis as fakeaioredis
 import pytest
 from httpx import AsyncClient
-from sqlalchemy import JSON, select, text
+from sqlalchemy import JSON, func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from structlog.testing import capture_logs
@@ -38,6 +38,7 @@ from app.core.database import (
     once_more_on_insert_race,
 )
 from app.engine.models import LLMCall, Notification, NotificationDelivery
+from app.inbound.models import InboundEvent
 from app.transport.consumer import StreamConsumer
 from tests.helpers import (
     create_recipient,
@@ -215,6 +216,11 @@ class TestTheDatabaseRefusesJsonNull:
             job = await _job(session)
             recipient = await create_recipient(session)
             call = await _llm_call(session)
+            event = InboundEvent(
+                kind="other", at=func.now(), telegram_id=1, payload={},
+                received_at=func.now(),
+            )
+            session.add(event)
             await session.commit()
         return {
             ("notifications", "channels"): ("id", job.id),
@@ -224,6 +230,7 @@ class TestTheDatabaseRefusesJsonNull:
             ("llm_calls", "sets"): ("notification_id", call.notification_id),
             ("llm_calls", "letter"): ("notification_id", call.notification_id),
             ("llm_calls", "audio"): ("notification_id", call.notification_id),
+            ("inbound_events", "payload"): ("id", event.id),
         }
 
     async def test_every_column(self) -> None:

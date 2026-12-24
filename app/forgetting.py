@@ -14,6 +14,9 @@
 #   - group memberships, category mutes, channel switch-offs (G1),
 #     section roles, thread read pointers, the roles of the AI clients'
 #     door (O-3) -- deleted;
+#   - what they sent the bot and the files' references (TI-2,
+#     app/inbound/feed.py erase_of), by the telegram_id the tombstone
+#     erased -- deleted, whatever the option `telegram_inbound`;
 #   - deliveries still waiting -> RECIPIENT_INACTIVE (SENT when the
 #     channel already accepted them), their jobs folded; error_message
 #     cleared on every delivery of theirs, and provider_text on every
@@ -117,6 +120,7 @@ from app.audience.models import (
 )
 from app.audience.sync import apply_snapshot, tombstone
 from app.engine.service import withdraw_recipient
+from app.inbound.feed import erase_of
 from app.messaging.models import SectionMember, ThreadReadState
 from app.oauth.consent import erase_codes_of
 from app.oauth.signin import erase_sessions_of
@@ -134,7 +138,7 @@ async def forget_recipient(
     older than the stored snapshot raises StaleSnapshotError, one at the
     stored version SnapshotConflictError (sync.tombstone).
     """
-    _, forgotten = await tombstone(
+    _, forgotten, telegram_id = await tombstone(
         session, recipient_id=recipient_id, version=version,
     )
     if not forgotten:
@@ -152,6 +156,8 @@ async def forget_recipient(
         delete(ThreadReadState).where(ThreadReadState.participant == recipient_id),
     ):
         await session.execute(statement)
+    if telegram_id is not None:
+        await erase_of(session, telegram_id)
     closed = await withdraw_recipient(session, recipient_id)
     await erase_codes_of(session, recipient_id)
     await erase_sessions_of(session, recipient_id)

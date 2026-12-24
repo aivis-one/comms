@@ -19,7 +19,8 @@ class ValidationError(CommsError):
 
 
 class CursorExpiredError(CommsError):
-    """A changes cursor older than the retention period (P2-3): what
+    """A cursor of the changes feed, or of the inbound's (TI-2), older than
+    what it reads is kept (P2-3): what
     happened after it may already be deleted, so continuing from it
     could hide a change. 410 `cursor_expired` (app/api/errors.py)."""
 

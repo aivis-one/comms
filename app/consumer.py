@@ -21,7 +21,9 @@
 # here because this is the process that already holds redis. It never
 # ends on its own -- a failed tick is retried -- so a loop that ends
 # is the consumer's: its exception, as before, ends the process (the
-# container restarts it), and the relay is cancelled with it.
+# container restarts it), and the relay is cancelled with it. A third loop
+# beside them while the instance receives what people send its bot (TI-2):
+# the relay of that feed's hints (app/transport/inbound_relay.py).
 #
 # The profile is installed at startup: ingest validates notification
 # types against the registry (via create_notification), so a consumer
@@ -29,8 +31,8 @@
 #
 # LIVENESS (W3-1, app/core/liveness.py): both loops are watched (their
 # bounds: app/transport/consumer.py consumer_step_bound,
-# app/transport/push_relay.py relay_step_bound), and _main keeps the pulse
-# file the compose healthcheck reads.
+# app/transport/push_relay.py relay_step_bound, of both relays), and _main
+# keeps the pulse file the compose healthcheck reads.
 #
 # THE SCHEMA (W6-2b): _main starts neither loop on a schema that is not
 # the head of the image's migrations -- it ends the process naming both
@@ -61,18 +63,16 @@ from app.core.schema import refuse_foreign_schema
 from app.engine.service import longest_attempt_hold
 from app.profile.loader import install_profile_from_settings
 from app.transport.consumer import run_consumer_loop
+from app.transport.inbound_relay import run_inbound_relay_loop
 from app.transport.push_relay import run_push_relay_loop
 
 logger = structlog.get_logger()
 
-# The two loops of the process, in the order _main starts them.
-_LOOP_NAMES = ("consumer", "push_relay")
-
 
 async def _main() -> None:
-    """Run the consumer loop and the push relay with graceful shutdown
-    on signals; the first loop to end ends both, and its exception is
-    raised once the other is cancelled and the engine disposed.
+    """Run the consumer loop and the relays with graceful shutdown
+    on signals; the first loop to end ends all, and its exception is
+    raised once the others are cancelled and the engine disposed.
 
     First of all, before either loop, a signal or the pulse: a schema
     that is not the code's head refuses the start (app/core/schema.py,
@@ -83,10 +83,13 @@ async def _main() -> None:
         await dispose_engine()
         raise
     loop = asyncio.get_running_loop()
-    tasks = (
-        asyncio.ensure_future(run_consumer_loop()),
-        asyncio.ensure_future(run_push_relay_loop()),
-    )
+    loops = {
+        "consumer": run_consumer_loop(),
+        "push_relay": run_push_relay_loop(),
+    }
+    if settings.telegram_inbound_on:
+        loops["inbound_relay"] = run_inbound_relay_loop()
+    tasks = tuple(asyncio.ensure_future(each) for each in loops.values())
     pulse = asyncio.ensure_future(
         liveness.keep_alive(liveness.pulse_path("consumer")),
     )
@@ -106,7 +109,7 @@ async def _main() -> None:
     await asyncio.gather(pulse, return_exceptions=True)
 
     await dispose_engine()
-    for name, result in zip(_LOOP_NAMES, results, strict=True):
+    for name, result in zip(loops, results, strict=True):
         if isinstance(result, BaseException) and not isinstance(
             result, asyncio.CancelledError,
         ):
