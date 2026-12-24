@@ -4,7 +4,7 @@
 #
 # One rule for the two places that read a template's fields: the profile
 # loader, which refuses a template at startup (app/profile/loader.py
-# _leaf_complaint), and the renderer, which must not do at delivery what
+# _template_complaint), and the renderer, which must not do at delivery what
 # the loader refuses (app/engine/template_engine.py). The fields are read
 # by the parser str.format_map itself uses (_string, through
 # string.Formatter): a field name splits into its first name and its

@@ -56,7 +56,7 @@ from app.engine.models import Notification, NotificationTransition
 from app.engine.processor import process_pending_notifications
 from app.engine.service import create_notification
 from app.engine.template_engine import render
-from app.profile.loader import _leaf_complaint
+from app.profile.loader import _template_complaint
 from app.profile.registry import registry
 from app.transport.events import parse_event
 from app.transport.handlers import handle_event
@@ -306,7 +306,7 @@ class TestTheLoader:
         ("{a:>{w}.{p}}", "inside the format spec"),
     ])
     def test_refused(self, template: str, words: str) -> None:
-        complaint = _leaf_complaint("body", template)
+        complaint = _template_complaint(template)
         assert complaint is not None and words in complaint, complaint
 
     @pytest.mark.parametrize("template", [
@@ -314,7 +314,7 @@ class TestTheLoader:
         "{x!r:>5}", "plain text", "{title} {body}",
     ])
     def test_the_pair_passes(self, template: str) -> None:
-        assert _leaf_complaint("body", template) is None
+        assert _template_complaint(template) is None
 
 
 class TestTheRendererPastTheLoader:

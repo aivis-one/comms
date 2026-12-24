@@ -44,8 +44,8 @@ TELEGRAM_HTML_TAGS = frozenset(names(profile_def("channelSheet"), "x-telegramTag
 # THE TELEGRAM LETTER'S LIMITS, and the one count of a letter (CH-1), for
 # the two places that hold them: the send, on the letter as rendered
 # (app/engine/formatters.py _telegram_text_refusal), and the load, on the
-# templates (never_fits, TX-2). Here, not beside the send: the loader runs
-# with no settings (`comms validate`).
+# templates (never_fits, TX-2; always_empty, TX-3). Here, not beside the
+# send: the loader runs with no settings (`comms validate`).
 #
 # KNOWN CEILING -- the limits are Telegram's, copied.
 #   1. Mechanics: TELEGRAM_MAX_TEXT_CHARS is the server option
@@ -93,6 +93,12 @@ def telegram_read_text(text: str) -> str:
     return _CONTROL_RE.sub(" ", _DROPPED_RE.sub("", read))
 
 
+def telegram_is_empty(text: str) -> bool:
+    """Nothing but spaces and newlines once read -- what Telegram trims,
+    and then finds nothing."""
+    return not telegram_read_text(text).strip(" \n")
+
+
 def telegram_text_length(text: str) -> int:
     """A LOWER BOUND of the characters Telegram counts for `text` (code
     points, TDLib utf8_length -- not UTF-16): every step can only make
@@ -111,6 +117,32 @@ _FIELD = "\x00"
 _MAYBE_ENTITY_RE = re.compile(rf"&[^\t\n\f <&;]*{_FIELD}[^\t\n\f <&;]*;?")
 
 
+def _marked(templates: tuple[str, ...]) -> str:
+    """The templates joined as the send joins them, _FIELD where each
+    variable stands."""
+    return "\n\n".join(
+        "".join(
+            literal.replace(_FIELD, " ") + ("" if name is None else _FIELD)
+            for literal, name, _, _ in string.Formatter().parse(template)
+        )
+        for template in templates
+    )
+
+
+def always_empty(title: str, body: str) -> str | None:
+    """Why Telegram refuses EVERY letter with this title and body, or None:
+    nothing is left of them once the markup is read (TX-3) -- no word and
+    no variable outside the tags; a variable in an address prints nothing.
+    A field alone is not judged: the other comes with the request."""
+    seen = _TAG_RE.sub("", _marked((title, body)))
+    if _FIELD in seen or not telegram_is_empty(seen):
+        return None
+    return (
+        "Telegram would refuse every letter -- the text is empty once its "
+        "markup is read"
+    )
+
+
 def never_fits(*templates: str) -> str | None:
     """Why Telegram refuses EVERY letter with these templates -- a title,
     a body, or both, joined as the send joins them --, or None: their own
@@ -122,13 +154,7 @@ def never_fits(*templates: str) -> str | None:
     body's own ">", a variable cut by a precision in the middle of its
     escaped character (`{x:.1}amp;`). Fix it when a brand has one; until
     then the count stays the send's, one for both."""
-    marked = "\n\n".join(
-        "".join(
-            literal.replace(_FIELD, " ") + ("" if name is None else _FIELD)
-            for literal, name, _, _ in string.Formatter().parse(template)
-        )
-        for template in templates
-    )
+    marked = _marked(templates)
     size = len(marked.replace(_FIELD, "").encode("utf-8"))
     if size > TELEGRAM_MAX_TEXT_BYTES:
         return (

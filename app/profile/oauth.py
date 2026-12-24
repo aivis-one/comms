@@ -54,8 +54,8 @@ from typing import Any, TypeGuard
 from app.core.constants import MAX_OAUTH_NAME_LEN
 from app.core.contract import number, the
 from app.core.profile_contract import names, profile_def
-from app.core.sanitize import cut_text
 from app.profile.email_html import CONTENT, email_html_problem, placeholders
+from app.profile.findings import complaint, cut_key, cut_key_repr
 
 # The section's name: of types.yaml, of a sheet -- no type takes it.
 # The section and its keys, the texts and the page: the profile
@@ -184,21 +184,17 @@ def grants_problems(section: Any) -> tuple[OAuthGrants | None, list[str]]:
     return OAuthGrants(scopes=tuple(scopes), roles=roles), []
 
 
-# The longest a key of a sheet stands in a finding (TX-2): a key is the
-# brand's, of any length, and is named in every finding under it.
-_SAID_KEY_MAX = 80
-
-
-def cut_key(key: object) -> str:
-    """A key of a sheet, or its repr, as a finding names it."""
-    return cut_text(str(key), _SAID_KEY_MAX)
-
-
 def _text_problem(value: Any, names: frozenset[str]) -> str | None:
-    """Why a text of the page is refused: not a string with words, a brace
-    that does not parse, a name it may not take, a format."""
+    """Why a text of the page is refused: not a string, or no such text
+    (_words_problem) -- asked once in a load for one text and `names`."""
     if not isinstance(value, str):
         return f"must be a string, got {type(value).__name__}"
+    return complaint(_words_problem, value, names)
+
+
+def _words_problem(value: str, names: frozenset[str]) -> str | None:
+    """No words, a brace that does not parse, a name the text may not
+    take, a format."""
     if not value.strip():
         return "is blank"
     try:
@@ -241,7 +237,7 @@ def texts_problems(
                 if not is_name(right):
                     problems.append((
                         (*path, right),
-                        f"{at}: {cut_key(repr(right))} is no name of a right",
+                        f"{at}: {cut_key_repr(right)} is no name of a right",
                     ))
                 elif (problem := _text_problem(text, frozenset())) is not None:
                     problems.append(((*path, right), f"{at} {problem}"))
@@ -250,7 +246,7 @@ def texts_problems(
         elif key not in PAGE_TEXTS:
             problems.append((
                 path,
-                f"{OAUTH_KEY}: unknown key {cut_key(repr(key))}; expected only: "
+                f"{OAUTH_KEY}: unknown key {cut_key_repr(key)}; expected only: "
                 f"{', '.join((*PAGE_TEXTS, SCOPES))}",
             ))
         elif (problem := _text_problem(value, frozenset({CLIENT}))) is not None:

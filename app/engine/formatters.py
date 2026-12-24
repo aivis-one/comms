@@ -113,7 +113,7 @@ from app.profile.email_html import CONTENT, HTML_FIELD, frame_strings_named
 from app.profile.telegram_html import (
     TELEGRAM_MAX_TEXT_BYTES,
     TELEGRAM_MAX_TEXT_CHARS,
-    telegram_read_text,
+    telegram_is_empty,
     telegram_text_length,
 )
 
@@ -545,9 +545,8 @@ _PERMANENT_ERRORS = frozenset({
 
 def _telegram_text_refusal(text: str) -> str | None:
     """Why Telegram is certain to refuse `text`, as sizes and limits, or
-    None. Empty: nothing but spaces and newlines once read -- what
-    Telegram trims and then finds nothing."""
-    if not telegram_read_text(text).strip(" \n"):
+    None."""
+    if telegram_is_empty(text):
         return "telegram: the text is empty once its markup is read"
     size = len(text.encode("utf-8"))
     if size > TELEGRAM_MAX_TEXT_BYTES:
@@ -982,8 +981,7 @@ _EMAIL_TRANSIENT_STATUSES = frozenset({408})
 # between them is left to guess). The same for every type and every
 # message: there is no knob, because there is no case for changing a
 # message. What these do NOT close: the unsubscribe footer is a DOMAIN
-# setting with no per-message option -- deploy/INTEGRATION.md tells
-# the product to keep it off.
+# setting with no per-message option -- the product keeps it off there.
 _NO_TRACKING: dict[str, str] = {
     "o:tracking": "no",
     "o:tracking-clicks": "no",

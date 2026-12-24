@@ -11,6 +11,13 @@ line cut. A TELEGRAM TEXT NO LETTER OF WHICH WOULD FIT is left out of a
 set, and refused in the profile's templates/ and by validate; a length
 that hangs on a variable is not judged.
 
+TX-3: ONE TEXT, OR KEY, NAMED BY AN ALIAS AT THOUSANDS OF PLACES is asked
+of each rule once in a load, its answer said at every place, and two places
+of two rules are two questions (app/profile/findings.py). AN EMPTY FILE of
+a set is one line among the others. A TITLE AND BODY OF TAGS ALONE leave
+Telegram nothing to read: as a text too long. A CHARACTER WRITTEN AS THE TWO
+HALVES OF A PAIR, as JSON does, is the character; a half alone is refused.
+
 Mutations, each red here: the error of the decoding, of the recursion, of
 the building let out raw (M1a-c), no bound of the depth (M2), half a
 character taken (M3), the piece found by a string split at its dots (M4),
@@ -20,6 +27,14 @@ no bound of the lines (M8a), no line of the rest (M8b), a key not cut
 (M8c), cut before it is sanitized (M8d), no check of the length (M9a),
 counted with the markup (M9b), a variable counted as written (M9c), the
 two fields not counted together (M9d).
+Of TX-3: a rule asked at every place (N1), a key cut at every place (N2),
+the answer said at the first place alone (N3), its whole text (N9); out of
+the memory's key -- the rule (N4a), the text (N4b), the names a text may
+carry (N4c), the title (N4d), the body (N4e); an empty file past the bound
+of the lines (N5a), said by every pass (N5b); an empty pair taken (N6a), a
+variable of the text no word (N6b), a variable of an address a word (N6c); a
+pair of halves not joined (N7a), joined after the check of a half (N7b), any
+two halves joined (N8).
 
 NOT KILLED, by its nature: the end of the loop of set_at_the_start when a
 pass leaves nothing out -- every check names its piece, so no set of texts
@@ -37,6 +52,8 @@ from structlog.testing import capture_logs
 from app import cli
 from app.core.exceptions import ProfileError
 from app.core.profile_contract import PROFILE_SCHEMA, profile_def
+from app.core.sanitize import cut_text
+from app.profile import findings, loader, oauth
 from app.profile.loader import (
     MAX_GAP_LINES,
     FileProfileSource,
@@ -398,3 +415,307 @@ class TestTheTelegramLength:
         with pytest.raises(ProfileError, match="Telegram would refuse every letter"):
             deploy(templates_dir=str(profile))
         assert validate_profile(profile) != ()
+
+
+_MANY = 1000
+
+
+def _counted(
+    monkeypatch: pytest.MonkeyPatch, module: Any, name: str, text: str,
+) -> list[str]:
+    """Every call of module.name whose first argument is `text`."""
+    calls: list[str] = []
+    asked = getattr(module, name)
+
+    def counting(first: Any, *rest: Any, **named: Any) -> Any:
+        if first == text:
+            calls.append(name)
+        return asked(first, *rest, **named)
+
+    monkeypatch.setattr(module, name, counting)
+    return calls
+
+
+class TestOneTextAtManyPlaces:
+    """REPEAT. The calls are counted, not the seconds: the colour is the
+    code's, not the machine's."""
+
+    @pytest.mark.parametrize(("section", "module", "check"), [
+        ("unit_event:\n  email:\n", loader, "field_problem"),
+        ("email_frame:\n  x:\n", loader, "field_problem"),
+        ("oauth:\n  scopes:\n", oauth, "placeholders"),
+        ("oauth:\n  scopes:\n", loader, "_domain_literal"),
+    ], ids=["fields", "frame", "rights", "rights-fence"])
+    def test_a_rule_is_asked_once(
+        self, root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        section: str, module: Any, check: str,
+    ) -> None:
+        """N1. Over every pass: the wrong key makes the second."""
+        text = "Only words here"
+        places = "".join(f"    f{n}: *t\n" for n in range(_MANY))
+        if section.startswith("email_frame"):
+            section, places = "email_frame:\n", places.replace("    f", "  f")
+        texts = _write(tmp_path / "set", _full())
+        (texts / "email_frame.html").write_text("<p>{content}</p>", encoding="utf-8")
+        (texts / "ru.yaml").write_text(
+            f'wrong: &t "{text}"\n{section}{places}', encoding="utf-8",
+        )
+        calls = _counted(monkeypatch, module, check, text)
+        set_at_the_start(FileProfileSource(root, texts).load())
+        assert len(calls) == 1
+
+    def test_a_title_and_body_are_asked_once(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """N1. One telegram sheet of a thousand types."""
+        texts = tmp_path / "set"
+        texts.mkdir()
+        named = "".join(f"t{n}: *s\n" for n in range(_MANY))
+        (texts / "en.yaml").write_text(
+            "t: &s {telegram: {title: T, body: B}}\n" + named, encoding="utf-8",
+        )
+        calls = _counted(monkeypatch, loader, "telegram_html_problem", "T\n\nB")
+        assert validate_texts(texts) == ()
+        assert len(calls) == 1
+
+    @pytest.mark.parametrize("said", ["_said_key", "_said_key_repr"])
+    def test_a_key_is_cut_once(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, said: str,
+    ) -> None:
+        """N2. One long key of a channel in a thousand types."""
+        key = "K" * 5000
+        texts = tmp_path / "set"
+        texts.mkdir()
+        (texts / "en.yaml").write_text(f"t: {{email: {{a: &k {key}}}}}\n" + "".join(
+            f"t{n}: {{*k : {{}}}}\n" for n in range(_MANY)
+        ), encoding="utf-8")
+        calls = _counted(monkeypatch, findings, said, key)
+        assert len(validate_texts(texts)) == _MANY
+        assert len(calls) == 1
+
+    def test_a_wrong_text_is_left_out_of_every_place(
+        self, root: Path, tmp_path: Path,
+    ) -> None:
+        """N3."""
+        texts = _write(tmp_path / "set", _full())
+        (texts / "ru.yaml").write_text(
+            "unit_event:\n  email:\n    subject: Good\n    f: &t '{x'\n" + "".join(
+                f"    f{n}: *t\n" for n in range(_MANY - 1)
+            ), encoding="utf-8",
+        )
+        taken, gaps = set_at_the_start(FileProfileSource(root, texts).load())
+        assert len(gaps) == _MANY
+        assert taken.templates["ru"]["unit_event"]["email"] == {"subject": "Good"}
+
+    def test_an_answer_that_quotes_a_long_text_is_cut_once(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """N9. No finding is made of the whole text: each would be
+        sanitized whole before its cut."""
+        texts = tmp_path / "set"
+        texts.mkdir()
+        (texts / "en.yaml").write_text(
+            f't: {{email: {{f: &t "{{{"n" * 50_000}.a}}"}}}}\n' + "".join(
+                f"t{n}: {{email: {{f: *t}}}}\n" for n in range(_MANY)
+            ), encoding="utf-8",
+        )
+        given: list[int] = []
+
+        def measuring(text: str, limit: int) -> str:
+            given.append(len(text))
+            return cut_text(text, limit)
+
+        monkeypatch.setattr(loader, "cut_text", measuring)
+        assert len(validate_texts(texts)) == _MANY + 1
+        assert len(given) > _MANY and max(given) < 2000
+
+    @pytest.mark.parametrize("swapped", [False, True], ids=["as-is", "swapped"])
+    @pytest.mark.parametrize(("text", "good", "wrong"), [
+        ("<script>x</script>", ("email", "subject"), ("email", "html")),
+        ("x" * (_CHARS + 1), ("in_app", "body"), ("telegram", "body")),
+        ("see t.me/x", ("email", "html"), ("email", "subject")),
+    ], ids=["html", "telegram", "fence"])
+    def test_a_text_of_two_places_answers_to_both_rules(
+        self, tmp_path: Path, text: str, good: tuple[str, str],
+        wrong: tuple[str, str], swapped: bool,
+    ) -> None:
+        """N4a. Whichever of the two is asked first."""
+        places = [wrong, good] if swapped else [good, wrong]
+        tree: dict[str, dict[str, str]] = {}
+        for channel, field in places:
+            tree.setdefault(channel, {})[field] = text
+        texts = _write(tmp_path / "set", {"en": {"t": tree}})
+        (texts / "email_frame.html").write_text("<p>{content}</p>", encoding="utf-8")
+        (line,) = validate_texts(texts)
+        assert f"t.{'.'.join(wrong)} " in line
+
+    def test_two_texts_of_one_rule(self, tmp_path: Path) -> None:
+        """N4b."""
+        texts = _write(tmp_path / "set", {
+            "en": {"t": {"email": {"a": "good", "b": "{x", "c": "good too"}}},
+        })
+        (line,) = validate_texts(texts)
+        assert "t.email.b " in line
+
+    @pytest.mark.parametrize("swapped", [False, True], ids=["as-is", "swapped"])
+    def test_a_text_that_may_name_the_client_at_one_place(
+        self, tmp_path: Path, swapped: bool,
+    ) -> None:
+        """N4c. {client} is a name of the page's texts, not of a right's."""
+        text = "For {client}"
+        section = page_texts("en")
+        section["consent_heading"] = text
+        section["scopes"] = {**section["scopes"], next(iter(section["scopes"])): text}
+        ordered = dict(sorted(section.items(), reverse=swapped))
+        texts = _write(tmp_path / "set", {"en": {"oauth": ordered}})
+        (line,) = validate_texts(texts)
+        assert "oauth.scopes." in line and "may name nothing" in line
+
+    @pytest.mark.parametrize("shared", ["title", "body"])
+    def test_a_title_or_a_body_of_two_pairs(self, tmp_path: Path, shared: str) -> None:
+        """N4d, N4e. Empty with one, a letter with the other."""
+        other = "body" if shared == "title" else "title"
+        texts = _write(tmp_path / "set", {"en": {
+            "a": {"telegram": {shared: "<b></b>", other: "Word"}},
+            "b": {"telegram": {shared: "<b></b>", other: "<i></i>"}},
+            "c": {"telegram": {shared: "<b></b>", other: "Word"}},
+        }})
+        (line,) = validate_texts(texts)
+        assert "b.telegram.title+body" in line
+
+
+class TestAnEmptyFile:
+    def test_a_line_of_its_own_once(
+        self, root: Path, tmp_path: Path, deploy: Any,
+    ) -> None:
+        """N5b. Two passes: something else is wrong."""
+        sheets = _full()
+        sheets["en"]["brand.unknown"] = {"email": {"subject": "S"}}
+        texts = _write(tmp_path / "set", sheets)
+        (texts / "ru.yaml").write_text("# none yet\n", encoding="utf-8")
+        with capture_logs() as logs:
+            assert deploy(templates_dir=str(root), templates_texts_dir=str(texts))
+        assert [line for line in _gaps(logs) if "is empty" in line] == [
+            "TEMPLATES_TEXTS_DIR/ru.yaml: is empty, or comments alone: a "
+            "language with no sheet",
+        ]
+        assert not [e for e in logs if e["event"] == "profile_templates_empty"]
+        assert _text("en", "email", "subject") is not None
+
+    def test_many_are_under_the_bound(
+        self, root: Path, tmp_path: Path, deploy: Any,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """N5a. And validate takes them: an empty file is lawful."""
+        texts = _write(tmp_path / "set", _full())
+        for number in range(MAX_GAP_LINES + 5):
+            (texts / f"x{number}.yaml").write_text("", encoding="utf-8")
+        with capture_logs() as logs:
+            assert deploy(templates_dir=str(root), templates_texts_dir=str(texts))
+        lines = _gaps(logs)
+        assert len(lines) == MAX_GAP_LINES + 1
+        assert lines[-1] == "and 5 more problems of the set of texts, not shown"
+        assert len([e for e in logs if e["log_level"] == "warning"]) == len(lines)
+        for sheet in ("en", "ru"):
+            (texts / f"{sheet}.yaml").write_text("", encoding="utf-8")
+        capsys.readouterr()
+        assert cli.main(["validate", "--texts", str(texts)]) == 0
+
+
+class TestAPairWithNothingToRead:
+    @pytest.mark.parametrize(("title", "body"), [
+        ("<b></b>", "<i></i>"), ("<b> </b>", "&#32;"),
+        ("<b></b>", '<a href="{link}"></a>'),
+    ], ids=["tags", "spaces", "a-variable-of-an-address"])
+    def test_left_out_of_a_set_refused_in_a_profile(
+        self, root: Path, tmp_path: Path, deploy: Any, title: str, body: str,
+    ) -> None:
+        """N6a, N6c."""
+        good = {"title": "T", "body": "B"}
+        given = _telegram({"en": good, "ru": {"title": title, "body": body}})
+        texts = _write(tmp_path / "set", given)
+        (line,) = _start(deploy, root, texts)
+        assert "title+body for a ru recipient" in line and "the text is empty" in line
+        assert _text("ru", "telegram", "title") is None
+        assert _text("ru", "telegram", "body") is None
+        assert _text("en", "telegram", "title") == "T"
+        assert any("the text is empty" in each for each in validate_texts(texts))
+        profile = tmp_path / "p"
+        shutil.copytree(_FIXTURE, profile)
+        _write(profile / "templates", given)
+        with pytest.raises(ProfileError, match="the text is empty once"):
+            deploy(templates_dir=str(profile), templates_texts_dir="")
+
+    def test_by_the_chain_of_languages(
+        self, root: Path, tmp_path: Path, deploy: Any,
+    ) -> None:
+        texts = _write(tmp_path / "set", _telegram(
+            {"en": {"body": "<i></i>"}, "ru": {"title": "<b></b>"}},
+        ))
+        (line,) = _start(deploy, root, texts)
+        assert "for a ru recipient" in line
+        assert _text("ru", "telegram", "title") is None
+        assert _text("en", "telegram", "body") == "<i></i>"
+
+    @pytest.mark.parametrize("given", [
+        {"title": "<b></b>", "body": "{x}"}, {"title": "<b></b>", "body": "."},
+        {"title": "<b></b>"}, {"body": "<i></i>"},
+    ], ids=["a-variable", "a-word", "title-alone", "body-alone"])
+    def test_the_pair_with_something_is_taken(
+        self, root: Path, tmp_path: Path, deploy: Any, given: dict[str, str],
+    ) -> None:
+        """N6b. A field alone: the other is the request's."""
+        texts = _write(tmp_path / "set", _telegram({"en": given, "ru": given}))
+        assert _start(deploy, root, texts) == [] and validate_texts(texts) == ()
+
+
+_EMOJI = chr(0x1F600)
+
+
+class TestACharacterInTwoHalves:
+    @pytest.mark.parametrize("written", [
+        r"\ud83d\ude00", r"\uD83D\U0000DE00", "\\ud83d\\\n      \\ude00",
+    ], ids=["json", "two-escapes", "over-an-escaped-line-end"])
+    def test_side_by_side_are_the_character(
+        self, root: Path, tmp_path: Path, deploy: Any, written: str,
+    ) -> None:
+        """N7a, N7b."""
+        texts = _write(tmp_path / "set", _full())
+        (texts / "ru.yaml").write_text(
+            f'unit_event:\n  telegram:\n    title: "a {written} b"\n', encoding="utf-8",
+        )
+        _start(deploy, root, texts)
+        assert _text("ru", "telegram", "title") == f"a {_EMOJI} b"
+
+    def test_in_a_key_and_in_the_types(self, tmp_path: Path) -> None:
+        """REPEAT: a key written both ways is one key, declared twice."""
+        texts = tmp_path / "set"
+        texts.mkdir()
+        (texts / "en.yaml").write_text(
+            't: {email: {"\\ud83d\\ude00": a, "' + _EMOJI + '": b}}\n',
+            encoding="utf-8",
+        )
+        (line,) = validate_texts(texts)
+        assert _EMOJI in line and "declared a second time" in line
+        profile = tmp_path / "p"
+        shutil.copytree(_FIXTURE, profile)
+        with (profile / "types.yaml").open("a", encoding="utf-8") as types:
+            types.write('\nx-note: "\\ud83d\\ude00"\n')
+        assert validate_profile(profile) == ()
+
+    @pytest.mark.parametrize("written", [
+        r"\ud83d", r"\ude00", r"\ude00\ud83d", r"\ud83d\ud83d\ude00",
+        "\\ud83d\n      \\ude00", r"\ud83d \ude00",
+    ], ids=["high", "low", "reversed", "one-too-many", "over-a-line-end", "apart"])
+    def test_a_half_alone_is_refused(
+        self, root: Path, tmp_path: Path, deploy: Any, written: str,
+    ) -> None:
+        """N8."""
+        texts = _write(tmp_path / "set", _full())
+        (texts / "ru.yaml").write_text(
+            f'unit_event:\n  telegram:\n    title: "{written}"\n', encoding="utf-8",
+        )
+        found = _start(deploy, root, texts)
+        assert sum("holds half a character" in line for line in found) == 1
+        assert _text("ru", "telegram", "title") is None
+        assert _text("en", "telegram", "title") is not None

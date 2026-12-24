@@ -258,6 +258,13 @@ from app.profile.email_html import (
     frame_string_problem,
     frame_strings_named,
 )
+from app.profile.findings import (
+    SAID_LINE_MAX,
+    complaint,
+    cut_key,
+    cut_key_repr,
+    one_load,
+)
 from app.profile.oauth import (
     OAUTH_KEY,
     PAGE_FILE,
@@ -265,7 +272,6 @@ from app.profile.oauth import (
     OAuthDoor,
     OAuthGrants,
     OAuthTexts,
-    cut_key,
     grants_problems,
     missing_texts,
     oauth_texts_problems,
@@ -283,7 +289,11 @@ from app.profile.registry import (
     TypeRecord,
     registry,
 )
-from app.profile.telegram_html import never_fits, telegram_html_problem
+from app.profile.telegram_html import (
+    always_empty,
+    never_fits,
+    telegram_html_problem,
+)
 from app.profile.template_fields import MASK_EMAIL_SPEC, field_problem
 
 logger = structlog.get_logger()
@@ -505,10 +515,6 @@ def checked_against(deploy: ProfileDeploy) -> Iterator[None]:
 # -----------------------------------------------------------------------------
 
 
-# The longest line of a finding (TX-2).
-_SAID_LINE_MAX = 1000
-
-
 @dataclass(frozen=True, order=True)
 class Violation:
     """One problem in the profile.
@@ -517,7 +523,7 @@ class Violation:
     message -- deterministic whatever order the source produced the
     data in. `message` names the type, the field, what was found and
     what was expected; a line of a finding, its place included, is at most
-    _SAID_LINE_MAX characters.
+    SAID_LINE_MAX characters.
 
     `path` is the piece of a sheet the problem is in, as the start on a set
     of texts leaves it out (set_at_the_start): the KEYS that lead to it
@@ -538,7 +544,7 @@ class Violation:
     def __post_init__(self) -> None:
         # Cut as it is made, not as it is logged: thousands of findings
         # may each carry one text of the brand's.
-        room = _SAID_LINE_MAX - len(self.where) - len(": ")
+        room = SAID_LINE_MAX - len(self.where) - len(": ")
         object.__setattr__(self, "message", cut_text(self.message, room))
 
     def render(self) -> str:
@@ -638,6 +644,14 @@ MAX_NODE_DEPTH: int = PROFILE_SCHEMA["x-maxDepth"]
 # Half a character of UTF-16: YAML's "\ud800" makes one, and no text with
 # it can be written as UTF-8 -- to Telegram, a letter or the database.
 _SURROGATE_RE = re.compile("[\ud800-\udfff]")
+# The two halves of one character, in their order and side by side in the
+# string as read; apart, or the other way round, they are two halves.
+_SURROGATE_PAIR_RE = re.compile("([\ud800-\udbff])([\udc00-\udfff])")
+
+
+def _joined(pair: re.Match[str]) -> str:
+    high, low = (ord(half) for half in pair.groups())
+    return chr(0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00))
 
 
 def _unfolded_problem(root: yaml.Node) -> str | None:
@@ -724,6 +738,15 @@ class _DuplicateKeyLoader(yaml.SafeLoader):
         super().__init__(stream)
         self.duplicates: list[tuple[str, int, int]] = []
 
+    def compose_scalar_node(self, anchor: Any) -> yaml.ScalarNode:
+        """A character JSON writes as two escapes, "\\ud83d\\ude00", is that
+        character (TX-3): PyYAML leaves the two halves. Joined here, on the
+        node, so a key is joined as a text is, before a half left alone is
+        refused (_unfolded_problem) and before two keys are compared."""
+        node: yaml.ScalarNode = super().compose_scalar_node(anchor)
+        node.value = _SURROGATE_PAIR_RE.sub(_joined, node.value)
+        return node
+
     def construct_mapping(
         self, node: yaml.MappingNode, deep: bool = False,
     ) -> dict[Any, Any]:
@@ -736,7 +759,7 @@ class _DuplicateKeyLoader(yaml.SafeLoader):
             key = self.construct_object(key_node)
             line = key_node.start_mark.line + 1
             if key in seen:
-                self.duplicates.append((cut_key(repr(key)), line, seen[key]))
+                self.duplicates.append((cut_key_repr(key), line, seen[key]))
             else:
                 seen[key] = line
         return super().construct_mapping(node, deep=deep)
@@ -1629,7 +1652,7 @@ def _parse_frame_strings(
     locale: str, section: Any, violations: list[Violation], label: str,
 ) -> dict[str, str]:
     """The section `email_frame:` of one sheet (M-1): name -> a string with
-    markup, each a template of a text (_leaf_complaint), HTML
+    markup, each a template of a text (_leaf_problem), HTML
     (email_html_problem, its addresses among its rules), naming neither
     {content} nor another string. The strings found good."""
     where = f"{label}/{locale}.yaml"
@@ -1646,21 +1669,15 @@ def _parse_frame_strings(
         if not isinstance(name, str) or not FRAME_NAME.fullmatch(name):
             violations.append(Violation(
                 where, FRAME_KEY, cut_key(name),
-                f"{FRAME_KEY}: the name {cut_key(repr(name))} is no [a-z0-9_]+",
+                f"{FRAME_KEY}: the name {cut_key_repr(name)} is no [a-z0-9_]+",
                 path=(FRAME_KEY, name),
             ))
             continue
-        complaint = _leaf_complaint(name, value)
-        if complaint is None and isinstance(value, str):
-            # No fence of domains on HTML: its rule of addresses instead
-            # (app/profile/email_html.py, the form 4.5, §4).
-            complaint = (
-                email_html_problem(value) or frame_string_problem(value)
-            )
-        if complaint is not None:
+        problem = _leaf_problem(name, value, _frame_string_complaint)
+        if problem is not None:
             violations.append(Violation(
                 where, FRAME_KEY, cut_key(name),
-                f"{FRAME_KEY}.{cut_key(name)} {complaint}",
+                f"{FRAME_KEY}.{cut_key(name)} {problem}",
                 path=(FRAME_KEY, name),
             ))
             continue
@@ -1808,10 +1825,8 @@ def _telegram_problems(
     templates: Mapping[str, TemplateTree],
 ) -> list[tuple[str, str, str, str]]:
     """(locale, default, type, why) for every telegram text Telegram
-    would refuse on every letter -- it does not parse, or a title and a
-    body, each within the limits alone, are over them together
-    (never_fits, TX-2) --, the two taken by the send's chain, under
-    every default of _defaults."""
+    would refuse on every letter (_telegram_pair_complaint), the two
+    taken by the send's chain, under every default of _defaults."""
     problems: list[tuple[str, str, str, str]] = []
     for default in _defaults(templates):
         for locale in sorted(templates):
@@ -1826,22 +1841,27 @@ def _telegram_problems(
                 )
                 if title is None and body is None:
                     continue
-                problem = telegram_html_problem(
-                    (_fields_as_one(title) if title is not None else "<b>1</b>")
-                    + "\n\n"
-                    + (_fields_as_one(body) if body is not None else "1")
-                )
+                problem = complaint(_telegram_pair_complaint, title, body)
                 if problem is not None:
-                    problems.append((
-                        locale, default, type_key,
-                        f"Telegram would not parse the HTML of every letter -- "
-                        f"{problem}",
-                    ))
-                elif title is not None and body is not None:
-                    problem = never_fits(title, body)
-                    if problem is not None:
-                        problems.append((locale, default, type_key, problem))
+                    problems.append((locale, default, type_key, problem))
     return problems
+
+
+def _telegram_pair_complaint(title: str | None, body: str | None) -> str | None:
+    """Why Telegram refuses every letter of this title and body, or None:
+    the two do not parse, or -- both given -- leave nothing to read
+    (always_empty, TX-3) or, each within the limits alone, are over them
+    together (never_fits, TX-2)."""
+    problem = telegram_html_problem(
+        (_fields_as_one(title) if title is not None else "<b>1</b>")
+        + "\n\n"
+        + (_fields_as_one(body) if body is not None else "1")
+    )
+    if problem is not None:
+        return f"Telegram would not parse the HTML of every letter -- {problem}"
+    if title is None or body is None:
+        return None
+    return always_empty(title, body) or never_fits(title, body)
 
 
 def _recipient(locale: str, default: str) -> str:
@@ -2199,10 +2219,10 @@ def _fence(
     here: safe_load drops them.
     """
     if isinstance(value, str):
-        complaint = _domain_literal(value)
-        if complaint is not None:
+        problem = complaint(_domain_literal, value)
+        if problem is not None:
             violations.append(Violation(
-                where, type_key, field_name, f"{path} {complaint}",
+                where, type_key, field_name, f"{path} {problem}",
                 path=piece,
             ))
     elif isinstance(value, dict):
@@ -2265,14 +2285,14 @@ def _parse_template_tree(
             violations.append(Violation(
                 where, said, "",
                 f"type key must be a non-empty string, got "
-                f"{cut_key(repr(type_key))}",
+                f"{cut_key_repr(type_key)}",
                 path=(type_key,),
             ))
             continue
         if types is not None and type_key not in types:
             violations.append(Violation(
                 where, said, "",
-                f"template for type {cut_key(repr(type_key))}, which "
+                f"template for type {cut_key_repr(type_key)}, which "
                 f"types.yaml does not declare; declare the type, or fix the "
                 f"key -- a template under an undeclared key is never rendered",
                 path=(type_key,),
@@ -2290,7 +2310,7 @@ def _parse_template_tree(
             if not isinstance(channel, str) or channel not in TEMPLATE_CHANNELS:
                 violations.append(Violation(
                     where, said, cut_key(channel),
-                    f"{said}: channel key {cut_key(repr(channel))} is not a "
+                    f"{said}: channel key {cut_key_repr(channel)} is not a "
                     f"channel of this service that renders a template; "
                     f"expected one of: {', '.join(TEMPLATE_CHANNELS)}",
                     path=(type_key, channel),
@@ -2312,52 +2332,21 @@ def _parse_template_tree(
                     violations.append(Violation(
                         where, said, said_field,
                         f"field key under {said}.{channel} must be a "
-                        f"non-empty string, got {cut_key(repr(fname))}",
+                        f"non-empty string, got {cut_key_repr(fname)}",
                         path=path,
                     ))
                     continue
-                complaint = _leaf_complaint(fname, template)
-                if (
-                    complaint is None and isinstance(template, str)
-                    and not template.strip()
-                ):
-                    # TPL-2: a blank base text renders blank on every
-                    # letter of the type -- refused here, never at the send.
-                    complaint = (
-                        "is blank: every letter of the type would carry "
-                        "nothing there -- write the text, or leave the field "
-                        "out for the product's own title and body (the "
-                        "default label for a button)"
-                    )
-                if (
-                    complaint is None and isinstance(template, str)
-                    and channel == _EMAIL_CHANNEL and fname == HTML_FIELD
-                ):
-                    # The HTML of a letter (M-1, app/profile/email_html.py).
-                    complaint = email_html_problem(template)
-                if (
-                    complaint is None and isinstance(template, str)
-                    and not (channel == _EMAIL_CHANNEL and fname == HTML_FIELD)
-                ):
-                    # The fence of domains is the texts'; the HTML of a
-                    # letter has its rule of addresses (email_html_problem).
-                    domain = _domain_literal(template)
-                    if domain is not None:
-                        complaint = f"{domain}"
-                if (
-                    complaint is None and isinstance(template, str)
-                    and channel == _TELEGRAM_CHANNEL
-                    and fname in _TELEGRAM_FIELDS
-                ):
-                    # TX-2: over Telegram's limits whatever the variables
-                    # carry -- refused here, never at each send.
-                    complaint = never_fits(template)
-                    if complaint is not None:
-                        complaint = f"is too long: {complaint}"
-                if complaint is not None:
+                if channel == _EMAIL_CHANNEL and fname == HTML_FIELD:
+                    rule = _html_complaint
+                elif channel == _TELEGRAM_CHANNEL and fname in _TELEGRAM_FIELDS:
+                    rule = _telegram_text_complaint
+                else:
+                    rule = _text_complaint
+                problem = _leaf_problem(fname, template, rule)
+                if problem is not None:
                     violations.append(Violation(
                         where, said, said_field,
-                        f"{said}.{said_field} {complaint}",
+                        f"{said}.{said_field} {problem}",
                         path=path,
                     ))
                     continue
@@ -2421,11 +2410,15 @@ class _ProbeDict(dict[str, Any]):
         return _FormatProbe()
 
 
-def _leaf_complaint(fname: str, template: Any) -> str | None:
+def _leaf_problem(
+    fname: str, template: Any, rule: Callable[[str], str | None],
+) -> str | None:
     """Validate a single template leaf; the complaint, or None.
 
     Flag fields (_FLAG_FIELDS) must be booleans; every other field
-    must be a template string that survives a dry run.
+    must be a template string that `rule` takes -- the rule of the place
+    the leaf is in, one of the four below, asked once in a load for one
+    text (app/profile/findings.py): a rule reads the text alone.
 
     The dict case gets a dedicated message: in YAML a bare
     `body: {title}` is a FLOW MAPPING (a dict {"title": None}), not
@@ -2447,11 +2440,61 @@ def _leaf_complaint(fname: str, template: Any) -> str | None:
     if isinstance(template, dict):
         return (
             f"is a mapping, not a string. In YAML a bare "
-            f"`{fname}: {{title}}` parses as a flow mapping; quote the "
+            f"`{cut_key(fname)}: {{title}}` parses as a flow mapping; quote the "
             f'value ("{{title}}") or use a block scalar (|-).'
         )
     if not isinstance(template, str):
         return f"must be a string, got {type(template).__name__}"
+    return complaint(rule, template)
+
+
+def _text_complaint(template: str) -> str | None:
+    """The rule of a text: a template, not blank, no address in it."""
+    return _filled_complaint(template) or _domain_literal(template)
+
+
+def _telegram_text_complaint(template: str) -> str | None:
+    """The rule of a telegram title or body: a text's, and Telegram's
+    limits -- over them whatever the variables carry, it is refused here,
+    never at each send (TX-2)."""
+    problem = _text_complaint(template)
+    if problem is None and (problem := never_fits(template)) is not None:
+        problem = f"is too long: {problem}"
+    return problem
+
+
+def _html_complaint(template: str) -> str | None:
+    """The rule of the HTML of a letter (M-1, app/profile/email_html.py):
+    the fence of domains is the texts'; it has its rule of addresses."""
+    return _filled_complaint(template) or email_html_problem(template)
+
+
+def _frame_string_complaint(template: str) -> str | None:
+    """The rule of a string of the frame: HTML too, no fence of domains
+    but the rule of addresses (the form 4.5, §4); blank is lawful."""
+    return (
+        _template_complaint(template) or email_html_problem(template)
+        or frame_string_problem(template)
+    )
+
+
+def _filled_complaint(template: str) -> str | None:
+    """A template that is not blank."""
+    problem = _template_complaint(template)
+    if problem is None and not template.strip():
+        # TPL-2: a blank base text renders blank on every letter of the
+        # type -- refused here, never at the send.
+        problem = (
+            "is blank: every letter of the type would carry "
+            "nothing there -- write the text, or leave the field "
+            "out for the product's own title and body (the "
+            "default label for a button)"
+        )
+    return problem
+
+
+def _template_complaint(template: str) -> str | None:
+    """A template that survives a dry run."""
     try:
         # The fields themselves first (TPL-1, app/profile/template_fields.py):
         # an attribute anywhere in a path, a field inside a format spec,
@@ -2486,6 +2529,7 @@ def _leaf_complaint(fname: str, template: Any) -> str | None:
 # -----------------------------------------------------------------------------
 
 
+@one_load()
 def load_profile(
     source: ProfileSource,
     llm_set_names: Collection[str] | None = None,
@@ -2520,6 +2564,7 @@ def load_profile(
 # word: the machine prints their exit as a warning.
 
 
+@one_load()
 def set_at_the_start(
     raw: RawProfile,
     llm_set_names: Collection[str] | None = None,
@@ -2549,6 +2594,16 @@ def set_at_the_start(
         name = violation.where[len(in_set):]
         if name.endswith(".yaml"):
             docs.pop(name.removesuffix(".yaml"), None)
+    for locale in [locale for locale, doc in docs.items() if doc is None]:
+        # An empty file is lawful, a language with no sheet: a line of the
+        # log all the same, among the others and once (TX-3), not one of
+        # each pass below.
+        empty = Violation(
+            f"{in_set}{locale}.yaml", "", "",
+            "is empty, or comments alone: a language with no sheet",
+        )
+        gaps[empty, empty.path] = empty.render()
+        docs[locale] = {}
     while True:
         current = replace(
             raw, problems=tuple(kept), templates_by_locale=docs,
@@ -2669,6 +2724,7 @@ def _log_gaps(gaps: Sequence[str]) -> None:
         )
 
 
+@one_load()
 def validate_profile(
     root: Path,
     texts: Path | None = None,
@@ -2698,6 +2754,7 @@ def validate_profile(
     return ()
 
 
+@one_load()
 def validate_texts(
     directory: Path, *, languages: Sequence[str] | None = None,
 ) -> tuple[str, ...]:

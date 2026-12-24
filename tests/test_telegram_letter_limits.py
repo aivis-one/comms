@@ -10,8 +10,8 @@
 #     with the Bot API's JSON -- the exception is the one aiogram builds;
 #   - the letter that is certain not to fit (or to be empty) is refused
 #     before Telegram is called: the formatter counts a LOWER BOUND of
-#     what Telegram counts (app/engine/formatters.py, the telegram letter
-#     limits), so it never refuses a letter Telegram would take.
+#     what Telegram counts (app/profile/telegram_html.py, the telegram
+#     letter's limits), so it never refuses a letter Telegram would take.
 #
 # The delivery is run through the real service step (deliver_notification)
 # on the database: the record says failed, the attempt count, no retry.
@@ -29,7 +29,6 @@
 #   C12 no byte check                               -> TestBeforeTheCall
 #   C13 the byte check off by one (>=)              -> TestBeforeTheCall
 #   C14 the refusal quoting the letter              -> TestBeforeTheCall
-#   C15 the document's numbers apart from the code  -> TestTheContract
 # =============================================================================
 
 import json
