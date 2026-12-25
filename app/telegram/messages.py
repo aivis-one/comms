@@ -54,7 +54,8 @@
 # does not see. So while the change before it is on its way, or the loop of
 # the removals will take the one that is due, the edit asks again soon after
 # that loop's own pause, and not at the end of the lease, which is far longer
-# than a call.
+# than a call. The moment the edit is due wakes its lane
+# (app/engine/processor.py _attempt); the lane's poll is the safeguard.
 #
 # KNOWN CEILING (the window of the channel's answer):
 #   1. Mechanics: a process that dies between Telegram's answer and the
@@ -75,7 +76,10 @@
 #      (app/worker.py). Turned off with one still owed, the option leaves an
 #      edit of that message waiting to its own expiry, asking again every
 #      OVERDUE_SECONDS; without one, for as long as comms remembers the
-#      message.
+#      message. They are older than a fresh letter of their lane and are
+#      attempted before it, a full batch at once after another
+#      (app/engine/processor.py process_lane): it waits by their number, a
+#      moment for tens of them; thousands would fill the lane.
 #   2. Status: acknowledged by design (the dispatcher's gate of TI-5).
 #   3. Promotion trigger: a delivery with the wait reason `message_queue`
 #      on an instance with the option off.
@@ -178,6 +182,8 @@ class NoEdit(enum.Enum):
     """Why an edit will not go."""
 
     GONE = "gone"
+    ANOTHER_BOT = "another bot"
+    ANOTHER_CHAT = "another chat"
     SUPERSEDED = "superseded"
 
 
@@ -203,10 +209,18 @@ class Wait:
 
 async def claim_edit(
     ref: UUID, *, job: UUID, seconds: float,
+    chat: tuple[int, int | None] | None,
 ) -> Claim | NoEdit | Wait:
     """Take the message for the edit `job` for `seconds`, above its call --
     or why it will not go, or until when it waits (the header) -- a moment
-    already past: the removal is due, and nobody has taken it yet."""
+    already past: the removal is due, and nobody has taken it yet.
+
+    `chat` -- the bot that would edit it and its chat with the person today
+    (app/engine/formatters.py chat_with). A message elsewhere is refused
+    BEFORE it is taken or waited for: nothing is left to give back. Another
+    bot has a message of its own by that number; in another chat somebody
+    else would read the letter. A person without a chat is refused by the
+    channel, as with every letter."""
     async with get_session_factory()() as session, session.begin():
         message = await session.scalar(
             select(TelegramMessage)
@@ -217,6 +231,12 @@ async def claim_edit(
             return NoEdit.GONE
         if message.last_edit != job:
             return NoEdit.SUPERSEDED
+        if chat is not None:
+            bot_id, chat_id = chat
+            if bot_id != message.bot_id:
+                return NoEdit.ANOTHER_BOT
+            if chat_id is not None and chat_id != message.chat_id:
+                return NoEdit.ANOTHER_CHAT
         # After the lock: a wait for it is over.
         now = (await session.execute(select(func.clock_timestamp()))).scalar_one()
         if message.busy_until is not None and message.busy_until > now:
@@ -258,12 +278,6 @@ async def settle_edit(
         .values(busy_until=None, **taken)
         .execution_options(synchronize_session=False)
     )
-
-
-async def give_back(claim: Claim) -> None:
-    """The message taken for an edit that was not sent, free again."""
-    async with get_session_factory()() as session, session.begin():
-        await settle_edit(session, claim, None)
 
 
 async def pressed_message(

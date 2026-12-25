@@ -146,6 +146,7 @@ from app.engine.constants import (
 )
 from app.engine.models import Notification, NotificationDelivery
 from app.engine.service import (
+    EDIT_ASKS_AGAIN_AT,
     LANE_CONCURRENCY,
     LANE_JOBS,
     close_notifications,
@@ -399,6 +400,11 @@ class LaneJobs:
                 del self.resting[notif_id]
 
 
+# How long after an edit is due its lane is woken: a pass a hair early finds
+# nothing and sleeps its interval out.
+_DUE_MARGIN_SECONDS = 0.05
+
+
 @dataclass
 class _PassTally:
     """What one pass started, counted as its attempts end; the last one
@@ -409,6 +415,9 @@ class _PassTally:
     started: float
     processed: int = 0
     ended: int = 0
+    # The batch was full, so more may be due; and the lane was woken for it.
+    full: bool = False
+    woken: bool = False
 
     def end(self, processed: bool) -> None:
         self.processed += processed
@@ -467,6 +476,20 @@ async def process_lane(
     the lane's work and given its place back, so the pass it starts
     selects it again: the worker passes the lane's wake (app/worker.py),
     so the next pass follows at once instead of after the interval.
+
+    THE EDITS THAT WAIT (FIX-D2, app/telegram/messages.py HOW AN EDIT WAITS)
+    call `on_more` too, from the attempt that put one off, once that is
+    committed:
+      at the moment the edit is due again -- the interval would leave it
+      lying for seconds past it. The timer is this process's: a restart
+      loses it, and the poll finds the edit as before;
+      at once, when the pass had a full batch. They are older than a fresh
+      letter and come due together, so they fill batch after batch before
+      it. A batch none of whose jobs was taken (another process holds them)
+      does not call: the next pass would find the same ones. One that put
+      an edit off has moved it out of the next, so the passes come to an
+      end. A full batch without such an edit waits for the interval, as
+      ever.
 
     THE LANE'S BUDGET (P4-1, spec §8.2): the selection names the lane,
     so another lane's backlog never takes its places; the attempts run
@@ -542,6 +565,7 @@ async def _pass(
 
     # -- Step 2: Attempt each in its own task, session and place --
     tally = _PassTally(lane=lane, total=len(fresh), started=started)
+    tally.full = len(fresh) == batch
     for n, notif_id in enumerate(fresh):
         if n:
             await jobs.places.acquire()
@@ -570,10 +594,16 @@ async def _attempt(
         nonlocal unrecorded
         unrecorded = kind
 
+    asks_again_at: datetime | None = None
+
+    def put_off(until: datetime) -> None:
+        nonlocal asks_again_at
+        asks_again_at = until
+
     processed = portion_full = False
     try:
         processed, portion_full = await _attempt_job(
-            notif_id, jobs.slots, rest=rest,
+            notif_id, jobs.slots, rest=rest, put_off=put_off,
         )
     except Exception as exc:
         # THE LAST LINE (TX-3): nothing an attempt raises reaches the
@@ -598,14 +628,26 @@ async def _attempt(
         jobs.resting.pop(notif_id, None)
         jobs.unrecorded.pop(notif_id, None)
     tally.end(processed)
-    if portion_full and on_more is not None:
+    if on_more is None:
+        return
+    if portion_full:
         on_more()
+    if asks_again_at is not None:
+        # The edits that wait (process_lane).
+        delay = (asks_again_at - datetime.now(UTC)).total_seconds()
+        asyncio.get_running_loop().call_later(
+            max(delay, 0.0) + _DUE_MARGIN_SECONDS, on_more,
+        )
+        if tally.full and not tally.woken:
+            tally.woken = True
+            on_more()
 
 
 async def _attempt_job(
     notif_id: UUID,
     slots: asyncio.Semaphore,
     rest: Callable[["_Recorded"], None] | None = None,
+    put_off: Callable[[datetime], None] | None = None,
 ) -> tuple[bool, bool]:
     """Lock, resolve, deliver one portion in the lane's `slots`, roll up
     and commit one job. Returns (processed, portion full).
@@ -621,7 +663,8 @@ async def _attempt_job(
     never this step's exception (the TX-3 report). The rollback is
     guarded: on a connection that died while the session held a
     transaction it raises too. When nothing could be recorded, `rest`
-    is told why (_Recorded): the lane rests or parks the job.
+    is told why (_Recorded): the lane rests or parks the job. `put_off` is
+    told when an edit this attempt put off is due again, after the commit.
     """
     factory = get_session_factory()
     step = PipelineStep.LOCK
@@ -704,6 +747,9 @@ async def _attempt_job(
 
             step = PipelineStep.COMMIT
             await session.commit()
+            asks_again_at = session.info.pop(EDIT_ASKS_AGAIN_AT, None)
+            if asks_again_at is not None and put_off is not None:
+                put_off(asks_again_at)
             return True, portion_full
 
         except Exception as exc:

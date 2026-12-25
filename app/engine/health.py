@@ -21,9 +21,10 @@
 # without one is the product's data, not the channel's answer -- the
 # row stays in the journal and the delivery stays failed `no_address`,
 # only this count leaves it out. An edit comms refused itself, its message
-# forgotten, another bot's or in another chat, has no `channel` row at all
-# (app/engine/service.py _deliver_single): its class, `message_gone`, is
-# also what Telegram answers, and that one is counted.
+# forgotten, another bot's or in another chat, and a message with a file
+# comms no longer keeps have no `channel` row at all
+# (app/engine/service.py _deliver_single): their classes, `message_gone` and
+# `message_rejected`, are also what Telegram answers, and those are counted.
 # RETRIES COUNT, ON PURPOSE: each row is
 # a call the channel answered. A refusal by configuration is permanent
 # and never retried (one row per delivery), so the headline figure's

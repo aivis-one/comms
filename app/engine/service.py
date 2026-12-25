@@ -162,7 +162,6 @@ from app.telegram.messages import (
     Wait,
     accept_edit,
     claim_edit,
-    give_back,
     remembered,
 )
 from app.telegram.models import InboundFile, TelegramMessage
@@ -2038,6 +2037,7 @@ async def deliver_notification(
                 # one push, however many attempts find the message busy.
                 delivery.next_retry_at = _asks_again_at(outcome.wait)
                 delivery.wait_reason = WaitReason.MESSAGE_QUEUE
+                session.info[EDIT_ASKS_AGAIN_AT] = delivery.next_retry_at
                 if delivery.id in waited:
                     continue
             elif outcome.failure_class is not None:
@@ -2283,6 +2283,17 @@ _EDIT_ASK_SECONDS = 0.25
 # the removals.
 _EDIT_SOON_SECONDS = IDLE_SECONDS + 1.0
 
+# session.info key: when the edit this attempt put off asks again -- the
+# processor's, once the attempt is committed (app/engine/processor.py).
+EDIT_ASKS_AGAIN_AT = "edit_asks_again_at"
+
+# Why an edit is refused with no call to Telegram (claim_edit).
+_NO_EDIT = {
+    NoEdit.GONE: "comms no longer remembers the message",
+    NoEdit.ANOTHER_BOT: "the message was sent by another bot",
+    NoEdit.ANOTHER_CHAT: "the message is in another chat than theirs",
+}
+
 # The attempts standing by an edit now, by lane, in this process.
 _STANDING: dict[Lane, int] = dict.fromkeys(Lane, 0)
 
@@ -2428,10 +2439,12 @@ async def _deliver_single(
     before the call): overtaken by a later edit, or told to wait, it does
     not reach the channel and leaves no answer in the journal. A message
     taken is given back with the answer (record_channel_answer) -- in the
-    session the answer has anyway, so the slot holds one at a time. An edit
-    comms refuses itself (MessageGoneError, not `asked`) fails with its
-    class, and has no answer to journal either: its message is given back
-    alone.
+    session the answer has anyway, so the slot holds one at a time.
+
+    REFUSED BY COMMS (`refusal`): an edit whose message is not there for the
+    person, or a file no longer kept. The delivery fails with its class;
+    Telegram was not asked, so there is no answer to journal, and nothing
+    was taken.
     """
     llm_answer: LLMAnswer | None = None
     message: TelegramMessage | None = None
@@ -2439,6 +2452,7 @@ async def _deliver_single(
     if delivery.channel != DeliveryChannel.TELEGRAM:
         telegram = {}
     held: Claim | None = None
+    refusal: PermanentDeliveryError | None = None
     timeout: float
     if call is None:
         timeout = settings.lane_deliver_timeout(Lane(notification.lane))
@@ -2450,17 +2464,26 @@ async def _deliver_single(
             timeout += LLM_BODY_DOWNLOAD_TIMEOUT
     async with semaphore:
         if "edit_of" in telegram:
+            assert isinstance(recipient, Recipient)
             claimed = await claim_edit(
                 UUID(telegram["edit_of"]), job=notification.id,
                 seconds=timeout + _EDIT_LEASE_MARGIN_SECONDS,
+                chat=cast(MessageChannel, formatter).chat_with(recipient),
             )
             if claimed is NoEdit.SUPERSEDED:
                 logger.info("delivery_superseded", delivery_id=str(delivery.id))
                 return delivery, _DeliveryOutcome(superseded=True)
             if isinstance(claimed, Wait):
                 return delivery, _DeliveryOutcome(wait=claimed)
-            held = claimed if isinstance(claimed, Claim) else None
+            if isinstance(claimed, Claim):
+                held = claimed
+            else:
+                refusal = MessageGoneError(_NO_EDIT[claimed])
+        elif "file" in telegram and file is None:
+            refusal = MessageRejectedError("comms no longer keeps the file")
         try:
+            if refusal is not None:
+                raise refusal
             # The two shapes of a channel: a person's channel is given a
             # recipient, the model channel a call -- the caller passes
             # exactly one of the two (deliver_notification).
@@ -2481,12 +2504,8 @@ async def _deliver_single(
                     ),
                     timeout=timeout,
                 )
-            elif "edit_of" in telegram:
+            elif held is not None:
                 assert isinstance(recipient, Recipient)
-                if held is None:
-                    raise MessageGoneError(
-                        "comms no longer remembers the message", asked=False,
-                    )
                 success = await asyncio.wait_for(
                     cast(MessageChannel, formatter).deliver_edit(
                         notification, delivery, recipient, held,
@@ -2494,9 +2513,7 @@ async def _deliver_single(
                     timeout=timeout,
                 )
             elif "file" in telegram:
-                assert isinstance(recipient, Recipient)
-                if file is None:
-                    raise MessageRejectedError("comms no longer keeps the file")
+                assert isinstance(recipient, Recipient) and file is not None
                 success = await asyncio.wait_for(
                     cast(MessageChannel, formatter).deliver_file(
                         notification, delivery, recipient, file,
@@ -2545,9 +2562,7 @@ async def _deliver_single(
                 failure_class=failure_class,
                 error=journal.answer_text(answer, exc),
             )
-            if isinstance(exc, MessageGoneError) and not exc.asked:
-                if held is not None:
-                    await give_back(held)
+            if exc is refusal:
                 return delivery, outcome
         except RateLimitedError as exc:
             # Deliberately no log here: whether this becomes a deferral

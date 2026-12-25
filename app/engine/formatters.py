@@ -162,13 +162,7 @@ class MessageRejectedError(PermanentDeliveryError):
 class MessageGoneError(PermanentDeliveryError):
     """The Telegram message an edit is for is not there to be edited
     (TI-5): deleted, forgotten by comms, another bot's, or in another chat
-    than the person's. A new message goes. `asked` -- whether Telegram said
-    so: a refusal comms came to itself, no call made, is no answer of the
-    channel (app/engine/service.py _deliver_single)."""
-
-    def __init__(self, reason: str, *, asked: bool = True) -> None:
-        super().__init__(reason)
-        self.asked = asked
+    than the person's. A new message goes."""
 
 
 class NoAddressError(PermanentDeliveryError):
@@ -323,6 +317,12 @@ class MessageChannel(Protocol):
         file: InboundFile,
     ) -> bool | Sent:
         """Send the job's letter as the caption of `file` -- as deliver."""
+        ...
+
+    def chat_with(self, recipient: Recipient) -> tuple[int, int | None] | None:
+        """The bot of this channel and its chat with the person, None
+        without one: only a message there is theirs to have edited. None
+        for all of it when the channel is absent here."""
         ...
 
     async def deliver_edit(
@@ -517,6 +517,9 @@ class UnavailableChannelFormatter:
         """A letter with a file on a channel absent here: refused like
         deliver."""
         return await self.deliver(notification, delivery, recipient)
+
+    def chat_with(self, recipient: Recipient) -> None:
+        """No bot, no chat."""
 
     async def deliver_edit(
         self,
@@ -901,6 +904,9 @@ class TelegramFormatter:
             file.sent_as,
         )
 
+    def chat_with(self, recipient: Recipient) -> tuple[int, int | None]:
+        return self._bot.id, _telegram_chat(recipient.telegram_id)
+
     async def deliver_edit(
         self,
         notification: Notification,
@@ -910,19 +916,8 @@ class TelegramFormatter:
     ) -> bool | Sent:
         """Make the letter the text -- the caption, of a message with a file
         -- and the buttons of the message sent before (TI-5). "Not modified"
-        is a success: the message is as asked. A message that is not in the
-        person's chat of today is gone for them: somebody else would read
-        the letter."""
-        if claim.place.bot_id != self._bot.id:
-            # Not asked: this bot has a message of its own by that number.
-            raise MessageGoneError(
-                "the message was sent by another bot", asked=False,
-            )
-        chat_id = _telegram_chat(recipient.telegram_id)
-        if chat_id is not None and chat_id != claim.place.chat_id:
-            raise MessageGoneError(
-                "the message is in another chat than theirs", asked=False,
-            )
+        is a success: the message is as asked. The claim is of a message in
+        the chat of chat_with (app/telegram/messages.py claim_edit)."""
         text = claim.sent_as == TEXT
         letter = self._letter(
             notification, recipient,
