@@ -46,11 +46,10 @@ import asyncio
 import hashlib
 import json
 import random
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
-from functools import partial
 from typing import Any, cast
 from uuid import UUID
 
@@ -154,12 +153,9 @@ from app.profile.registry import (
     RecipientSchedule,
     registry,
 )
-from app.telegram.changes import IDLE_SECONDS
 from app.telegram.messages import (
-    OVERDUE_SECONDS,
     Claim,
     NoEdit,
-    Wait,
     accept_edit,
     claim_edit,
     remembered,
@@ -266,8 +262,7 @@ def attempt_hold(lane: Lane) -> float:
     for each set of the longest list an llm type of the lane names, and
     the body's download once (_deliver_single) -- taken whether the llm
     channel is on or off, which only makes it longer. Read off the
-    installed profile: called after it. And once the wait of an edit for its
-    message (_EDIT_WAIT_SECONDS): it is spent outside the slots.
+    installed profile: called after it.
 
     The worker's liveness bound is this and the database's part
     (app/worker.py lane_step_bound); the database's limits are derived
@@ -280,8 +275,7 @@ def attempt_hold(lane: Lane) -> float:
             settings.llm_deliver_timeout_seconds * sets
             + LLM_BODY_DOWNLOAD_TIMEOUT,
         )
-    # What an edit may wait for its message, beside the slots (_standing_by).
-    return LANE_JOBS[lane] * call + _EDIT_WAIT_SECONDS
+    return LANE_JOBS[lane] * call
 
 
 def longest_attempt_hold() -> float:
@@ -1992,15 +1986,14 @@ async def deliver_notification(
 
         formatter = get_formatter(delivery.channel)
         tasks.append(
-            _standing_by(partial(
-                _deliver_single,
+            _deliver_single(
                 semaphore, formatter, notification, delivery, recipient,
                 content_html=(
                     content_html if delivery.channel == DeliveryChannel.EMAIL
                     else None
                 ),
                 file=file,
-            ), lane=Lane(notification.lane), first=delivery.id not in waited)
+            )
         )
 
     if tasks:
@@ -2031,11 +2024,16 @@ async def deliver_notification(
             if outcome.superseded:
                 # An edit overtaken by a later one (TI-5): not a send.
                 delivery.status = DeliveryStatus.SUPERSEDED
-            elif outcome.wait is not None:
-                # The edit's message is busy, or owes the removal of its
-                # buttons (TI-5): no attempt spent. ONE wait, one row and
-                # one push, however many attempts find the message busy.
-                delivery.next_retry_at = _asks_again_at(outcome.wait)
+            elif outcome.busy:
+                # Another call is changing the edit's message (TI-5): no
+                # attempt spent. ONE wait, one row and one push, however
+                # many attempts find the message busy.
+                delivery.next_retry_at = datetime.now(UTC) + timedelta(
+                    seconds=(
+                        _EDIT_NEXT_WAIT_SECONDS if delivery.id in waited
+                        else _EDIT_FIRST_WAIT_SECONDS
+                    ),
+                )
                 delivery.wait_reason = WaitReason.MESSAGE_QUEUE
                 session.info[EDIT_ASKS_AGAIN_AT] = delivery.next_retry_at
                 if delivery.id in waited:
@@ -2237,8 +2235,13 @@ class _DeliveryOutcome:
     """Result of a single delivery attempt."""
 
     __slots__ = (
-        "error", "failure_class", "in_app", "retry_after", "success",
-        "superseded", "wait",
+        "busy",
+        "error",
+        "failure_class",
+        "in_app",
+        "retry_after",
+        "success",
+        "superseded",
     )
 
     def __init__(
@@ -2250,13 +2253,13 @@ class _DeliveryOutcome:
         retry_after: float | None = None,
         in_app: InAppLetter | None = None,
         superseded: bool = False,
-        wait: Wait | None = None,
+        busy: bool = False,
     ) -> None:
         self.success = success
         # An edit Telegram was not asked about (TI-5): overtaken, or its
-        # message is not free, until when.
+        # message is in another call.
         self.superseded = superseded
-        self.wait = wait
+        self.busy = busy
         # Non-None marks a permanent failure: its class, decided once.
         self.failure_class = failure_class
         self.error = error
@@ -2273,15 +2276,12 @@ class _DeliveryOutcome:
 # ends by itself only when the process that took it is gone.
 _EDIT_LEASE_MARGIN_SECONDS = 10.0
 
-# How long an attempt stands by an edit whose message is not free (FIX-B),
-# and how often it asks again (_standing_by).
-_EDIT_WAIT_SECONDS = 3.0
-_EDIT_ASK_SECONDS = 0.25
-
-# How soon a deferred edit asks again while the change before it is on its
-# way or about to be (_asks_again_at): past the pause of the loop that takes
-# the removals.
-_EDIT_SOON_SECONDS = IDLE_SECONDS + 1.0
+# How soon an edit asks again for a message in another call: at first about as
+# long as a call takes -- a person is looking at the message --, then once a
+# second. By this process's clock alone, and not to the end of the lease: that
+# is far longer than the call, and by the clock of the database.
+_EDIT_FIRST_WAIT_SECONDS = 0.25
+_EDIT_NEXT_WAIT_SECONDS = 1.0
 
 # session.info key: when the edit this attempt put off asks again -- the
 # processor's, once the attempt is committed (app/engine/processor.py).
@@ -2293,74 +2293,6 @@ _NO_EDIT = {
     NoEdit.ANOTHER_BOT: "the message was sent by another bot",
     NoEdit.ANOTHER_CHAT: "the message is in another chat than theirs",
 }
-
-# The attempts standing by an edit now, by lane, in this process.
-_STANDING: dict[Lane, int] = dict.fromkeys(Lane, 0)
-
-
-def _asks_again_at(wait: Wait) -> datetime:
-    """The next attempt of an edit whose message is not free. A removal that
-    is due is taken by the loop of the removals, which runs with the inbound
-    on (app/worker.py run_worker_loop, the same condition); with it off, by
-    nobody (app/telegram/messages.py KNOWN CEILING)."""
-    now = datetime.now(UTC)
-    soon = now + timedelta(seconds=_EDIT_SOON_SECONDS)
-    if wait.busy:
-        return min(wait.until, soon)
-    if wait.until > now:
-        return wait.until
-    if settings.telegram_inbound_on:
-        return soon
-    return now + timedelta(seconds=OVERDUE_SECONDS)
-
-
-def _worth_standing_by(wait: Wait, left: float) -> bool:
-    """Whether the message may be free within `left` seconds: a change is on
-    its way, or the loop of the removals takes the one that is due."""
-    return wait.busy or (
-        settings.telegram_inbound_on
-        and wait.until <= datetime.now(UTC) + timedelta(seconds=left)
-    )
-
-
-async def _standing_by(
-    deliver: Callable[
-        [], Awaitable[tuple[NotificationDelivery, _DeliveryOutcome]],
-    ],
-    *,
-    lane: Lane,
-    first: bool,
-) -> tuple[NotificationDelivery, _DeliveryOutcome]:
-    """`deliver` -- and again while its edit finds the message not free, for
-    _EDIT_WAIT_SECONDS at most: the change before it is one call to
-    Telegram, its lease far longer, and a person is looking at the message.
-    Each call takes a slot of its own, so the pause holds none. Anything
-    that is not an edit comes back at once.
-
-    THE LANE DOES NOT WAIT FOR IT (FIX-C2). The pause holds a place of the
-    lane (LANE_JOBS), so only the first attempt of an edit stands by --
-    `first`, one that comes back from a wait does not --, only while there is
-    something to wait for (_worth_standing_by), and one place of the lane is
-    never taken by those who stand: in a lane of one place nobody does."""
-    loop = asyncio.get_running_loop()
-    last = loop.time() + _EDIT_WAIT_SECONDS
-    delivery, outcome = await deliver()
-    if (
-        outcome.wait is None or not first
-        or _STANDING[lane] >= LANE_JOBS[lane] - 1
-    ):
-        return delivery, outcome
-    _STANDING[lane] += 1
-    try:
-        while outcome.wait is not None:
-            left = last - loop.time()
-            if left <= 0 or not _worth_standing_by(outcome.wait, left):
-                break
-            await asyncio.sleep(min(_EDIT_ASK_SECONDS, left))
-            delivery, outcome = await deliver()
-    finally:
-        _STANDING[lane] -= 1
-    return delivery, outcome
 
 
 async def _deliver_single(
@@ -2473,8 +2405,8 @@ async def _deliver_single(
             if claimed is NoEdit.SUPERSEDED:
                 logger.info("delivery_superseded", delivery_id=str(delivery.id))
                 return delivery, _DeliveryOutcome(superseded=True)
-            if isinstance(claimed, Wait):
-                return delivery, _DeliveryOutcome(wait=claimed)
+            if claimed is NoEdit.BUSY:
+                return delivery, _DeliveryOutcome(busy=True)
             if isinstance(claimed, Claim):
                 held = claimed
             else:

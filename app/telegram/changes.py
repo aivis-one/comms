@@ -18,8 +18,8 @@
 # message's row is locked first, then the queue's, as everywhere.
 #
 # DONE WITHOUT A CALL (_take): the message is open again -- pressed_at gone,
-# an edit replaced the buttons this change was owed for -- or it is of another
-# bot: its number in the same chat is somebody else's message.
+# an edit went first and replaced the buttons this change was owed for -- or
+# it is of another bot: its number in the same chat is somebody else's message.
 #
 # WHAT AN ANSWER DOES:
 #   taken, or "message is not modified" -- done;

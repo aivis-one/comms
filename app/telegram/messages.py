@@ -33,29 +33,45 @@
 # lease, longer than the call, and gone with the call's answer. A holder that
 # died leaves a lease that ends.
 #
-# THE ORDER. A removal goes before any edit that has not gone: the edit waits
-# for it, so the buttons it brings are not taken away -- unless the message
-# is open again (pressed_at gone): that removal is of buttons replaced
-# already. Of the edits the one accepted last wins: the intake writes its job
-# into last_edit in the job's own transaction, and an earlier one finds it
-# there when its turn comes -- superseded, Telegram not asked. An edit
-# Telegram took opens the message again (settle_edit): the buttons are the
-# edit's, pressed_at is gone. A press taken while that edit was on its way
-# owes a removal of buttons that are replaced already, and changes.py drops
-# it without a call.
+# THE ORDER. Of the edits the one accepted last wins: the intake writes its
+# job into last_edit in the job's own transaction, and an earlier one finds it
+# there when its turn comes -- superseded, Telegram not asked.
 #
-# HOW AN EDIT WAITS (app/engine/service.py _standing_by): a little where it
-# stands -- the change before it is one call to Telegram, and a person looks at
-# the screen --, then as a deferred delivery (WaitReason.message_queue), to the
-# moment claim_edit names: the end of the lease, or the removal's next try.
-# NOBODY WAKES IT: whoever frees the message would have to write the delivery
-# with the message held, while an attempt holds its delivery and asks for the
-# message in another session -- a cycle over two connections that Postgres
-# does not see. So while the change before it is on its way, or the loop of
-# the removals will take the one that is due, the edit asks again soon after
-# that loop's own pause, and not at the end of the lease, which is far longer
-# than a call. The moment the edit is due wakes its lane
-# (app/engine/processor.py _attempt); the lane's poll is the safeguard.
+# AN EDIT DOES NOT WAIT FOR A REMOVAL THAT IS OWED (FIX-E1). It says its own
+# buttons, always (`buttons` is required of it, an empty list too), so it takes
+# the old ones away by itself. Once Telegram took it the message is open again
+# (settle_edit: the buttons are the edit's, pressed_at is gone), and
+# changes.py drops the removal without a call: it was owed for buttons that
+# are replaced. An edit Telegram refused leaves pressed_at, and the removal
+# goes as if there had been none.
+#
+# HOW AN EDIT WAITS: only while a call that changes its message is on its way,
+# as a deferred delivery (WaitReason.message_queue; app/engine/service.py
+# _EDIT_FIRST_WAIT_SECONDS). When it is due it wakes its lane
+# (app/engine/processor.py _attempt); the lane's poll is the safeguard. It
+# never compares the lease, which is the database's time, with its own clock.
+#
+# HOW MANY WAIT AT ONCE: no more than there are messages in a call -- one
+# removal of a worker process and an edit in each place of its lanes
+# (LANE_JOBS), ten in all, and after a crash the same number for the rest of
+# their leases. Each asks once a second. Edits that are ready are letters like
+# any other; a letter behind a queue of them waits for one batch, not for all
+# (app/engine/processor.py process_lane, THE LETTERS BEHIND THE EDITS).
+# Measured on the lane `interactive`, a call of 100 ms, 600 and 1000 edits
+# ready before a letter: the letter is out in 0.9 s either way, the edits at
+# 13 a second -- 1000 of them in 77 s, and nothing asks after that.
+#
+# KNOWN CEILING (a removal Telegram carries out after an edit):
+#   1. Mechanics: the call of a removal ends without an answer (its timeout,
+#      the network), the message is given back, an edit goes -- and Telegram
+#      carries the removal out only then. The edit's buttons are gone from the
+#      screen; comms remembers them.
+#   2. Status: acknowledged by design (the dispatcher's gate of FIX-E1).
+#   3. Promotion trigger: `telegram_buttons_not_removed_yet` with a timeout
+#      right before an edit, and a person who does not see its buttons.
+#   4. Agreed fix: the product sends the edit again under a new key.
+#   5. Rejected: the edit waiting for the removal to succeed -- a queue of
+#      edits as long as the removals are behind, asking all the while.
 #
 # KNOWN CEILING (the window of the channel's answer):
 #   1. Mechanics: a process that dies between Telegram's answer and the
@@ -70,22 +86,6 @@
 #   4. Agreed fix: the one of P2-1.
 #   5. Rejected: an "intent" row before the send -- it has no message_id, and
 #      a press names nothing else.
-#
-# KNOWN CEILING (an edit that waits for a removal nobody makes):
-#   1. Mechanics: the removals go with the option telegram_inbound on
-#      (app/worker.py). Turned off with one still owed, the option leaves an
-#      edit of that message waiting to its own expiry, asking again every
-#      OVERDUE_SECONDS; without one, for as long as comms remembers the
-#      message. They are older than a fresh letter of their lane and are
-#      attempted before it, a full batch at once after another
-#      (app/engine/processor.py process_lane): it waits by their number, a
-#      moment for tens of them; thousands would fill the lane.
-#   2. Status: acknowledged by design (the dispatcher's gate of TI-5).
-#   3. Promotion trigger: a delivery with the wait reason `message_queue`
-#      on an instance with the option off.
-#   4. Agreed fix: the loop of the removals started with the channel
-#      telegram, whatever the option.
-#   5. Rejected: the edit going first -- the removal would take its buttons.
 #
 # KNOWN CEILING (an edit superseded by one that does not go):
 #   1. Mechanics: last_edit is written at the intake. If the later edit is
@@ -112,10 +112,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_session_factory
 from app.telegram.models import TelegramMessage, TelegramMessageChange
-
-OVERDUE_SECONDS = 30.0
-"""How soon an edit asks again about a removal that is due and that nobody
-takes: the inbound is off."""
 
 TEXT = "text"
 """TelegramMessage.sent_as of a message without a file."""
@@ -179,12 +175,14 @@ async def accept_edit(
 
 
 class NoEdit(enum.Enum):
-    """Why an edit will not go."""
+    """Why an edit will not go -- `BUSY`: not now, another call is changing
+    its message."""
 
     GONE = "gone"
     ANOTHER_BOT = "another bot"
     ANOTHER_CHAT = "another chat"
     SUPERSEDED = "superseded"
+    BUSY = "busy"
 
 
 @dataclass(frozen=True)
@@ -198,22 +196,12 @@ class Claim:
     lease: datetime
 
 
-@dataclass(frozen=True)
-class Wait:
-    """The message is not free: until the end of the lease it is under
-    (`busy`), or until the removal it owes is due."""
-
-    until: datetime
-    busy: bool
-
-
 async def claim_edit(
     ref: UUID, *, job: UUID, seconds: float,
     chat: tuple[int, int | None] | None,
-) -> Claim | NoEdit | Wait:
+) -> Claim | NoEdit:
     """Take the message for the edit `job` for `seconds`, above its call --
-    or why it will not go, or until when it waits (the header) -- a moment
-    already past: the removal is due, and nobody has taken it yet.
+    or why it will not go (the header).
 
     `chat` -- the bot that would edit it and its chat with the person today
     (app/engine/formatters.py chat_with). A message elsewhere is refused
@@ -240,15 +228,7 @@ async def claim_edit(
         # After the lock: a wait for it is over.
         now = (await session.execute(select(func.clock_timestamp()))).scalar_one()
         if message.busy_until is not None and message.busy_until > now:
-            return Wait(message.busy_until, busy=True)
-        if message.pressed_at is not None:
-            removal: datetime | None = await session.scalar(
-                select(func.max(TelegramMessageChange.next_try_at)).where(
-                    TelegramMessageChange.message == ref,
-                )
-            )
-            if removal is not None:
-                return Wait(removal, busy=False)
+            return NoEdit.BUSY
         message.busy_until = now + timedelta(seconds=seconds)
         return Claim(
             ref=ref,

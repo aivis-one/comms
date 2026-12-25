@@ -124,7 +124,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 import structlog
-from sqlalchemy import ColumnElement, Select, and_, or_, select
+from sqlalchemy import ColumnElement, Select, and_, not_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import liveness
@@ -358,6 +358,9 @@ class LaneJobs:
         # Failures of a job that could not be written for a reason no
         # rest cures, counted in this process (TX-3, unrecordable).
         self.unrecorded: dict[UUID, int] = {}
+        # The next pass takes only what is no edit of a Telegram message
+        # (process_lane, THE LETTERS BEHIND THE EDITS).
+        self.others_next = False
 
     def unrecordable(self, notif_id: UUID) -> None:
         """A failure that could not be written for a reason no rest will
@@ -415,7 +418,8 @@ class _PassTally:
     started: float
     processed: int = 0
     ended: int = 0
-    # The batch was full, so more may be due; and the lane was woken for it.
+    # The batch was full, so more may be due behind it; and the lane was woken
+    # for the letters among them.
     full: bool = False
     woken: bool = False
 
@@ -477,19 +481,20 @@ async def process_lane(
     selects it again: the worker passes the lane's wake (app/worker.py),
     so the next pass follows at once instead of after the interval.
 
-    THE EDITS THAT WAIT (FIX-D2, app/telegram/messages.py HOW AN EDIT WAITS)
-    call `on_more` too, from the attempt that put one off, once that is
-    committed:
-      at the moment the edit is due again -- the interval would leave it
-      lying for seconds past it. The timer is this process's: a restart
-      loses it, and the poll finds the edit as before;
-      at once, when the pass had a full batch. They are older than a fresh
-      letter and come due together, so they fill batch after batch before
-      it. A batch none of whose jobs was taken (another process holds them)
-      does not call: the next pass would find the same ones. One that put
-      an edit off has moved it out of the next, so the passes come to an
-      end. A full batch without such an edit waits for the interval, as
-      ever.
+    AN EDIT PUT OFF (app/telegram/messages.py HOW AN EDIT WAITS): the
+    attempt that put it off, once that is committed, calls `on_more` at the
+    moment it is due again. The timer is this process's: a restart loses it,
+    and the poll finds the edit.
+
+    THE LETTERS BEHIND THE EDITS (FIX-E1). A full batch in which an edit of a
+    Telegram message was taken calls `on_more` too, and the pass it starts
+    takes only what is no edit (LaneJobs.others_next); that one calls for a
+    pass of everything, and so on in turn. So a letter waits for one batch of
+    a queue of edits, however long the queue. The passes come to an end: a
+    taken edit is closed, or put off, and no more of them are put off at once
+    than there are messages in a call. A batch none of whose jobs was taken
+    (another process holds them) does not call: the next pass would find the
+    same ones. A full batch without an edit waits for the interval, as ever.
 
     THE LANE'S BUDGET (P4-1, spec §8.2): the selection names the lane,
     so another lane's backlog never takes its places; the attempts run
@@ -540,6 +545,7 @@ async def _pass(
         # same way, until its rest runs out (TX-3).
         jobs.purge_rest()
         in_work = set(jobs.in_work) | set(jobs.resting)
+        others, jobs.others_next = jobs.others_next, False
         now = datetime.now(UTC)
         async with factory() as session:
             stmt = (
@@ -553,11 +559,19 @@ async def _pass(
                 # the jobs in work, which are dropped below (P5-L).
                 .limit(batch + len(in_work))
             )
+            if others:
+                stmt = stmt.where(or_(
+                    Notification.telegram.is_(None),
+                    not_(Notification.telegram.has_key("edit_of")),
+                ))
             result = await session.execute(stmt)
             selected = [row[0] for row in result.all()]
     except BaseException:
         jobs.places.release()
         raise
+    if others and on_more is not None:
+        # The edits again: the next pass is of everything.
+        on_more()
     fresh = [nid for nid in selected if nid not in in_work][:batch]
     if not fresh:
         jobs.places.release()
@@ -594,16 +608,17 @@ async def _attempt(
         nonlocal unrecorded
         unrecorded = kind
 
+    edit = False
     asks_again_at: datetime | None = None
 
-    def put_off(until: datetime) -> None:
-        nonlocal asks_again_at
-        asks_again_at = until
+    def took_edit(put_off_until: datetime | None) -> None:
+        nonlocal edit, asks_again_at
+        edit, asks_again_at = True, put_off_until
 
     processed = portion_full = False
     try:
         processed, portion_full = await _attempt_job(
-            notif_id, jobs.slots, rest=rest, put_off=put_off,
+            notif_id, jobs.slots, rest=rest, took_edit=took_edit,
         )
     except Exception as exc:
         # THE LAST LINE (TX-3): nothing an attempt raises reaches the
@@ -633,21 +648,23 @@ async def _attempt(
     if portion_full:
         on_more()
     if asks_again_at is not None:
-        # The edits that wait (process_lane).
+        # An edit put off (process_lane).
         delay = (asks_again_at - datetime.now(UTC)).total_seconds()
         asyncio.get_running_loop().call_later(
             max(delay, 0.0) + _DUE_MARGIN_SECONDS, on_more,
         )
-        if tally.full and not tally.woken:
-            tally.woken = True
-            on_more()
+    if edit and tally.full and not tally.woken:
+        # The letters behind the edits (process_lane).
+        tally.woken = True
+        jobs.others_next = True
+        on_more()
 
 
 async def _attempt_job(
     notif_id: UUID,
     slots: asyncio.Semaphore,
     rest: Callable[["_Recorded"], None] | None = None,
-    put_off: Callable[[datetime], None] | None = None,
+    took_edit: Callable[[datetime | None], None] | None = None,
 ) -> tuple[bool, bool]:
     """Lock, resolve, deliver one portion in the lane's `slots`, roll up
     and commit one job. Returns (processed, portion full).
@@ -663,8 +680,9 @@ async def _attempt_job(
     never this step's exception (the TX-3 report). The rollback is
     guarded: on a connection that died while the session held a
     transaction it raises too. When nothing could be recorded, `rest`
-    is told why (_Recorded): the lane rests or parks the job. `put_off` is
-    told when an edit this attempt put off is due again, after the commit.
+    is told why (_Recorded): the lane rests or parks the job. `took_edit` is
+    called after the commit of an edit of a Telegram message: with the moment
+    it is due again if this attempt put it off.
     """
     factory = get_session_factory()
     step = PipelineStep.LOCK
@@ -746,10 +764,10 @@ async def _attempt_job(
                 notification.pipeline_error = None
 
             step = PipelineStep.COMMIT
+            edit = "edit_of" in (notification.telegram or {})
             await session.commit()
-            asks_again_at = session.info.pop(EDIT_ASKS_AGAIN_AT, None)
-            if asks_again_at is not None and put_off is not None:
-                put_off(asks_again_at)
+            if edit and took_edit is not None:
+                took_edit(session.info.pop(EDIT_ASKS_AGAIN_AT, None))
             return True, portion_full
 
         except Exception as exc:

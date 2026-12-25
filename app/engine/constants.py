@@ -185,7 +185,7 @@ class WaitReason(enum.StrEnum):
     # recipient nor the provider named it.
     TRANSIENT_BACKOFF = "transient_backoff"
     # An edit waits for the change of its Telegram message that is on its
-    # way, or for the removal of its buttons a press owes (TI-5).
+    # way (TI-5).
     MESSAGE_QUEUE = "message_queue"
 
 
