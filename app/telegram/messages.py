@@ -14,10 +14,14 @@
 # ONE PRESS OF A `one_shot` MESSAGE (take_press): the UPDATE is the arbiter
 # -- of two at once the second waits for the row, finds pressed_at set and
 # changes nothing. The removal of the buttons is owed in the same
-# transaction, so no `press` reaches the product without it.
+# transaction, so no `press` reaches the product without it. The message is
+# locked before its buttons are read (pressed_message): an edit that ends
+# meanwhile (settle_edit) is waited for, and the press is judged by what the
+# message is after it.
 #
 # THE LOCK ORDER of a press: the poll's row of the bot
-# (app/inbound/cursor.py), the message, its queue, the feed's lock
+# (app/inbound/cursor.py), the message -- FOR NO KEY UPDATE, whatever the
+# press comes to --, its queue, the feed's lock
 # (app/inbound/feed.py). The job's row is never locked here: retention takes
 # the job and then, by the cascade, the message.
 #
@@ -30,14 +34,24 @@
 # died leaves a lease that ends.
 #
 # THE ORDER. A removal goes before any edit that has not gone: the edit waits
-# for it (WaitReason.message_queue), so the buttons it brings are not taken
-# away. Of the edits the one accepted last wins: the intake writes its job
+# for it, so the buttons it brings are not taken away -- unless the message
+# is open again (pressed_at gone): that removal is of buttons replaced
+# already. Of the edits the one accepted last wins: the intake writes its job
 # into last_edit in the job's own transaction, and an earlier one finds it
 # there when its turn comes -- superseded, Telegram not asked. An edit
 # Telegram took opens the message again (settle_edit): the buttons are the
 # edit's, pressed_at is gone. A press taken while that edit was on its way
 # owes a removal of buttons that are replaced already, and changes.py drops
 # it without a call.
+#
+# HOW AN EDIT WAITS (app/engine/service.py _standing_by): a little where it
+# stands -- the change before it is one call to Telegram, and a person looks at
+# the screen --, then as a deferred delivery (WaitReason.message_queue), to the
+# moment claim_edit names: the end of the lease, or the removal's next try.
+# NOBODY WAKES IT: whoever frees the message would have to write the delivery
+# with the message held, while an attempt holds its delivery and asks for the
+# message in another session -- a cycle over two connections that Postgres
+# does not see. An edit is late by the rest of a lease at most.
 #
 # KNOWN CEILING (the window of the channel's answer):
 #   1. Mechanics: a process that dies between Telegram's answer and the
@@ -56,8 +70,9 @@
 # KNOWN CEILING (an edit that waits for a removal nobody makes):
 #   1. Mechanics: the removals go with the option telegram_inbound on
 #      (app/worker.py). Turned off with one still owed, the option leaves an
-#      edit of that message waiting to its own expiry; without one, for as
-#      long as comms remembers the message.
+#      edit of that message waiting to its own expiry, asking again every
+#      OVERDUE_SECONDS; without one, for as long as comms remembers the
+#      message.
 #   2. Status: acknowledged by design (the dispatcher's gate of TI-5).
 #   3. Promotion trigger: a delivery with the wait reason `message_queue`
 #      on an instance with the option off.
@@ -91,8 +106,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_session_factory
 from app.telegram.models import TelegramMessage, TelegramMessageChange
 
-WAIT_SECONDS = 1.0
-"""How soon an edit asks for its busy message again."""
+OVERDUE_SECONDS = 30.0
+"""How soon an edit asks again about a removal that is due and not taken:
+nobody knows when it will be."""
 
 TEXT = "text"
 """TelegramMessage.sent_as of a message without a file."""
@@ -173,11 +189,21 @@ class Claim:
     lease: datetime
 
 
+@dataclass(frozen=True)
+class Wait:
+    """The message is not free: until the end of the lease it is under
+    (`busy`), or until the removal it owes is due."""
+
+    until: datetime
+    busy: bool
+
+
 async def claim_edit(
     ref: UUID, *, job: UUID, seconds: float,
-) -> Claim | NoEdit | datetime:
+) -> Claim | NoEdit | Wait:
     """Take the message for the edit `job` for `seconds`, above its call --
-    or why it will not go, or when to ask again (the header)."""
+    or why it will not go, or until when it waits (the header) -- a moment
+    already past: the removal is due, and nobody has taken it yet."""
     async with get_session_factory()() as session, session.begin():
         message = await session.scalar(
             select(TelegramMessage)
@@ -190,16 +216,16 @@ async def claim_edit(
             return NoEdit.SUPERSEDED
         # After the lock: a wait for it is over.
         now = (await session.execute(select(func.clock_timestamp()))).scalar_one()
-        soon: datetime = now + timedelta(seconds=WAIT_SECONDS)
         if message.busy_until is not None and message.busy_until > now:
-            return soon
-        removal = await session.scalar(
-            select(func.max(TelegramMessageChange.next_try_at)).where(
-                TelegramMessageChange.message == ref,
+            return Wait(message.busy_until, busy=True)
+        if message.pressed_at is not None:
+            removal: datetime | None = await session.scalar(
+                select(func.max(TelegramMessageChange.next_try_at)).where(
+                    TelegramMessageChange.message == ref,
+                )
             )
-        )
-        if removal is not None:
-            return max(soon, removal)
+            if removal is not None:
+                return Wait(removal, busy=False)
         message.busy_until = now + timedelta(seconds=seconds)
         return Claim(
             ref=ref,
@@ -234,13 +260,18 @@ async def settle_edit(
 async def pressed_message(
     session: AsyncSession, place: SentMessage, data: str | None,
 ) -> TelegramMessage | None:
-    """The message a genuine press is of (the header), or None."""
+    """The message a genuine press is of (the header), or None. Its row is
+    held to the end of the caller's transaction, and read as it is once
+    held."""
     message = await session.scalar(
-        select(TelegramMessage).where(
+        select(TelegramMessage)
+        .where(
             TelegramMessage.bot_id == place.bot_id,
             TelegramMessage.chat_id == place.chat_id,
             TelegramMessage.message_id == place.message_id,
         )
+        .with_for_update(key_share=True)
+        .execution_options(populate_existing=True)
     )
     return message if message is not None and data in message.buttons else None
 

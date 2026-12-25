@@ -11,8 +11,9 @@ limit by our clock (M5); the text in the log (M6); the file's reference gone
 with the text (M7); the forgetting blind to the events (M8), to the files
 (M9); the feed's lock gone (M10); an old cursor taken (M11); the debt deleted
 before the XADD (M12); a GIF a file (M13); the recipient fixed at the intake
-(M14). Not killed: the hour between the two times -- a choice; its sign is
-held.
+(M14); the forgetting of one of two with one telegram_id (M15), the two
+forgotten at once, each left to the other (M16). Not killed: the hour between
+the two times -- a choice; its sign is held.
 """
 
 import asyncio
@@ -617,3 +618,66 @@ class TestHowLong:
             )
             await session.commit()
         assert await _count(InboundEvent) == 1
+
+    @pytest.mark.parametrize("active", [True, False])
+    async def test_of_two_with_one_telegram_id(
+        self, telegram: _Telegram, client: AsyncClient, active: bool,  # noqa: F811
+    ) -> None:
+        """M15: one forgotten, all of it stays for the other -- active or
+        not; the other too, it goes."""
+        async with get_session_factory()() as session:
+            first = await create_recipient(session, telegram_id=_PERSON)
+            other = await create_recipient(
+                session, telegram_id=_PERSON, active=active,
+            )
+            await session.commit()
+        await _receive(telegram, _sent(1, audio=_AUDIO), _sent(2, text="x"))
+        for person, version, left in (
+            (first, 10**6, (2, 1)),
+            (first, 10**6, (2, 1)),  # forgotten twice is forgotten once
+            (other, 10**6, (0, 0)),
+        ):
+            answer = await client.request(
+                "DELETE", f"/api/v1/recipients/{person.id}",
+                json={"version": version},
+            )
+            assert answer.status_code == 200, answer.text
+            assert (await _count(InboundEvent), await _count(InboundFile)) == left
+
+    async def test_two_with_one_telegram_id_forgotten_at_once(
+        self, telegram: _Telegram,  # noqa: F811
+    ) -> None:
+        """M16: two real sessions. The second waits for the first and finds
+        nobody left -- else each would leave it to the other, for good."""
+        async with get_session_factory()() as session:
+            first = await create_recipient(session, telegram_id=_PERSON)
+            other = await create_recipient(session, telegram_id=_PERSON)
+            await session.commit()
+        await _receive(telegram, _sent(1, audio=_AUDIO))
+        factory = get_session_factory()
+
+        async def forget() -> None:
+            async with factory() as session, session.begin():
+                assert await forget_recipient(
+                    session, recipient_id=other.id, version=10**6,
+                )
+
+        async with factory() as forgetting:
+            assert await forget_recipient(
+                forgetting, recipient_id=first.id, version=10**6,
+            )
+            second = asyncio.create_task(forget())
+            async with factory() as observer:
+                for _ in range(100):
+                    waits = await observer.scalar(text(
+                        "SELECT count(*) FROM pg_stat_activity WHERE"
+                        " wait_event_type = 'Lock' AND datname = current_database()"
+                    ))
+                    await observer.rollback()
+                    if waits or second.done():
+                        break
+                    await asyncio.sleep(0.02)
+            assert waits == 1 and not second.done(), "the two were at once"
+            await forgetting.commit()
+        await asyncio.wait_for(second, 10)
+        assert await _count(InboundEvent) == await _count(InboundFile) == 0

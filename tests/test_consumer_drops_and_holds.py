@@ -56,6 +56,7 @@
 import asyncio
 import hashlib
 import json
+from dataclasses import replace
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -70,6 +71,7 @@ from app.core.config import settings
 from app.core.database import get_session_factory
 from app.engine.constants import NotificationStatus
 from app.engine.models import Notification
+from app.engine.processor import process_pending_notifications
 from app.transport import consumer as consumer_module
 from app.transport.consumer import StreamConsumer, subjects_of
 from app.transport.events import (
@@ -82,6 +84,13 @@ from app.transport.events import (
     UserUpserted,
 )
 from tests.helpers import real_serialization_failure
+from tests.test_derive import local_bot_api  # noqa: F401 -- a fixture
+from tests.test_telegram_buttons import (  # noqa: F401 -- a fixture among them
+    _Messenger,
+    _person,
+    _send,
+    telegram,
+)
 from tests.test_transport_consumer import (
     _no_pending,
     _request_data,
@@ -389,6 +398,58 @@ class TestHeldBySubject:
             llm_audio=None,
         )
         assert subjects_of(group) == ({"key:k"}, set())
+        # An edit writes its message, one form of the reference too; one
+        # that is no reference is refused later and orders nothing (FIX-B).
+        ref = uuid4()
+        for given, own in (
+            (str(ref), {f"message:{ref}"}), (str(ref).upper(), {f"message:{ref}"}),
+            (ref.hex, {f"message:{ref}"}), ("no-reference", set()),
+        ):
+            edit = replace(request, telegram={"edit_of": given, "buttons": []})
+            assert subjects_of(edit) == (
+                {"key:k", *own}, {"correlation:c", f"person:{other}"},
+            )
+
+    async def test_the_edits_of_one_message_keep_their_order(
+        self, telegram: _Messenger,  # noqa: F811
+        fake_redis: fakeaioredis.FakeRedis, a_stream: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """FIX-B: the first edit held by a defect of comms, the second
+        behind it -- though it writes the reference in another case; an edit
+        of another message flows. Mended, the person has the second."""
+        person = await _person()
+        message, another = await _send(person), await _send(person)
+
+        def edit(ref: str, body: str) -> dict[str, Any]:
+            return {
+                "v": 1, "idempotency_key": f"edit-{body}", "type": "unit_event",
+                "target_type": "user", "target_value": str(person), "title": "T",
+                "body": body, "telegram": {"edit_of": ref, "buttons": []},
+            }
+
+        for data in (
+            edit(str(message.ref), "one"), edit(str(message.ref).upper(), "two"),
+            edit(str(another.ref), "free"),
+        ):
+            await _xadd(fake_redis, a_stream, "notification_request", data)
+        broken, applied = _failing(
+            monkeypatch,
+            lambda e: getattr(e, "idempotency_key", None) == "edit-one",
+            RuntimeError("a defect of comms"),
+        )
+
+        def held() -> None:
+            assert [e.idempotency_key for e in applied] == ["edit-free"]
+
+        await self._in_one_run(fake_redis, a_stream, held, broken, behind=2)
+        assert [e.idempotency_key for e in applied[1:]] == ["edit-one", "edit-two"]
+        await process_pending_notifications()
+        shown = {
+            form["message_id"]: form["text"] for _, form in telegram.changed
+        }
+        assert len(telegram.changed) == 2
+        assert "two" in shown[str(message.message_id)]
 
     async def test_the_held_one_is_not_overtaken(
         self, fake_redis: fakeaioredis.FakeRedis, a_stream: str,

@@ -157,7 +157,8 @@ class TestTheBounds:
             settings, "notification_lane_bulk_deliver_timeout_seconds", 30,
         )
         assert worker.lane_step_bound(Lane.BULK) == (
-            service.LANE_JOBS[Lane.BULK] * 30 + liveness.STEP_MARGIN_SECONDS
+            service.LANE_JOBS[Lane.BULK] * 30 + service._EDIT_WAIT_SECONDS
+            + liveness.STEP_MARGIN_SECONDS
         )
 
     def test_a_lane_with_llm_takes_the_models_call(
@@ -167,7 +168,8 @@ class TestTheBounds:
         monkeypatch.setattr(settings, "llm_deliver_timeout_seconds", 120)
         call = 120 * 2 + LLM_BODY_DOWNLOAD_TIMEOUT
         assert worker.lane_step_bound(Lane.NORMAL) == (
-            service.LANE_JOBS[Lane.NORMAL] * call + liveness.STEP_MARGIN_SECONDS
+            service.LANE_JOBS[Lane.NORMAL] * call + service._EDIT_WAIT_SECONDS
+            + liveness.STEP_MARGIN_SECONDS
         )
 
     def test_the_maintenance_loop_takes_the_longest_lane(
@@ -248,7 +250,8 @@ class TestTheLaneLoop:
     ) -> None:
         """One place, four jobs, a call of 0.6 s against a timeout of 1 s:
         the pass waits for a place three times and lasts past the lane's
-        bound (1 * 1 + 0.3) -- each wait within it, so never late."""
+        bound (1 * 1 + 0.3, no edit to stand by) -- each wait within it, so
+        never late."""
         first = await _job()
         lane = Lane((await _row(first)).lane)
         jobs = [first, *[await _job() for _ in range(3)]]
@@ -258,6 +261,7 @@ class TestTheLaneLoop:
         )
         monkeypatch.setattr(service, "longest_llm_list", lambda name: 0)
         monkeypatch.setattr(liveness, "STEP_MARGIN_SECONDS", 0.3)
+        monkeypatch.setattr(service, "_EDIT_WAIT_SECONDS", 0.0)
         assert worker.lane_step_bound(lane) == 1.3
         channel = _SlowChannel(0.6)
         monkeypatch.setattr(

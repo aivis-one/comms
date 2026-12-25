@@ -27,7 +27,20 @@
 # WHAT IS KEPT, HOW LONG (purge_inbound, the worker's, once an hour whatever
 # the option): an event 7 days, a file's reference 30, how its copy ended 30
 # from the request. erase_of forgets a person's all at once
-# (app/forgetting.py).
+# (app/forgetting.py) -- unless the address book has another person with the
+# same telegram_id, active or not: what came from it is theirs as well.
+#
+# KNOWN CEILING (the forgetting of one of several with one telegram_id):
+#   1. Mechanics: the events and files of the one forgotten stay while
+#      another recipient has that telegram_id, and are not deleted when that
+#      other one is given a new telegram_id later.
+#   2. Status: acknowledged by design (the dispatcher's decision of FIX-B):
+#      they live their 7 and 30 days.
+#   3. Promotion trigger: a person asks for the erasure of what they sent
+#      while a second record of them stays.
+#   4. Agreed fix: none.
+#   5. Rejected: deleting all the same -- the other person's file under way
+#      vanished without its `file_result`.
 #
 # KNOWN CEILING (the forgetting, by the telegram_id of today):
 #   1. Mechanics: a person whose telegram_id the product changed before the
@@ -167,10 +180,30 @@ async def list_events(
 
 
 async def erase_of(session: AsyncSession, telegram_id: int) -> None:
-    """Every file, copy and event of a person; the caller commits. IN THIS
-    ORDER, each statement a snapshot of its own: a copy being asked for
+    """Every file, copy and event of a person -- nothing while another
+    recipient has that telegram_id (the header); the caller has taken it from
+    the one forgotten, and commits.
+
+    ONE FORGETTING OF A telegram_id AT A TIME: its advisory lock first, held
+    to the commit. Two people forgotten at once would each see the other
+    still there and leave everything to them; the second waits, and its
+    question sees the first one gone. The lock comes after the person's own
+    row and before the rows here, and whoever holds it asks for no other
+    person's row: no cycle. A person created meanwhile is not waited for --
+    not seen by the question, they came after the forgetting.
+
+    IN THIS ORDER, each statement a snapshot of its own: a copy being asked for
     holds its file, one being ended its row (app/inbound/copies.py LOCKS) --
     waited for here, and what it wrote is deleted by the next statement."""
+    await session.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+        {"key": f"inbound:{telegram_id}"},
+    )
+    another = await session.scalar(
+        select(Recipient.id).where(Recipient.telegram_id == telegram_id).limit(1),
+    )
+    if another is not None:
+        return
     await session.execute(
         delete(InboundFile).where(InboundFile.telegram_id == telegram_id),
     )

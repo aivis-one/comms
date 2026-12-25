@@ -46,10 +46,11 @@ import asyncio
 import hashlib
 import json
 import random
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
+from functools import partial
 from typing import Any, cast
 from uuid import UUID
 
@@ -154,8 +155,10 @@ from app.profile.registry import (
     registry,
 )
 from app.telegram.messages import (
+    OVERDUE_SECONDS,
     Claim,
     NoEdit,
+    Wait,
     accept_edit,
     claim_edit,
     remembered,
@@ -262,7 +265,8 @@ def attempt_hold(lane: Lane) -> float:
     for each set of the longest list an llm type of the lane names, and
     the body's download once (_deliver_single) -- taken whether the llm
     channel is on or off, which only makes it longer. Read off the
-    installed profile: called after it.
+    installed profile: called after it. And once the wait of an edit for its
+    message (_EDIT_WAIT_SECONDS): it is spent outside the slots.
 
     The worker's liveness bound is this and the database's part
     (app/worker.py lane_step_bound); the database's limits are derived
@@ -275,7 +279,8 @@ def attempt_hold(lane: Lane) -> float:
             settings.llm_deliver_timeout_seconds * sets
             + LLM_BODY_DOWNLOAD_TIMEOUT,
         )
-    return LANE_JOBS[lane] * call
+    # What an edit may wait for its message, beside the slots (_standing_by).
+    return LANE_JOBS[lane] * call + _EDIT_WAIT_SECONDS
 
 
 def longest_attempt_hold() -> float:
@@ -1820,10 +1825,15 @@ async def deliver_notification(
     )
     tasks = []
 
+    # The edits that come back from a wait for their message (TI-5): the
+    # wait was said when it began.
+    waited: set[UUID] = set()
     for delivery in deliveries:
         # -- Leaving the wait: the gate that held this delivery has
         # opened; its reason goes with it. A gate below may set both
         # again. --
+        if delivery.wait_reason == WaitReason.MESSAGE_QUEUE:
+            waited.add(delivery.id)
         delivery.next_retry_at = None
         delivery.wait_reason = None
 
@@ -1981,14 +1991,15 @@ async def deliver_notification(
 
         formatter = get_formatter(delivery.channel)
         tasks.append(
-            _deliver_single(
+            _standing_by(partial(
+                _deliver_single,
                 semaphore, formatter, notification, delivery, recipient,
                 content_html=(
                     content_html if delivery.channel == DeliveryChannel.EMAIL
                     else None
                 ),
                 file=file,
-            )
+            ))
         )
 
     if tasks:
@@ -2019,11 +2030,18 @@ async def deliver_notification(
             if outcome.superseded:
                 # An edit overtaken by a later one (TI-5): not a send.
                 delivery.status = DeliveryStatus.SUPERSEDED
-            elif outcome.wait_until is not None:
+            elif outcome.wait is not None:
                 # The edit's message is busy, or owes the removal of its
-                # buttons (TI-5): no attempt spent.
-                delivery.next_retry_at = outcome.wait_until
+                # buttons (TI-5): no attempt spent. ONE wait, one row and
+                # one push, however many attempts find the message busy.
+                now = datetime.now(UTC)
+                delivery.next_retry_at = (
+                    outcome.wait.until if outcome.wait.until > now
+                    else now + timedelta(seconds=OVERDUE_SECONDS)
+                )
                 delivery.wait_reason = WaitReason.MESSAGE_QUEUE
+                if delivery.id in waited:
+                    continue
             elif outcome.failure_class is not None:
                 delivery.status = DeliveryStatus.FAILED
                 delivery.failure_class = outcome.failure_class
@@ -2222,7 +2240,7 @@ class _DeliveryOutcome:
 
     __slots__ = (
         "error", "failure_class", "in_app", "retry_after", "success",
-        "superseded", "wait_until",
+        "superseded", "wait",
     )
 
     def __init__(
@@ -2234,13 +2252,13 @@ class _DeliveryOutcome:
         retry_after: float | None = None,
         in_app: InAppLetter | None = None,
         superseded: bool = False,
-        wait_until: datetime | None = None,
+        wait: Wait | None = None,
     ) -> None:
         self.success = success
         # An edit Telegram was not asked about (TI-5): overtaken, or its
-        # message is not free before that moment.
+        # message is not free, until when.
         self.superseded = superseded
-        self.wait_until = wait_until
+        self.wait = wait
         # Non-None marks a permanent failure: its class, decided once.
         self.failure_class = failure_class
         self.error = error
@@ -2256,6 +2274,39 @@ class _DeliveryOutcome:
 # How much longer than its call an edit holds its message (TI-5): the lease
 # ends by itself only when the process that took it is gone.
 _EDIT_LEASE_MARGIN_SECONDS = 10.0
+
+# How long an attempt stands by an edit whose message is not free (FIX-B),
+# and how often it asks again (_standing_by).
+_EDIT_WAIT_SECONDS = 3.0
+_EDIT_ASK_SECONDS = 0.25
+
+
+async def _standing_by(
+    deliver: Callable[
+        [], Awaitable[tuple[NotificationDelivery, _DeliveryOutcome]],
+    ],
+) -> tuple[NotificationDelivery, _DeliveryOutcome]:
+    """`deliver` -- and again while its edit finds the message not free, for
+    _EDIT_WAIT_SECONDS at most: the change before it is one call to
+    Telegram, its lease far longer, and a person is looking at the message.
+    A removal not due within that time is not stood by: the place of the
+    lane is let go. Each call takes a slot of its own, so the pause holds
+    none. Anything that is not an edit comes back at once."""
+    loop = asyncio.get_running_loop()
+    last = loop.time() + _EDIT_WAIT_SECONDS
+    while True:
+        delivery, outcome = await deliver()
+        left = last - loop.time()
+        if (
+            outcome.wait is None
+            or left <= 0
+            or not (
+                outcome.wait.busy
+                or outcome.wait.until <= datetime.now(UTC) + timedelta(seconds=left)
+            )
+        ):
+            return delivery, outcome
+        await asyncio.sleep(min(_EDIT_ASK_SECONDS, left))
 
 
 async def _deliver_single(
@@ -2360,8 +2411,8 @@ async def _deliver_single(
             if claimed is NoEdit.SUPERSEDED:
                 logger.info("delivery_superseded", delivery_id=str(delivery.id))
                 return delivery, _DeliveryOutcome(superseded=True)
-            if isinstance(claimed, datetime):
-                return delivery, _DeliveryOutcome(wait_until=claimed)
+            if isinstance(claimed, Wait):
+                return delivery, _DeliveryOutcome(wait=claimed)
             held = claimed if isinstance(claimed, Claim) else None
         try:
             # The two shapes of a channel: a person's channel is given a

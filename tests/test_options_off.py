@@ -20,8 +20,14 @@ tests (tests/test_email_open_link.py), as for every option
 tests/test_oauth_option.py). comms-auth with the option `oauth` off has
 no route: tests/test_comms_auth.py TestTheRoutes.
 
+THE APPLICATION THE IMAGE RUNS (FIX-B) is the module's own `app`, not one
+a test puts together: app/main.py is run once more with an option's flag
+`true`, and the `app` it builds has that option's routes and no other's.
+
 Mutations: the router of `login`, `login_email` or `oauth` included
-whatever its flag (app/main.py) -- each red here (M1-M3). Not killed: a
+whatever its flag (app/main.py) -- each red here (M1-M3); the application
+built without `telegram_inbound` (M4), or with it while the channel
+telegram is off (M5). Not killed: a
 route of an option added to the application outside its router -- the
 option's routes are its router's.
 """
@@ -33,12 +39,14 @@ from collections.abc import Iterator
 from typing import Any
 
 import pytest
-from fastapi import APIRouter
-from httpx import AsyncClient
+from fastapi import APIRouter, FastAPI
+from httpx import ASGITransport, AsyncClient
 
+import app.main as main_module
 from app.core.config import settings
 from app.core.modules import MODULE_SPECS, ModuleSpec
 from app.main import app
+from tests.conftest import _SUITE_AUTHORIZATION
 
 
 def _routers() -> dict[str, APIRouter]:
@@ -122,3 +130,50 @@ async def test_off_the_api_has_none_of_its_routes(
 )
 def test_included_the_walk_sees_every_route(option: str, included: None) -> None:
     assert _own(option) <= _pairs(app.routes)
+
+
+def _the_images_app() -> FastAPI:
+    """The `app` of app/main.py as the process of the image builds it under
+    the settings of now: the module's code run again, under another name."""
+    spec = importlib.util.spec_from_file_location("main_again", main_module.__file__)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    built: FastAPI = module.app
+    return built
+
+
+@pytest.mark.parametrize("option", [None, *sorted(_ROUTERS)])
+def test_the_images_app_has_the_routes_of_the_option_that_is_on(
+    option: str | None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "telegram_enabled", "true")
+    if option is not None:
+        monkeypatch.setattr(settings, _spec(option).flag.lower(), "true")
+    routes = _pairs(_the_images_app().routes)
+    assert ("GET", "/health") in routes
+    assert [o for o in sorted(_ROUTERS) if _own(o) <= routes] == (
+        [] if option is None else [option]
+    )
+    assert all(
+        _own(o).isdisjoint(routes) for o in _ROUTERS if o != option
+    )
+
+
+async def test_the_inbound_without_telegram_is_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The worker takes nothing then: a file asked for would stay pending
+    for ever. The pair is above, with the channel on."""
+    monkeypatch.setattr(settings, "telegram_inbound_enabled", "true")
+    assert settings.telegram_enabled == "false"
+    async with AsyncClient(
+        transport=ASGITransport(app=_the_images_app()), base_url="http://test",
+        headers=_SUITE_AUTHORIZATION,
+    ) as api:
+        for method, path in sorted(_own("telegram_inbound")):
+            answer = await api.request(
+                method, path, json={} if method == "POST" else None,
+            )
+            assert answer.status_code == 404, (method, path)
+            assert answer.json()["error"]["class"] == "not_found"

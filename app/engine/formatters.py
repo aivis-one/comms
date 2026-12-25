@@ -904,10 +904,15 @@ class TelegramFormatter:
     ) -> bool | Sent:
         """Make the letter the text -- the caption, of a message with a file
         -- and the buttons of the message sent before (TI-5). "Not modified"
-        is a success: the message is as asked."""
+        is a success: the message is as asked. A message that is not in the
+        person's chat of today is gone for them: somebody else would read
+        the letter."""
         if claim.place.bot_id != self._bot.id:
             # Not asked: this bot has a message of its own by that number.
             raise MessageGoneError("the message was sent by another bot")
+        chat_id = _telegram_chat(recipient.telegram_id)
+        if chat_id is not None and chat_id != claim.place.chat_id:
+            raise MessageGoneError("the message is in another chat than theirs")
         text = claim.sent_as == TEXT
         letter = self._letter(
             notification, recipient,

@@ -69,6 +69,7 @@ from app.core.database import (
     set_process_role,
 )
 from app.core.logging import setup_logging
+from app.core.modules import module_spec
 from app.core.schema import code_head, read_revision
 from app.core.version import VERSION
 from app.engine.formatters import channel_map, close_formatters, llm_set_map
@@ -130,8 +131,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 # sign-in through Telegram (`login`), the sign-in by a code sent by e-mail
 # (`login_email`), the public signing keys of the door of the AI clients
 # (`oauth`), what people send the bot (`telegram_inbound`) -- each router
-# exists only with its option on
-# (tests/test_options_off.py).
+# exists only with its option on (options_on; tests/test_options_off.py).
 OPTION_ROUTERS: tuple[tuple[str, APIRouter], ...] = (
     ("login", login_router),
     ("login_email", login_email_router),
@@ -241,11 +241,20 @@ report = Report(
     warnings=lambda: inbound_warnings(),
 )
 
-app = create_app(frozenset(
-    option for option, flag in (
-        ("login", settings.login_enabled),
-        ("login_email", settings.login_email_enabled),
-        ("oauth", settings.oauth_enabled),
-    )
-    if flag == "true"
-))
+
+def options_on() -> frozenset[str]:
+    """The options of OPTION_ROUTERS this deploy has on, each by the flag of
+    its own spec: an option with a router is never left out of the
+    application the image runs. The inbound needs the channel telegram too
+    (Settings.telegram_inbound_on): without it no worker copies a file, and
+    one asked for would stay pending for ever."""
+    on = {
+        option for option, _ in OPTION_ROUTERS
+        if getattr(settings, module_spec(option).flag.lower()) == "true"
+    }
+    if not settings.telegram_inbound_on:
+        on.discard("telegram_inbound")
+    return frozenset(on)
+
+
+app = create_app(options_on())

@@ -15,12 +15,16 @@ leaves the message pressed (M11); the text of a message with a file edited
 (M12); another bot's message changed, by an edit (M13) or a removal (M14); a
 wait that spends an attempt (M15); an edit remembered as a new message (M16);
 the guest's caption sent on (M17); a request repeated that becomes the last
-edit again (M18); the message not given back with the answer (M19).
+edit again (M18); the message not given back with the answer (M19); an edit
+sent to the chat the person had before (M20); a line and a push for every
+pass of a wait (M21); a press read without the message's lock (M22); an edit
+that does not wait where it stands (M23); a removal nobody takes asked for
+every second (M24); one not needed any more waited for (M25).
 """
 
 import asyncio
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 from unittest.mock import patch
 from uuid import UUID, uuid4
@@ -28,12 +32,19 @@ from uuid import UUID, uuid4
 import pytest
 from httpx import AsyncClient
 from sqlalchemy import delete, func, select, text, update
+from structlog.testing import capture_logs
 
+from app.audience.models import Recipient
 from app.core.config import settings
 from app.core.database import get_session_factory
 from app.engine import service
 from app.engine.formatters import InAppFormatter
-from app.engine.models import Notification, NotificationDelivery
+from app.engine.models import (
+    Notification,
+    NotificationDelivery,
+    NotificationTransition,
+    PushOutbox,
+)
 from app.engine.processor import process_pending_notifications
 from app.engine.service import intake_outcomes_for
 from app.inbound import events
@@ -57,6 +68,7 @@ from tests.test_telegram_buttons import (  # noqa: F401 -- a fixture among them
     _found,
     _kept,
     _Messenger,
+    _now,
     _person,
     _pressed,
     _presses,
@@ -145,6 +157,13 @@ async def _until(done: Any) -> None:
             return
         await asyncio.sleep(0.01)
     raise AssertionError("it did not come")
+
+
+@pytest.fixture(autouse=True)
+def _no_wait_in_place(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An edit that finds its message busy is deferred at once; the wait
+    where it stands has its own tests (TestTheWait)."""
+    monkeypatch.setattr(service, "_EDIT_WAIT_SECONDS", 0.0, raising=False)
 
 
 # ---------------------------------------------------------------------------
@@ -626,6 +645,238 @@ class TestTheAnswers:
 # ---------------------------------------------------------------------------
 # 4 -- the guest's file
 # ---------------------------------------------------------------------------
+
+
+class TestTheChat:
+    async def test_another_than_the_message_is_in(
+        self, telegram: _Messenger,  # noqa: F811
+    ) -> None:
+        """M20: the person's telegram_id is another since: the message is in
+        somebody else's chat, and Telegram is not asked."""
+        person = await _person()
+        message = await _send(person, telegram=_block("old"))
+        key = await _edit(person, message, "new")
+        await self._moved(person, _PERSON + 1)
+        await process_pending_notifications()
+        assert await _state(key) == _GONE
+        assert telegram.changed == []
+        kept = await _kept(message.ref)
+        assert kept is not None
+        assert kept.buttons == ["old"] and kept.busy_until is None
+        # The pair: back again, the same edit goes.
+        await self._moved(person, _PERSON)
+        key = await _edit(person, message, "new")
+        await process_pending_notifications()
+        assert await _state(key) == _SENT
+
+    async def test_none(self, telegram: _Messenger) -> None:  # noqa: F811
+        """As of every letter: the person has no address."""
+        person = await _person()
+        message = await _send(person)
+        key = await _edit(person, message)
+        await self._moved(person, None)
+        await process_pending_notifications()
+        assert (await _state(key))[:3] == ("failed", "failed", "no_address")
+        assert telegram.changed == []
+
+    @staticmethod
+    async def _moved(person: UUID, telegram_id: int | None) -> None:
+        async with get_session_factory()() as session, session.begin():
+            await session.execute(
+                update(Recipient).where(Recipient.id == person)
+                .values(telegram_id=telegram_id),
+            )
+
+
+class TestTheWait:
+    async def _waiting(self, person: UUID, message: TelegramMessage) -> str:
+        """An edit whose job pushes its deferrals."""
+        key = await _edit(person, message, "new")
+        async with get_session_factory()() as session, session.begin():
+            await session.execute(
+                update(Notification).where(Notification.idempotency_key == key)
+                .values(push_on="outcome_and_deferral"),
+            )
+        return key
+
+    async def _said(self, key: str) -> tuple[int, int, datetime | None]:
+        """The rows of the wait, the pushes of the job, its next try."""
+        async with get_session_factory()() as session:
+            job = (await session.scalars(select(Notification.id).where(
+                Notification.idempotency_key == key))).one()
+            rows = await session.scalar(
+                select(func.count()).select_from(NotificationTransition).where(
+                    NotificationTransition.notification_id == job,
+                    NotificationTransition.wait_until.is_not(None),
+                ))
+            pushes = await session.scalar(
+                select(func.count()).select_from(PushOutbox)
+                .where(PushOutbox.notification_id == job))
+            next_try = await session.scalar(
+                select(NotificationDelivery.next_retry_at)
+                .where(NotificationDelivery.notification_id == job))
+        return rows or 0, pushes or 0, next_try
+
+    async def test_a_long_one_is_said_once(
+        self, telegram: _Messenger,  # noqa: F811
+    ) -> None:
+        """M21: the removal is due in ten minutes; twenty passes come by, and
+        each waits for that very moment."""
+        person = await _person()
+        message = await _send(person, telegram=_block("old", one_shot=True))
+        await _receive(telegram, _pressed(message, "old"))
+        async with get_session_factory()() as session, session.begin():
+            due = await session.scalar(
+                update(TelegramMessageChange)
+                .values(next_try_at=func.now() + timedelta(minutes=10))
+                .returning(TelegramMessageChange.next_try_at),
+            )
+        key = await self._waiting(person, message)
+        for _ in range(20):
+            await _pass()
+        assert await _state(key) == _WAITS
+        assert await self._said(key) == (1, 1, due)
+        await _due_now()
+        assert await _change() is True
+        await _pass()
+        assert await _state(key) == _SENT
+
+    async def test_a_lease_to_its_end(
+        self, telegram: _Messenger,  # noqa: F811
+    ) -> None:
+        person = await _person()
+        message = await _send(person)
+        key = await self._waiting(person, message)
+        async with get_session_factory()() as session, session.begin():
+            busy = await session.scalar(
+                update(TelegramMessage)
+                .values(busy_until=func.now() + timedelta(seconds=40))
+                .returning(TelegramMessage.busy_until),
+            )
+        await _pass()
+        assert await self._said(key) == (1, 1, busy)
+
+    async def test_a_removal_nobody_takes(
+        self, telegram: _Messenger,  # noqa: F811
+    ) -> None:
+        """M24: due already -- the option was switched off."""
+        person = await _person()
+        message = await _send(person, telegram=_block("old", one_shot=True))
+        await _receive(telegram, _pressed(message, "old"))
+        key = await self._waiting(person, message)
+        before = await _now()
+        await _pass()
+        rows, pushes, next_try = await self._said(key)
+        assert (rows, pushes) == (1, 1) and next_try is not None
+        assert next_try >= before + timedelta(seconds=29)
+
+    async def test_a_short_one_where_it_stands(
+        self, telegram: _Messenger, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+    ) -> None:
+        """M23: the edit in answer to a press meets the removal: the same
+        attempt sends it once the buttons are gone, and no wait is said."""
+        monkeypatch.setattr(service, "_EDIT_WAIT_SECONDS", 3.0)
+        person = await _person()
+        message = await _send(person, telegram=_block("old", one_shot=True))
+        await _receive(telegram, _pressed(message, "old"))
+        key = await self._waiting(person, message)
+        going = asyncio.create_task(process_pending_notifications())
+        await asyncio.sleep(0.4)
+        assert telegram.changed == [] and not going.done()
+        assert await _change() is True
+        await asyncio.wait_for(going, 10)
+        assert await _state(key) == _SENT
+        assert (await self._said(key))[0] == 0
+        orders = [m for m in telegram.other if m.startswith("edit")]
+        assert orders == ["editMessageReplyMarkup", "editMessageText"]
+
+    async def test_a_long_one_is_not_stood_out(
+        self, telegram: _Messenger, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+    ) -> None:
+        """The place of the lane is let go: the removal is not due soon."""
+        monkeypatch.setattr(service, "_EDIT_WAIT_SECONDS", 30.0)
+        person = await _person()
+        message = await _send(person, telegram=_block("old", one_shot=True))
+        await _receive(telegram, _pressed(message, "old"))
+        async with get_session_factory()() as session, session.begin():
+            await session.execute(update(TelegramMessageChange).values(
+                next_try_at=func.now() + timedelta(minutes=10)))
+        key = await self._waiting(person, message)
+        await asyncio.wait_for(process_pending_notifications(), 10)
+        assert await _state(key) == _WAITS
+
+    async def test_a_removal_not_needed_any_more(
+        self, telegram: _Messenger,  # noqa: F811
+    ) -> None:
+        """M25: the old button was pressed under an edit Telegram took: what
+        the press owes is of buttons replaced already, and the next edit
+        does not wait for it."""
+        person = await _person()
+        message = await _send(person, telegram=_block("old", one_shot=True))
+        telegram.held = asyncio.Event()
+        await _edit(person, message, "new", one_shot=True)
+        going = asyncio.create_task(process_pending_notifications())
+        try:
+            await _until(lambda: telegram.changed)
+            await _receive(telegram, _pressed(message, "old"))
+        finally:
+            telegram.held.set()
+            await asyncio.wait_for(going, 10)
+        assert await _count(TelegramMessageChange) == 1
+        key = await _edit(person, message, "next")
+        await _pass()
+        assert await _state(key) == _SENT
+
+
+class TestAPressAsAnEditEnds:
+    @pytest.mark.parametrize(("data", "one_shot", "events_", "owed"), [
+        (["old", "new"], False, 1, 0),
+        (["old"], True, 1, 1),
+        (["new"], False, 0, 0),
+        ([], False, 0, 0),
+    ])
+    async def test_two_sessions(
+        self, telegram: _Messenger, data: list[str], one_shot: bool,  # noqa: F811
+        events_: int, owed: int,
+    ) -> None:
+        """M22: the edit's end holds the message, not committed; the press of
+        the old button waits for it and is judged by what the message is
+        then -- its own press, or a stranger's -- never refused by the
+        database."""
+        person = await _person()
+        message = await _send(person, telegram=_block("old", one_shot=True))
+        key = await _edit(person, message, *data)
+        async with get_session_factory()() as session:
+            job = (await session.scalars(select(Notification.id).where(
+                Notification.idempotency_key == key))).one()
+        claim = await messages.claim_edit(message.ref, job=job, seconds=60)
+        assert isinstance(claim, messages.Claim)
+        factory = get_session_factory()
+        with capture_logs() as logs:
+            async with factory() as ending:
+                await messages.settle_edit(
+                    ending, claim, _block(*data, one_shot=one_shot),
+                )
+                press = asyncio.create_task(
+                    _receive(telegram, _pressed(message, "old")),
+                )
+                async with factory() as observer:
+                    for _ in range(500):
+                        waits = await observer.scalar(text(
+                            "SELECT count(*) FROM pg_stat_activity WHERE "
+                            "wait_event_type = 'Lock' AND query LIKE "
+                            "'%telegram_messages%' AND pid <> pg_backend_pid()"
+                        ))
+                        await observer.rollback()
+                        if waits or press.done():
+                            break
+                        await asyncio.sleep(0.01)
+                assert waits == 1, "the two were at once"
+                await ending.commit()
+            await asyncio.wait_for(press, 10)
+        assert [e for e in logs if e["log_level"] == "error"] == []
+        assert len(await _presses()) == events_
+        assert await _count(TelegramMessageChange) == owed
 
 
 class TestTheFile:

@@ -73,7 +73,9 @@
 # that its order matters to may be applied before it. Every parsed event
 # names the subjects it WRITES and the subjects it READS (subjects_of):
 #   writes  a sync event: the person it is about; a reminder_cancel: the
-#           correlation it cancels by; a request: its key;
+#           correlation it cancels by; a request: its key, and an edit
+#           the message it is of (the later edit wins, so two of one
+#           message are two writes of it);
 #   reads   a request: its correlation (a reminder_cancel finds its jobs
 #           by it) and the person it is addressed to.
 # Two of them need an order: a write and anything else of one subject
@@ -215,6 +217,7 @@
 # =============================================================================
 
 import asyncio
+import contextlib
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -973,7 +976,9 @@ def subjects_of(event: ParsedEvent) -> tuple[frozenset[str], frozenset[str]]:
     of the address book, set_membership checks it as one); a
     reminder_cancel, its correlation; a notification request, its key (a
     second request under the same key is decided by the first), and so
-    does a request refused at its parse. Reads: a request, its
+    does a request refused at its parse; an edit, its message too
+    (`telegram.edit_of`: which message, an address like the person's; one
+    that is no reference is refused later and orders nothing). Reads: a request, its
     correlation (a reminder_cancel finds its jobs by it) and the person
     it is addressed to, when it is one. A person's id is written in one
     form -- the UUID's -- whatever case the request sent it in."""
@@ -992,7 +997,12 @@ def subjects_of(event: ParsedEvent) -> tuple[frozenset[str], frozenset[str]]:
         reads.add(f"correlation:{event.correlation}")
     if event.target_type == TargetType.USER and event.target_value is not None:
         reads.add(f"person:{UUID(event.target_value)}")
-    return frozenset({f"key:{event.idempotency_key}"}), frozenset(reads)
+    writes = {f"key:{event.idempotency_key}"}
+    if event.telegram is not None and "edit_of" in event.telegram:
+        # One form of the reference, whatever form the request sent it in.
+        with contextlib.suppress(ValueError):
+            writes.add(f"message:{UUID(event.telegram['edit_of'])}")
+    return frozenset(writes), frozenset(reads)
 
 
 def _kind_of(fields: dict[Any, Any]) -> str:

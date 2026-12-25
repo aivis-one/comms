@@ -17,7 +17,8 @@
 #   - what they sent the bot, the files' references and their copies
 #     into the product's storage (TI-2, TI-3, app/inbound/feed.py erase_of),
 #     by the telegram_id the tombstone erased -- deleted, whatever the
-#     option `telegram_inbound`;
+#     option `telegram_inbound`; kept while another recipient has that
+#     telegram_id: it is theirs too;
 #   - the messages sent to them in Telegram, as comms remembers them, and
 #     the removals of buttons still owed (TI-4, app/telegram/messages.py
 #     erase_of) -- deleted, by the recipient, AFTER withdraw_recipient: it

@@ -33,7 +33,7 @@ from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.client.telegram import TelegramAPIServer
 from aiohttp import ThreadedResolver, web
 from aiohttp.abc import ResolveResult
-from httpx import AsyncClient
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from structlog.testing import capture_logs
@@ -44,6 +44,7 @@ from app.inbound import copies, events, transfer
 from app.inbound.copies import CopyFailure
 from app.inbound.models import InboundCopy, InboundEvent
 from app.telegram.models import InboundFile
+from tests.conftest import _SUITE_AUTHORIZATION
 from tests.helpers import create_recipient
 from tests.test_derive import local_bot_api  # noqa: F401 -- a fixture
 from tests.test_inbound_events import (  # noqa: F401 -- a fixture among them
@@ -55,6 +56,7 @@ from tests.test_inbound_events import (  # noqa: F401 -- a fixture among them
     _sent,
     api,
 )
+from tests.test_options_off import _the_images_app
 from tests.test_telegram_inbound import _BOT_ID, _TOKEN, _stop, _switch
 
 MB = 1024 * 1024
@@ -739,6 +741,21 @@ class TestTheRestart:
 # ---------------------------------------------------------------------------
 
 
+class TestTheImagesApp:
+    async def test_the_feed_and_the_files(
+        self, storage: _Storage, files: _Files,
+    ) -> None:
+        """FIX-B: through the `app` the image runs, the option on."""
+        async with AsyncClient(
+            transport=ASGITransport(app=_the_images_app()),
+            base_url="http://test", headers=_SUITE_AUTHORIZATION,
+        ) as image:
+            assert (await _read(image))["items"] == []
+            answer = await _ask(image, await _file())
+            assert answer.status_code == 202, answer.text
+            assert (await _state(image))["outcome"] == "pending"
+
+
 class TestTheEnd:
     async def test_the_ends_of_copies_are_no_flood(self) -> None:
         """M6: 31 of them in the person's minute, and their text is taken."""
@@ -798,6 +815,27 @@ class TestTheEnd:
             assert found.status_code == status, key
         assert [r["idempotency_key"] for r in _results(await _read(api))] == [
             "another",
+        ]
+
+    async def test_of_two_with_one_telegram_id_one_forgotten(
+        self, api: AsyncClient, storage: _Storage, files: _Files,  # noqa: F811
+    ) -> None:
+        """FIX-B: the copy under way is the other's too, and comes to its
+        end in the feed."""
+        async with get_session_factory()() as session:
+            person = await create_recipient(session, telegram_id=_PERSON)
+            await create_recipient(session, telegram_id=_PERSON)
+            await session.commit()
+        await _ask(api, await _file(), "theirs")
+        answer = await api.request(
+            "DELETE", f"/api/v1/recipients/{person.id}", json={"version": 10**6},
+        )
+        assert answer.status_code == 200
+        await _try_once()
+        assert (await _state(api, "theirs"))["outcome"] == "stored"
+        assert len(storage.objects) == 1
+        assert [r["idempotency_key"] for r in _results(await _read(api))] == [
+            "theirs",
         ]
 
     async def test_a_copy_ended_while_its_person_is_forgotten(
