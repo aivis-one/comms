@@ -20,7 +20,11 @@
 # before it calls anyone (app/engine/formatters.py), so a recipient
 # without one is the product's data, not the channel's answer -- the
 # row stays in the journal and the delivery stays failed `no_address`,
-# only this count leaves it out. RETRIES COUNT, ON PURPOSE: each row is
+# only this count leaves it out. An edit comms refused itself, its message
+# forgotten, another bot's or in another chat, has no `channel` row at all
+# (app/engine/service.py _deliver_single): its class, `message_gone`, is
+# also what Telegram answers, and that one is counted.
+# RETRIES COUNT, ON PURPOSE: each row is
 # a call the channel answered. A refusal by configuration is permanent
 # and never retried (one row per delivery), so the headline figure's
 # numerator is not inflated; transient retries grow the denominator,

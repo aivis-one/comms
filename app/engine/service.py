@@ -154,6 +154,7 @@ from app.profile.registry import (
     RecipientSchedule,
     registry,
 )
+from app.telegram.changes import IDLE_SECONDS
 from app.telegram.messages import (
     OVERDUE_SECONDS,
     Claim,
@@ -161,6 +162,7 @@ from app.telegram.messages import (
     Wait,
     accept_edit,
     claim_edit,
+    give_back,
     remembered,
 )
 from app.telegram.models import InboundFile, TelegramMessage
@@ -1999,7 +2001,7 @@ async def deliver_notification(
                     else None
                 ),
                 file=file,
-            ))
+            ), lane=Lane(notification.lane), first=delivery.id not in waited)
         )
 
     if tasks:
@@ -2034,11 +2036,7 @@ async def deliver_notification(
                 # The edit's message is busy, or owes the removal of its
                 # buttons (TI-5): no attempt spent. ONE wait, one row and
                 # one push, however many attempts find the message busy.
-                now = datetime.now(UTC)
-                delivery.next_retry_at = (
-                    outcome.wait.until if outcome.wait.until > now
-                    else now + timedelta(seconds=OVERDUE_SECONDS)
-                )
+                delivery.next_retry_at = _asks_again_at(outcome.wait)
                 delivery.wait_reason = WaitReason.MESSAGE_QUEUE
                 if delivery.id in waited:
                     continue
@@ -2280,33 +2278,78 @@ _EDIT_LEASE_MARGIN_SECONDS = 10.0
 _EDIT_WAIT_SECONDS = 3.0
 _EDIT_ASK_SECONDS = 0.25
 
+# How soon a deferred edit asks again while the change before it is on its
+# way or about to be (_asks_again_at): past the pause of the loop that takes
+# the removals.
+_EDIT_SOON_SECONDS = IDLE_SECONDS + 1.0
+
+# The attempts standing by an edit now, by lane, in this process.
+_STANDING: dict[Lane, int] = dict.fromkeys(Lane, 0)
+
+
+def _asks_again_at(wait: Wait) -> datetime:
+    """The next attempt of an edit whose message is not free. A removal that
+    is due is taken by the loop of the removals, which runs with the inbound
+    on (app/worker.py run_worker_loop, the same condition); with it off, by
+    nobody (app/telegram/messages.py KNOWN CEILING)."""
+    now = datetime.now(UTC)
+    soon = now + timedelta(seconds=_EDIT_SOON_SECONDS)
+    if wait.busy:
+        return min(wait.until, soon)
+    if wait.until > now:
+        return wait.until
+    if settings.telegram_inbound_on:
+        return soon
+    return now + timedelta(seconds=OVERDUE_SECONDS)
+
+
+def _worth_standing_by(wait: Wait, left: float) -> bool:
+    """Whether the message may be free within `left` seconds: a change is on
+    its way, or the loop of the removals takes the one that is due."""
+    return wait.busy or (
+        settings.telegram_inbound_on
+        and wait.until <= datetime.now(UTC) + timedelta(seconds=left)
+    )
+
 
 async def _standing_by(
     deliver: Callable[
         [], Awaitable[tuple[NotificationDelivery, _DeliveryOutcome]],
     ],
+    *,
+    lane: Lane,
+    first: bool,
 ) -> tuple[NotificationDelivery, _DeliveryOutcome]:
     """`deliver` -- and again while its edit finds the message not free, for
     _EDIT_WAIT_SECONDS at most: the change before it is one call to
     Telegram, its lease far longer, and a person is looking at the message.
-    A removal not due within that time is not stood by: the place of the
-    lane is let go. Each call takes a slot of its own, so the pause holds
-    none. Anything that is not an edit comes back at once."""
+    Each call takes a slot of its own, so the pause holds none. Anything
+    that is not an edit comes back at once.
+
+    THE LANE DOES NOT WAIT FOR IT (FIX-C2). The pause holds a place of the
+    lane (LANE_JOBS), so only the first attempt of an edit stands by --
+    `first`, one that comes back from a wait does not --, only while there is
+    something to wait for (_worth_standing_by), and one place of the lane is
+    never taken by those who stand: in a lane of one place nobody does."""
     loop = asyncio.get_running_loop()
     last = loop.time() + _EDIT_WAIT_SECONDS
-    while True:
-        delivery, outcome = await deliver()
-        left = last - loop.time()
-        if (
-            outcome.wait is None
-            or left <= 0
-            or not (
-                outcome.wait.busy
-                or outcome.wait.until <= datetime.now(UTC) + timedelta(seconds=left)
-            )
-        ):
-            return delivery, outcome
-        await asyncio.sleep(min(_EDIT_ASK_SECONDS, left))
+    delivery, outcome = await deliver()
+    if (
+        outcome.wait is None or not first
+        or _STANDING[lane] >= LANE_JOBS[lane] - 1
+    ):
+        return delivery, outcome
+    _STANDING[lane] += 1
+    try:
+        while outcome.wait is not None:
+            left = last - loop.time()
+            if left <= 0 or not _worth_standing_by(outcome.wait, left):
+                break
+            await asyncio.sleep(min(_EDIT_ASK_SECONDS, left))
+            delivery, outcome = await deliver()
+    finally:
+        _STANDING[lane] -= 1
+    return delivery, outcome
 
 
 async def _deliver_single(
@@ -2385,7 +2428,10 @@ async def _deliver_single(
     before the call): overtaken by a later edit, or told to wait, it does
     not reach the channel and leaves no answer in the journal. A message
     taken is given back with the answer (record_channel_answer) -- in the
-    session the answer has anyway, so the slot holds one at a time.
+    session the answer has anyway, so the slot holds one at a time. An edit
+    comms refuses itself (MessageGoneError, not `asked`) fails with its
+    class, and has no answer to journal either: its message is given back
+    alone.
     """
     llm_answer: LLMAnswer | None = None
     message: TelegramMessage | None = None
@@ -2438,7 +2484,9 @@ async def _deliver_single(
             elif "edit_of" in telegram:
                 assert isinstance(recipient, Recipient)
                 if held is None:
-                    raise MessageGoneError("comms no longer remembers the message")
+                    raise MessageGoneError(
+                        "comms no longer remembers the message", asked=False,
+                    )
                 success = await asyncio.wait_for(
                     cast(MessageChannel, formatter).deliver_edit(
                         notification, delivery, recipient, held,
@@ -2497,6 +2545,10 @@ async def _deliver_single(
                 failure_class=failure_class,
                 error=journal.answer_text(answer, exc),
             )
+            if isinstance(exc, MessageGoneError) and not exc.asked:
+                if held is not None:
+                    await give_back(held)
+                return delivery, outcome
         except RateLimitedError as exc:
             # Deliberately no log here: whether this becomes a deferral
             # or degrades to a transient failure is decided in the

@@ -245,7 +245,11 @@ class PathItem(BaseModel):
         description="A delivery's wait, or the job's own behind the "
         "pipeline's gate (`pipeline_retry`).",
     )
-    wait_until: str | None
+    wait_until: str | None = Field(
+        description="Until when, as it stood when the wait began. An edit "
+        "waiting for its Telegram message (`message_queue`) has one row for "
+        "the whole wait; the time of now is the delivery's `next_retry_at`.",
+    )
     failure_class: FailureClass | None
     category: str | None
     error: str | None

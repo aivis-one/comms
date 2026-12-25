@@ -51,7 +51,10 @@
 # NOBODY WAKES IT: whoever frees the message would have to write the delivery
 # with the message held, while an attempt holds its delivery and asks for the
 # message in another session -- a cycle over two connections that Postgres
-# does not see. An edit is late by the rest of a lease at most.
+# does not see. So while the change before it is on its way, or the loop of
+# the removals will take the one that is due, the edit asks again soon after
+# that loop's own pause, and not at the end of the lease, which is far longer
+# than a call.
 #
 # KNOWN CEILING (the window of the channel's answer):
 #   1. Mechanics: a process that dies between Telegram's answer and the
@@ -107,8 +110,8 @@ from app.core.database import get_session_factory
 from app.telegram.models import TelegramMessage, TelegramMessageChange
 
 OVERDUE_SECONDS = 30.0
-"""How soon an edit asks again about a removal that is due and not taken:
-nobody knows when it will be."""
+"""How soon an edit asks again about a removal that is due and that nobody
+takes: the inbound is off."""
 
 TEXT = "text"
 """TelegramMessage.sent_as of a message without a file."""
@@ -255,6 +258,12 @@ async def settle_edit(
         .values(busy_until=None, **taken)
         .execution_options(synchronize_session=False)
     )
+
+
+async def give_back(claim: Claim) -> None:
+    """The message taken for an edit that was not sent, free again."""
+    async with get_session_factory()() as session, session.begin():
+        await settle_edit(session, claim, None)
 
 
 async def pressed_message(

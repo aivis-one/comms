@@ -10,7 +10,8 @@
 # mechanics -- the order, the cursor's time, who the person is -- are
 # app/inbound/feed.py; what the product relies on is the route's description
 # below (deploy/contract/openapi.json). The router exists only with the
-# option `telegram_inbound` on (app/main.py OPTION_ROUTERS).
+# option `telegram_inbound` and the channel `telegram` on (app/main.py
+# options_on).
 #
 # The files' are app/inbound/copies.py (the request) and
 # app/inbound/transfer.py (the worker's part).
@@ -199,9 +200,10 @@ _INBOUND = (
     "not in the feed; a press counts as an event, by the minute comms took "
     "it, and a `file_result` -- the end of a copy you asked for -- is not "
     "counted. A press after the first of a message sent with `one_shot` is no "
-    "event. A deleted recipient's events are gone with them. Be "
+    "event. A deleted recipient's events are gone with them, unless "
+    "another recipient has the same `telegram_id`. Be "
     "ready for a `kind` you do not know: pass over it. The route exists only "
-    "with the option `telegram_inbound` on. Reads only."
+    "with the options `telegram_inbound` and `telegram` both on. Reads only."
 )
 
 
@@ -299,7 +301,8 @@ def _state(copy: InboundCopy) -> dict[str, Any]:
         "link -- one signed anew included -- 409 `conflict`: repeat a request "
         "with the very same body, and take a new key for a new link. 404 "
         "`not_found`: comms does not know the file -- its 30 days are over, "
-        "or its person was deleted. 422 `validation`: the link is not on "
+        "or its person was deleted and no other recipient has their "
+        "`telegram_id`. 422 `validation`: the link is not on "
         "INBOUND_STORAGE_ADDRESS, or a field is not in its bounds."
     ),
 )
@@ -322,7 +325,8 @@ async def copy_file(session: DbSession, request: FileCopyIn) -> dict[str, Any]:
 @router.get("/files", response_model=FileCopyState, description=(
     "How the copy asked for under the key stands. The key is a query "
     "parameter, percent-encoded. 404 `not_found`: no such key, or its 30 days "
-    "are over, or the file's person was deleted. Reads only."
+    "are over, or the file's person was deleted and no other recipient has "
+    "their `telegram_id`. Reads only."
 ))
 async def read_file_copy(
     key: str = Query(min_length=1, max_length=MAX_IDEMPOTENCY_KEY_LEN),

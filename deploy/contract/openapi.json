@@ -2354,6 +2354,7 @@
                 "type": "null"
               }
             ],
+            "description": "Until when, as it stood when the wait began. An edit waiting for its Telegram message (`message_queue`) has one row for the whole wait; the time of now is the delivery's `next_retry_at`.",
             "title": "Wait Until"
           }
         },
@@ -4402,7 +4403,7 @@
     },
     "/api/v1/inbound": {
       "get": {
-        "description": "What people sent the instance's Telegram bot in private chats, in the order it came: a person's `start` is before their `file`. Without a cursor the feed starts at the beginning of what comms keeps -- 7 days; the same cursor answers the same events. Read on until `items` is empty; then follow the stream `comms:events:inbound` (deploy/contract/inbound-push.schema.json) or ask again later. 410 `cursor_expired`: the cursor was read almost 7 days ago or more, and some events after it may be deleted -- start again without a cursor (every read, an empty one too, refreshes the cursor). 422 `validation`: a limit out of its bounds, or a cursor malformed, of another listing or from the future. Over 30 events of one person in one minute the rest are not in the feed; a press counts as an event, by the minute comms took it, and a `file_result` -- the end of a copy you asked for -- is not counted. A press after the first of a message sent with `one_shot` is no event. A deleted recipient's events are gone with them. Be ready for a `kind` you do not know: pass over it. The route exists only with the option `telegram_inbound` on. Reads only.",
+        "description": "What people sent the instance's Telegram bot in private chats, in the order it came: a person's `start` is before their `file`. Without a cursor the feed starts at the beginning of what comms keeps -- 7 days; the same cursor answers the same events. Read on until `items` is empty; then follow the stream `comms:events:inbound` (deploy/contract/inbound-push.schema.json) or ask again later. 410 `cursor_expired`: the cursor was read almost 7 days ago or more, and some events after it may be deleted -- start again without a cursor (every read, an empty one too, refreshes the cursor). 422 `validation`: a limit out of its bounds, or a cursor malformed, of another listing or from the future. Over 30 events of one person in one minute the rest are not in the feed; a press counts as an event, by the minute comms took it, and a `file_result` -- the end of a copy you asked for -- is not counted. A press after the first of a message sent with `one_shot` is no event. A deleted recipient's events are gone with them, unless another recipient has the same `telegram_id`. Be ready for a `kind` you do not know: pass over it. The route exists only with the options `telegram_inbound` and `telegram` both on. Reads only.",
         "operationId": "read_inbound_api_v1_inbound_get",
         "parameters": [
           {
@@ -4458,7 +4459,7 @@
     },
     "/api/v1/inbound/files": {
       "get": {
-        "description": "How the copy asked for under the key stands. The key is a query parameter, percent-encoded. 404 `not_found`: no such key, or its 30 days are over, or the file's person was deleted. Reads only.",
+        "description": "How the copy asked for under the key stands. The key is a query parameter, percent-encoded. 404 `not_found`: no such key, or its 30 days are over, or the file's person was deleted and no other recipient has their `telegram_id`. Reads only.",
         "operationId": "read_file_copy_api_v1_inbound_files_get",
         "parameters": [
           {
@@ -4495,7 +4496,7 @@
         ]
       },
       "post": {
-        "description": "Copy a person's file from Telegram into your storage: comms PUTs it by your link, with Content-Length and Content-Type (the event's `mime_type`, or application/octet-stream) and no other header. 202: taken; the end comes as one `file_result` in the feed and stands under the key for 30 days (GET /api/v1/inbound/files). A failure that may pass is tried six times over about ten minutes, longer when the servers are slow to answer: let the link live at least 15, and let it take the same object twice -- a worker restarted in the middle PUTs it again.\n\nThe same key with the same `file` and `put_url` is the same request: its state now, nothing copied twice. With another file or another link -- one signed anew included -- 409 `conflict`: repeat a request with the very same body, and take a new key for a new link. 404 `not_found`: comms does not know the file -- its 30 days are over, or its person was deleted. 422 `validation`: the link is not on INBOUND_STORAGE_ADDRESS, or a field is not in its bounds.",
+        "description": "Copy a person's file from Telegram into your storage: comms PUTs it by your link, with Content-Length and Content-Type (the event's `mime_type`, or application/octet-stream) and no other header. 202: taken; the end comes as one `file_result` in the feed and stands under the key for 30 days (GET /api/v1/inbound/files). A failure that may pass is tried six times over about ten minutes, longer when the servers are slow to answer: let the link live at least 15, and let it take the same object twice -- a worker restarted in the middle PUTs it again.\n\nThe same key with the same `file` and `put_url` is the same request: its state now, nothing copied twice. With another file or another link -- one signed anew included -- 409 `conflict`: repeat a request with the very same body, and take a new key for a new link. 404 `not_found`: comms does not know the file -- its 30 days are over, or its person was deleted and no other recipient has their `telegram_id`. 422 `validation`: the link is not on INBOUND_STORAGE_ADDRESS, or a field is not in its bounds.",
         "operationId": "copy_file_api_v1_inbound_files_post",
         "requestBody": {
           "content": {

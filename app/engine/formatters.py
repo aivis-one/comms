@@ -161,8 +161,14 @@ class MessageRejectedError(PermanentDeliveryError):
 
 class MessageGoneError(PermanentDeliveryError):
     """The Telegram message an edit is for is not there to be edited
-    (TI-5): deleted, forgotten by comms, or another bot's. A new message
-    goes."""
+    (TI-5): deleted, forgotten by comms, another bot's, or in another chat
+    than the person's. A new message goes. `asked` -- whether Telegram said
+    so: a refusal comms came to itself, no call made, is no answer of the
+    channel (app/engine/service.py _deliver_single)."""
+
+    def __init__(self, reason: str, *, asked: bool = True) -> None:
+        super().__init__(reason)
+        self.asked = asked
 
 
 class NoAddressError(PermanentDeliveryError):
@@ -909,10 +915,14 @@ class TelegramFormatter:
         the letter."""
         if claim.place.bot_id != self._bot.id:
             # Not asked: this bot has a message of its own by that number.
-            raise MessageGoneError("the message was sent by another bot")
+            raise MessageGoneError(
+                "the message was sent by another bot", asked=False,
+            )
         chat_id = _telegram_chat(recipient.telegram_id)
         if chat_id is not None and chat_id != claim.place.chat_id:
-            raise MessageGoneError("the message is in another chat than theirs")
+            raise MessageGoneError(
+                "the message is in another chat than theirs", asked=False,
+            )
         text = claim.sent_as == TEXT
         letter = self._letter(
             notification, recipient,
