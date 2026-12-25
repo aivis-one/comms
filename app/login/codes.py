@@ -147,7 +147,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.addresses import client_address_key
 from app.core.config import settings
-from app.core.database import get_session_factory
+from app.core.database import get_session_factory, purge_rows
 from app.login.attempts import state_fingerprint
 from app.login.models import Surface
 
@@ -621,18 +621,14 @@ async def check_code(
 _PURGE = text(
     "DELETE FROM login_codes WHERE attempt_hash = ANY(ARRAY("
     " SELECT attempt_hash FROM login_codes WHERE created_at < now() - :keep"
-    " FOR UPDATE SKIP LOCKED))"
+    " LIMIT :batch FOR UPDATE SKIP LOCKED))"
 ).bindparams(bindparam("keep", CODE_KEEP, type_=Interval()))
 
 
 async def purge_login_codes() -> int:
-    """Delete every attempt older than CODE_KEEP that nobody holds; how
-    many. One statement over ix_login_codes_created_at, committed. A row
-    held -- comms-auth's role may hold its own as long as it likes, and by
-    a mark one of the product's -- is passed by, not waited for: it goes
-    with a later purge, the others now."""
-    async with get_session_factory()() as session:
-        result = await session.execute(_PURGE)
-        await session.commit()
-    count: int = result.rowcount  # type: ignore[attr-defined]
-    return count
+    """Delete every attempt older than CODE_KEEP that nobody holds, over
+    ix_login_codes_created_at, a batch a transaction (app/core/database.py
+    purge_in_batches); how many. A row held -- comms-auth's role may hold its
+    own as long as it likes, and by a mark one of the product's -- is passed
+    by, not waited for: it goes with a later purge, the others now."""
+    return await purge_rows(_PURGE)

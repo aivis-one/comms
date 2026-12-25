@@ -14,14 +14,26 @@ the foreign key's cascade of a deleted connection waiting to
 statement_timeout, 30 s a pass; and a purge of `key IN (SELECT ... SKIP
 LOCKED)` ran its subquery anew for every row under some statistics.
 
+FIX-G: a tail of more rows than one statement deletes in two seconds was
+never deleted; the purges of the sign-in's attempts had no brief limits at
+all; the connections whose tokens are held came back in every purge, and
+none behind them went.
+
 Mutations (one run, each red here):
   M1  the brief wait not set            M7  the tokens left to the cascade
   M2  the mark not moved at 55P03       M8  the tokens' SKIP LOCKED off
   M3  the mark moved at any failure     M9  a connection deleted with tokens
-  M4  SKIP LOCKED off, of each of five  M10 the statement's limit not set
-  M5  the brief wait not asked for, by  M11 the mark not moved at 57014
-      each of six                       M12 the line without its SQLSTATE,
-  M6  IN for ANY(ARRAY), of each purge      tables; the count never reset
+  M4  SKIP LOCKED off, of each of five M10 the statement's limit not set
+  M5  the brief wait not asked for      M11 the mark not moved at 57014
+  M6  IN for ANY(ARRAY), of each purge  M12 the line without its SQLSTATE,
+  M13 LIMIT off, of each of nine            tables; the count never reset
+  M14 no budget; one batch, no loop     M18 the mark moved with rows left
+  M15 one transaction for all           M19 no line of a tail; one at every
+  M16 the connections not after the         pass; its count wrong
+      last id; past a full batch of     M20 the sign-in's purges not
+      tokens                                of_the_door
+  M17 NOT EXISTS, or `= c.id LIMIT 1`,
+      in the deletion; `= ANY(ids)`
 """
 
 import asyncio
@@ -43,6 +55,7 @@ from app.core.auth_role import ROLE
 from app.core.config import settings
 from app.core.database import (
     ProcessRole,
+    PurgeBehindError,
     get_session_factory,
     refused_by_limit,
     set_process_role,
@@ -109,6 +122,10 @@ _PURGES: dict[str, Callable[[], Awaitable[int]]] = {
     "oauth_refresh_tokens": purge_refresh_tokens,
     "oauth_connections": purge_connections,
 }
+_LOGIN: dict[str, Callable[[], Awaitable[int]]] = {
+    "login_attempts": purge_login_attempts,
+    "login_codes": purge_login_codes,
+}
 _NAMES = {
     "purge_client_documents", "purge_authorization_requests", "purge_sessions",
     "purge_codes", "purge_refresh_tokens", "purge_connections",
@@ -121,9 +138,11 @@ def _reset() -> None:
         worker.reset_document_purge_gate, worker.reset_request_purge_gate,
         worker.reset_session_purge_gate, worker.reset_code_purge_gate,
         worker.reset_token_purge_gate, worker.reset_connection_purge_gate,
+        worker.reset_login_purge_gate, worker.reset_login_code_purge_gate,
     ):
         reset()
     worker._door_refusals.clear()
+    worker._door_behind.clear()
 
 
 @pytest.fixture(autouse=True)
@@ -446,7 +465,7 @@ async def test_a_token_handed_over_holds_no_pass() -> None:
             await running
     assert await _left() == ([_HELD], ["a"])
     async with _the_worker():
-        assert await purge_connections() == 1
+        assert await purge_connections() == 2  # it and its token
     assert await _left() == ([], [])
 
 
@@ -459,7 +478,7 @@ async def test_a_connection_held_keeps_its_tokens() -> None:
             "SELECT 1 FROM oauth_connections WHERE id = :id FOR NO KEY UPDATE"
         ), {"id": _HELD})
         async with _the_worker():
-            assert await purge_connections() == 2
+            assert await purge_connections() == 4  # two, and two tokens
         assert await _left() == ([_HELD], ["a", "b"])
 
 
@@ -500,6 +519,22 @@ _FLOOD = {
 }
 
 
+# The longest tail here is some twenty batches, and a call takes one at least.
+_CALLS = 40
+
+
+async def _drained(purge: Callable[[], Awaitable[int]]) -> int:
+    """The purge again and again, as the passes run it, to the end of its
+    tail; how many rows."""
+    rows = 0
+    for _ in range(_CALLS):
+        try:
+            return rows + await purge()
+        except PurgeBehindError as tail:
+            rows += tail.rows
+    pytest.fail(f"the tail is not gone after {_CALLS} calls; {rows} rows said deleted")
+
+
 @pytest.mark.parametrize("table", list(_FLOOD))
 async def test_many_rows_under_the_statistics_of_few(table: str) -> None:
     """The statistics autovacuum leaves when it analyzes the table while a
@@ -515,11 +550,257 @@ async def test_many_rows_under_the_statistics_of_few(table: str) -> None:
         "SELECT relpages, reltuples FROM pg_class WHERE relname = :t", t=table,
     ))[0]
     assert pages > 100 and rows == 0
-    purge = {
-        **_PURGES, "login_codes": purge_login_codes,
-        "login_attempts": purge_login_attempts,
-    }[table]
     async with _the_worker():
         begun = time.monotonic()
-        assert await purge() == _MANY
+        assert await _drained({**_PURGES, **_LOGIN}[table]) == _MANY
         assert time.monotonic() - begun < _BRIEF
+
+
+async def test_the_deletion_under_the_statistics_of_few() -> None:
+    """The same statistics, connections revoked long ago with their tokens:
+    each looks up its own tokens, not every token there is."""
+    person = await _person()
+    async with owner_session_factory()() as writer:
+        await writer.execute(text(
+            "WITH c AS (INSERT INTO oauth_connections (id, recipient_id,"
+            " client_id, scopes, created_at, revoked_at) SELECT"
+            " gen_random_uuid(), :r, 'https://c', ARRAY['s'],"
+            " now() - interval '32 days', now() - interval '31 days'"
+            " FROM generate_series(1, 20000) RETURNING id)"
+            " INSERT INTO oauth_refresh_tokens (key_hash, connection_id,"
+            " created_at, expires_at) SELECT encode(sha256(convert_to("
+            "c.id::text || i, 'UTF8')), 'hex'), c.id, now() - interval '1 day',"
+            " now() + interval '29 days' FROM c, generate_series(1, 2) i"
+        ), {"r": person})
+        for table in ("oauth_connections", "oauth_refresh_tokens"):
+            await _own(f"ANALYZE {table}")
+        await writer.commit()
+    async with _the_worker():
+        begun = time.monotonic()
+        assert await _drained(purge_connections) == 60_000
+        assert time.monotonic() - begun < 10
+    assert await _left() == ([], [])
+
+
+async def test_the_deletion_under_the_statistics_of_one_holder() -> None:
+    """The statistics of a table whose tokens are all one connection's: each
+    of the others, made after, still looks up its own by the index -- in more
+    batches than the five after which Postgres plans a prepared statement
+    once for all its values."""
+    person = await _person()
+    await _own(
+        "WITH c AS (INSERT INTO oauth_connections (id, recipient_id, client_id,"
+        " scopes, created_at) VALUES (:id, :r, 'https://c', ARRAY['s'],"
+        " now() - interval '1 day') RETURNING id)"
+        " INSERT INTO oauth_refresh_tokens (key_hash, connection_id, created_at,"
+        " expires_at) SELECT encode(sha256(convert_to(i::text, 'UTF8')), 'hex'),"
+        " c.id, now() - interval '1 day', now() + interval '29 days'"
+        " FROM c, generate_series(1, 100000) i", id=_HELD, r=person,
+    )
+    await _own("ANALYZE oauth_refresh_tokens")
+    await _own(
+        "WITH c AS (INSERT INTO oauth_connections (id, recipient_id, client_id,"
+        " scopes, created_at, revoked_at) SELECT gen_random_uuid(), :r,"
+        " 'https://c', ARRAY['s'], now() - interval '32 days',"
+        " now() - interval '31 days' FROM generate_series(1, 100000) RETURNING id)"
+        " INSERT INTO oauth_refresh_tokens (key_hash, connection_id, created_at,"
+        " expires_at) SELECT encode(sha256(convert_to(id::text, 'UTF8')), 'hex'),"
+        " id, now() - interval '1 day', now() + interval '29 days' FROM c",
+        r=person,
+    )
+    async with _the_worker():
+        assert await _drained(purge_connections) == 200_000
+    assert (await _left())[0] == [_HELD]
+
+
+# ---------------------------------------------------------------------------
+# a tail longer than a batch, and than the time of a purge (FIX-G)
+# ---------------------------------------------------------------------------
+
+_EIGHT = {**_PURGES, **_LOGIN}
+_BATCH = 2
+# Seconds for all the batches of these tests.
+_ENOUGH = 5
+
+
+def _batches(monkeypatch: pytest.MonkeyPatch, budget: float) -> None:
+    monkeypatch.setattr(database, "PURGE_BATCH", _BATCH)
+    monkeypatch.setattr(database, "PURGE_BUDGET_SECONDS", budget)
+
+
+async def _rows_past(table: str, count: int) -> None:
+    statement = _FLOOD[table].replace(str(_MANY), str(count))
+    await _own(statement, **({"r": await _person()} if ":r" in statement else {}))
+
+
+@pytest.mark.parametrize("table", list(_EIGHT))
+async def test_a_tail_goes_batch_by_batch(
+    monkeypatch: pytest.MonkeyPatch, table: str,
+) -> None:
+    """Out of time after every batch: each purge takes one, committed, says
+    that more are left, and the last ends the tail."""
+    _batches(monkeypatch, 0)
+    await _rows_past(table, 5)
+    past = "revoked_at IS NULL" if table == "oauth_connections" else "true"
+
+    async def left() -> int:
+        return int((await _own(f"SELECT count(*) FROM {table} WHERE {past}"))[0][0])
+
+    async with _the_worker():
+        for remain in (3, 1):
+            with pytest.raises(PurgeBehindError) as tail:
+                await _EIGHT[table]()
+            assert tail.value.rows == _BATCH
+            assert await left() == remain
+        assert await _EIGHT[table]() == 1
+        assert await left() == 0
+
+
+@pytest.mark.parametrize("table", list(_EIGHT))
+@pytest.mark.parametrize("count", [4, 5])
+async def test_a_tail_within_the_time_goes_at_once(
+    monkeypatch: pytest.MonkeyPatch, table: str, count: int,
+) -> None:
+    """Batches to the end -- full ones, too, whose end only an empty one
+    tells."""
+    _batches(monkeypatch, _ENOUGH)
+    await _rows_past(table, count)
+    async with _the_worker():
+        assert await _EIGHT[table]() == count
+        assert await _EIGHT[table]() == 0
+
+
+@pytest.mark.parametrize("table", list(_LOGIN))
+async def test_a_sign_in_table_locked_is_waited_for_briefly(table: str) -> None:
+    """The role may not lock these as a whole; the owner here does."""
+    async with owner_session_factory()() as holder:
+        await holder.execute(text(f"LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE"))
+        async with _the_worker():
+            begun = time.monotonic()
+            with capture_logs() as logs:
+                await worker.run_maintenance_pass()
+                await worker.run_maintenance_pass()
+            assert time.monotonic() - begun < _BRIEF
+    name = {"login_attempts": "login_purge", "login_codes": "login_code_purge"}[table]
+    assert [
+        tuple(entry.get(key) for key in _LINE) for entry in logs
+        if entry["log_level"] == "error"
+    ] == [("door_purge_refused", name, [table], "55P03", 1)]
+
+
+async def _connections(*ids: int) -> None:
+    """Connections revoked 31 days ago, without tokens."""
+    await _own(
+        "INSERT INTO oauth_connections (id, recipient_id, client_id, scopes,"
+        " created_at, revoked_at) SELECT id, :r, 'https://c', ARRAY['s'],"
+        " now() - interval '32 days', now() - interval '31 days'"
+        " FROM unnest(CAST(:ids AS uuid[])) id",
+        r=await _person(), ids=[UUID(int=i) for i in ids],
+    )
+
+
+async def _tokens(connection: int, keys: str) -> None:
+    await _own(
+        "INSERT INTO oauth_refresh_tokens (key_hash, connection_id, created_at,"
+        " expires_at) SELECT repeat(k, 64), :c, now() - interval '1 day',"
+        " now() + interval '29 days' FROM unnest(string_to_array(:keys, NULL)) k",
+        c=UUID(int=connection), keys=keys,
+    )
+
+
+async def test_the_held_do_not_hide_the_ones_behind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A batch and more of connections whose tokens the role holds, first by
+    id: the ones behind them go in the same purge."""
+    _batches(monkeypatch, _ENOUGH)
+    await _connections(5, 4, 3, 2, 1)
+    for connection, key in ((1, "a"), (2, "b"), (3, "c")):
+        await _tokens(connection, key)
+    async with _the_role() as holder:
+        await holder.execute(text("SELECT 1 FROM oauth_refresh_tokens FOR KEY SHARE"))
+        async with _the_worker():
+            assert await asyncio.wait_for(purge_connections(), 5) == 2
+        assert await _left() == ([UUID(int=i) for i in (1, 2, 3)], ["a", "b", "c"])
+
+
+@pytest.mark.parametrize("budget", [0, _ENOUGH])
+async def test_a_connection_of_many_tokens(
+    monkeypatch: pytest.MonkeyPatch, budget: float,
+) -> None:
+    """More tokens than a batch, and one behind it: a batch of tokens a
+    transaction, no more, the connection with the last of them."""
+    _batches(monkeypatch, budget)
+    await _connections(1, 2, 3)
+    await _tokens(1, "abcde")
+    async with _the_worker():
+        if budget:
+            assert await purge_connections() == 8
+        else:
+            seen = []
+            for _ in range(2):
+                with pytest.raises(PurgeBehindError):
+                    await purge_connections()
+                connections, tokens = await _left()
+                seen.append((len(connections), len(tokens)))
+            # The one taken beside it has no token, and goes at once.
+            assert seen == [(2, 3), (1, 1)]
+            assert await _drained(purge_connections) == 2
+    assert await _left() == ([], [])
+
+
+async def test_a_tail_of_the_mark_stops_no_deletion(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Both behind, both go on: a batch each, one PurgeBehindError."""
+    _batches(monkeypatch, 0)
+    await _rows_past("oauth_connections", 5)
+    await _connections(1, 2, 3)
+    async with _the_worker():
+        with pytest.raises(PurgeBehindError) as tail:
+            await purge_connections()
+        assert tail.value.rows == 2 * _BATCH
+        assert await _drained(purge_connections) == 4
+    assert await _count("oauth_connections") == 5
+    assert await _own("SELECT 1 FROM oauth_connections WHERE revoked_at IS NULL") == []
+
+
+@pytest.mark.parametrize("table", ["oauth_sessions", "login_codes"])
+async def test_a_tail_goes_on_at_the_next_pass(
+    monkeypatch: pytest.MonkeyPatch, table: str,
+) -> None:
+    """The mark stays while rows are left: the next pass goes on, and what is
+    overdue expires in each. One line an hour, with what was deleted since the
+    one before; the tail gone, the purge waits for its hour, and says nothing."""
+    _batches(monkeypatch, 0)
+    await _rows_past(table, 11)
+    name = {"oauth_sessions": "session_purge", "login_codes": "login_code_purge"}[table]
+
+    async def one_pass(key: str) -> list[dict[str, Any]]:
+        await _own(_OVERDUE, key=key)
+        with capture_logs() as logs:
+            await worker.run_maintenance_pass()
+        assert await _own(
+            "SELECT status FROM notifications WHERE idempotency_key = :key", key=key,
+        ) == [("expired",)]
+        return [entry for entry in logs if entry["log_level"] in ("warning", "error")]
+
+    line = {
+        "event": "door_purge_behind", "log_level": "warning",
+        "maintenance_pass": name, "tables": [table],
+    }
+    async with _the_worker():
+        assert await one_pass("1") == [{**line, "deleted": 2}]
+        assert await one_pass("2") == []
+        assert await one_pass("3") == []
+        said_at, rows = worker._door_behind[name]
+        worker._door_behind[name] = (said_at - 3601, rows)  # an hour passed
+        assert await one_pass("4") == [{**line, "deleted": 6}]
+        assert await _count(table) == 3
+        assert await one_pass("5") == []
+        assert await _count(table) == 1
+        assert await one_pass("6") == []
+        assert await _count(table) == 0
+        await _rows_past(table, 1)
+        assert await one_pass("7") == []
+        assert await _count(table) == 1

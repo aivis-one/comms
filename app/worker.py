@@ -104,6 +104,7 @@ from app.core import liveness
 from app.core.config import settings
 from app.core.database import (
     ProcessRole,
+    PurgeBehindError,
     dispose_engine,
     refused_by_limit,
     set_attempt_hold,
@@ -178,6 +179,10 @@ _last_inbound_purge_at: float | None = None
 # The purges of the door's tables refused by their brief limits, by name:
 # how many times in a row (_isolated).
 _door_refusals: dict[str, int] = {}
+# The purges behind (door_purge_behind, _isolated), by name: when the last
+# line was logged, and the rows deleted since.
+BEHIND_LINE_SECONDS = 3600
+_door_behind: dict[str, tuple[float, int]] = {}
 
 
 def reset_retention_gate() -> None:
@@ -304,8 +309,9 @@ async def run_maintenance_pass() -> int:
     # a failed engine maintenance raised out of the cycle and took the
     # close notices, retention and auto-close with it. A slow pass's
     # cadence mark moves only after it SUCCEEDED, so a failed one runs
-    # again next cycle instead of a whole interval later. But for the six
-    # purges of the door's tables ended by their brief limits (_isolated).
+    # again next cycle instead of a whole interval later. But for the eight
+    # purges of the sign-in's and the door's tables ended by their brief
+    # limits; one with rows left runs again next cycle too (_isolated).
     done = 0
     engine_done = await _isolated("engine_maintenance", run_engine_maintenance)
     done += engine_done or 0
@@ -342,7 +348,9 @@ async def run_maintenance_pass() -> int:
     # notification retention and whether `login` is on -- an attempt is
     # kept 24 hours by the contract, and the rows of a time the option
     # was on must go after it is switched off. Off, it is one DELETE over
-    # an empty index an interval.
+    # an empty index an interval. In batches, as every purge of the tables
+    # comms-auth's role writes, below too (app/core/database.py
+    # purge_in_batches).
     now = time.monotonic()
     due = (
         _last_login_purge_at is None
@@ -350,6 +358,7 @@ async def run_maintenance_pass() -> int:
     )
     if due and await _isolated(
         "login_purge", purge_login_attempts,
+        of_the_door=("login_attempts",),
     ) is not None:
         _last_login_purge_at = now
 
@@ -363,6 +372,7 @@ async def run_maintenance_pass() -> int:
     )
     if due and await _isolated(
         "login_code_purge", purge_login_codes,
+        of_the_door=("login_codes",),
     ) is not None:
         _last_login_code_purge_at = now
 
@@ -494,20 +504,31 @@ async def _isolated(
     raised -- logged here with its class and place (TX-3). Each starts
     with a step of the maintenance loop (LIVENESS, the header).
 
-    of_the_door: the tables of a purge comms-auth's role may lock as a whole
-    (app/core/auth_role.py). A purge its brief limits ended (app/core/
+    of_the_door: the tables of a purge comms-auth's role writes (app/core/
+    auth_role.py). A purge its brief limits ended (app/core/
     database.py wait_briefly_for_locks) counts as a pass of nothing: the
     cadence mark moves, and the purge tries again an interval later -- tried
     every cycle, it held up expiry, close notices and retention for as long
     as a door broken into held the table. What it left is past its time and
     opens nothing. It is said by a line of its own, door_purge_refused: the
     tables, the SQLSTATE (55P03, a table held; 57014, too long -- held on
-    and off, or too many rows), and how many times in a row -- hours, at a
-    try an hour. Any other failure is a defect: said as every pass's, run
-    again next cycle."""
+    and off, or a plan gone wrong; also a statement cancelled from outside,
+    pg_cancel_backend), and how many times in a row -- hours, at a try an
+    hour. Any other failure is a defect: said as every pass's, run again next
+    cycle.
+
+    A purge out of its time with rows left (PurgeBehindError) is None, too: the
+    mark stays, the next cycle goes on. door_purge_behind says it, at the
+    first such pass and once an hour while they go on: the tables, and the
+    rows deleted since the line before -- a tail that does not end is a table
+    written faster than it is purged."""
     liveness.step()
     try:
         done = await run()
+    except PurgeBehindError as tail:
+        _door_refusals.pop(name, None)
+        _say_behind(name, of_the_door, tail.rows)
+        return None
     except Exception as exc:
         sqlstate = refused_by_limit(exc) if of_the_door else None
         if sqlstate is not None:
@@ -528,7 +549,29 @@ async def _isolated(
         )
         return None
     _door_refusals.pop(name, None)
+    if name in _door_behind:
+        said_at, rows = _door_behind[name]
+        if time.monotonic() - said_at < BEHIND_LINE_SECONDS:
+            _door_behind[name] = (said_at, rows + done)
+        else:
+            del _door_behind[name]
     return done
+
+
+def _say_behind(name: str, tables: tuple[str, ...], rows: int) -> None:
+    """door_purge_behind, once an hour for a purge (_isolated)."""
+    now = time.monotonic()
+    said_at, before = _door_behind.get(name, (None, 0))
+    if said_at is not None and now - said_at < BEHIND_LINE_SECONDS:
+        _door_behind[name] = (said_at, before + rows)
+        return
+    logger.warning(
+        "door_purge_behind",
+        maintenance_pass=name,
+        tables=list(tables),
+        deleted=before + rows,
+    )
+    _door_behind[name] = (now, 0)
 
 
 def lane_step_bound(lane: Lane) -> float:

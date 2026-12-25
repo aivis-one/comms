@@ -96,10 +96,10 @@
 #                     the exchange waits for the person (app/forgetting.py)
 #                     -- then their connections FOR UPDATE, by id, then
 #                     their tokens (the cascade of the DELETE);
-#   the worker        one statement, one table at a time: the dead codes,
+#   the worker        a batch a transaction, of one table: the dead codes,
 #                     the dead tokens; the connections without a live
 #                     token marked revoked; the ones revoked 30 days ago
-#                     FOR UPDATE, then their tokens, then those of them left
+#                     FOR UPDATE, by id, then their tokens, then those left
 #                     without one deleted (app/oauth/connections.py).
 #                     The tokens and the connections it takes FOR ...
 #                     SKIP LOCKED: it waits for no row, passing by one held
@@ -140,7 +140,7 @@ from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audience.sync import recipient_roles
-from app.core.database import get_session_factory, wait_briefly_for_locks
+from app.core.database import get_session_factory, purge_rows
 from app.oauth.authorize import same_resource
 from app.oauth.keys import ACCESS_TOKEN_LIFETIME, sign_access_token
 from app.oauth.signin import fingerprint
@@ -497,18 +497,13 @@ async def revoke(*, token: str, client_id: str) -> bool:
 _PURGE = text(
     "DELETE FROM oauth_refresh_tokens WHERE key_hash = ANY(ARRAY("
     " SELECT key_hash FROM oauth_refresh_tokens WHERE expires_at <= now()"
-    " FOR UPDATE SKIP LOCKED))"
+    " LIMIT :batch FOR UPDATE SKIP LOCKED))"
 )
 
 
 async def purge_refresh_tokens() -> int:
     """The worker's purge (app/worker.py): the refresh tokens past their
-    time, used or not, in one statement, committed; how many. It passes by
-    a token another transaction holds -- the next pass takes it (the
-    header's order)."""
-    async with get_session_factory()() as session:
-        await wait_briefly_for_locks(session)
-        result = await session.execute(_PURGE)
-        await session.commit()
-    count: int = getattr(result, "rowcount", 0) or 0
-    return count
+    time, used or not, a batch a transaction (app/core/database.py
+    purge_in_batches); how many. It passes by a token another transaction
+    holds, and waits briefly for the table."""
+    return await purge_rows(_PURGE)

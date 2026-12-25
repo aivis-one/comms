@@ -52,7 +52,7 @@ from sqlalchemy import Interval, bindparam, func, insert, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import TELEGRAM_LOGIN_AUTHORIZE_URL
-from app.core.database import get_session_factory
+from app.core.database import get_session_factory, purge_rows
 from app.login.models import LoginAttempt, Surface
 
 # The terms of the contract (form of v4.2): constants of comms, not
@@ -228,16 +228,13 @@ async def take_attempt(state: str, *, surface: Surface) -> TakenAttempt | NotTak
 _PURGE = text(
     "DELETE FROM login_attempts WHERE state_hash = ANY(ARRAY("
     " SELECT state_hash FROM login_attempts WHERE created_at < now() - :keep"
-    " FOR UPDATE SKIP LOCKED))"
+    " LIMIT :batch FOR UPDATE SKIP LOCKED))"
 ).bindparams(bindparam("keep", ATTEMPT_KEEP, type_=Interval()))
 
 
 async def purge_login_attempts() -> int:
-    """Delete every attempt older than ATTEMPT_KEEP that nobody holds; how
-    many. One statement over ix_login_attempts_created_at, committed. A row
-    held is passed by, as app/login/codes.py purge_login_codes does."""
-    async with get_session_factory()() as session:
-        result = await session.execute(_PURGE)
-        await session.commit()
-    count: int = result.rowcount  # type: ignore[attr-defined]
-    return count
+    """Delete every attempt older than ATTEMPT_KEEP that nobody holds, over
+    ix_login_attempts_created_at, a batch a transaction (app/core/database.py
+    purge_in_batches); how many. A row held is passed by, as app/login/
+    codes.py purge_login_codes does."""
+    return await purge_rows(_PURGE)

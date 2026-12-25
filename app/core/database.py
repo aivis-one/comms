@@ -22,13 +22,14 @@
 import asyncio
 import errno
 import socket
+import time
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any
+from typing import Any, NamedTuple
 
 import structlog
-from sqlalchemy import text
+from sqlalchemy import TextClause, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import (
     DBAPIError,
@@ -326,26 +327,95 @@ def _role_set() -> ProcessRole:
 # empty table: analyzed after a big purge, or while a big insert was not yet
 # committed. 20 000 rows then took more than 40 s, not 0.04.
 
-# A purge of the door's tables: how long it waits for one lock, and how long
-# one of its statements may take in all.
+# A purge of the sign-in's and the door's tables: how long it waits for one
+# lock, and how long one of its statements may take in all.
 BRIEF_LOCK_WAIT_MS = 500
 BRIEF_STATEMENT_MS = 2000
+
+# It deletes PURGE_BATCH rows a transaction, until none is left or
+# PURGE_BUDGET_SECONDS have passed (purge_in_batches): in one statement, more
+# rows than BRIEF_STATEMENT_MS lets it delete were never deleted at all. A
+# batch is far from that limit -- half a second at the worst over 3 500 000
+# rows of login_codes, where one of 50 000 came to it.
+PURGE_BATCH = 10_000
+PURGE_BUDGET_SECONDS = 0.5
 
 
 async def wait_briefly_for_locks(session: AsyncSession) -> None:
     """Let this transaction's statements wait for a lock BRIEF_LOCK_WAIT_MS
     and no longer, 55P03 past it, and take BRIEF_STATEMENT_MS in all, 57014
     past it (refused_by_limit). For the worker's purges of the tables
-    comms-auth's role may lock as a whole (app/core/auth_role.py): they run
-    one after another in the maintenance pass, before the next pass's expiry
-    and retention. The first limit is one lock's, begun anew with each, so
+    comms-auth's role writes (app/core/auth_role.py): they run one after
+    another in the maintenance pass, before the next pass's expiry and
+    retention. The first limit is one lock's, begun anew with each, so
     their statements wait for no ROW (SKIP LOCKED); the second bounds what
-    is left -- locks of the table let go and taken again, more dead rows
-    than it can delete. SET LOCAL: the transaction's, gone at its end."""
+    is left -- locks of the table let go and taken again, a plan gone
+    wrong. SET LOCAL: the transaction's, gone at its end."""
     await session.execute(text(f"SET LOCAL lock_timeout = {BRIEF_LOCK_WAIT_MS}"))
     await session.execute(
         text(f"SET LOCAL statement_timeout = {BRIEF_STATEMENT_MS}"),
     )
+
+
+class Purged(NamedTuple):
+    """One batch of a purge: how many rows it deleted (or marked), and
+    whether another one may find more."""
+
+    rows: int
+    more: bool
+
+
+class PurgeBehindError(Exception):
+    """A purge out of its PURGE_BUDGET_SECONDS with rows left; `rows` it
+    deleted, committed. No failure: the next pass of maintenance goes on
+    (app/worker.py _isolated)."""
+
+    def __init__(self, rows: int) -> None:
+        super().__init__(f"{rows} rows deleted, more are left")
+        self.rows = rows
+
+
+def rows_of(result: Any) -> int:
+    """How many rows a statement touched."""
+    return getattr(result, "rowcount", 0) or 0
+
+
+async def purge_batch(
+    session: AsyncSession, statement: TextClause, batch: int,
+) -> Purged:
+    """`statement`, a DELETE or an UPDATE of `:batch` rows at most, in
+    `session`; fewer than that is all there was to take -- a row held is
+    not left to wait for."""
+    rows = rows_of(await session.execute(statement, {"batch": batch}))
+    return Purged(rows, more=rows >= batch)
+
+
+async def purge_in_batches(
+    run: Callable[[AsyncSession, int], Awaitable[Purged]],
+) -> int:
+    """Run `run` -- one batch, of the rows it is told at most -- each in a
+    transaction of its own under wait_briefly_for_locks, until it finds no
+    more; how many rows. PurgeBehindError when the time went first; what a
+    refusal by a limit ends, the batches before it keep."""
+    begun = time.monotonic()
+    rows = 0
+    while True:
+        async with get_session_factory()() as session:
+            await wait_briefly_for_locks(session)
+            done = await run(session, PURGE_BATCH)
+            await session.commit()
+        rows += done.rows
+        if not done.more:
+            return rows
+        if time.monotonic() - begun >= PURGE_BUDGET_SECONDS:
+            raise PurgeBehindError(rows)
+
+
+async def purge_rows(statement: TextClause) -> int:
+    """purge_in_batches of one statement (purge_batch)."""
+    async def run(session: AsyncSession, batch: int) -> Purged:
+        return await purge_batch(session, statement, batch)
+    return await purge_in_batches(run)
 
 
 async def wait_for_attempts(session: AsyncSession) -> None:

@@ -55,7 +55,7 @@
 # row (a random key; its foreign key takes KEY SHARE on the person's row,
 # which neither a snapshot's FOR NO KEY UPDATE nor the forgetting's update
 # of the tombstone -- no key changes -- waits for or makes wait); the purge
-# DELETEs the dead ones in one statement, SKIP LOCKED: it waits for no row.
+# DELETEs the dead ones in batches, SKIP LOCKED: it waits for no row.
 # No row is held while another is waited for.
 #
 # NOTHING OF A PERSON, A TOKEN OR A CODE is logged here or by the routes: a
@@ -74,7 +74,7 @@ from uuid import UUID
 from sqlalchemy import Interval, bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.database import get_session_factory, wait_briefly_for_locks
+from app.core.database import get_session_factory, purge_rows
 from app.login.codes import normalized
 
 SIGNIN_COOKIE = "__Host-comms_signin"
@@ -289,19 +289,15 @@ async def erase_sessions_of(session: AsyncSession, recipient_id: UUID) -> None:
 _PURGE = text(
     "DELETE FROM oauth_sessions WHERE key_hash = ANY(ARRAY("
     " SELECT key_hash FROM oauth_sessions WHERE expires_at <= now()"
-    " FOR UPDATE SKIP LOCKED))"
+    " LIMIT :batch FOR UPDATE SKIP LOCKED))"
 )
 # The worker's purge, every so often (app/worker.py).
 PURGE_INTERVAL_SECONDS = 3600
 
 
 async def purge_sessions() -> int:
-    """The worker's purge (app/worker.py): the dead sessions, in one
-    statement, committed; how many. It passes by a row another transaction
-    holds, and waits briefly for the table (wait_briefly_for_locks)."""
-    async with get_session_factory()() as session:
-        await wait_briefly_for_locks(session)
-        result = await session.execute(_PURGE)
-        await session.commit()
-    count: int = getattr(result, "rowcount", 0) or 0
-    return count
+    """The worker's purge (app/worker.py): the dead sessions, a batch
+    a transaction (app/core/database.py purge_in_batches); how many. It
+    passes by a row another transaction holds, and waits briefly for the
+    table."""
+    return await purge_rows(_PURGE)

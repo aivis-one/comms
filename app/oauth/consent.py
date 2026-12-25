@@ -41,7 +41,7 @@
 # session's row (the DELETE), then the person's row in KEY SHARE (the code's
 # foreign key). The others who hold these rows: a second decision of the same
 # session -- it waits on the request's row, then finds it gone and touches
-# nothing more; the worker's purges -- one statement each, each of one table
+# nothing more; the worker's purges -- a batch a transaction, each of one table
 # (requests, sessions, codes), waiting for no row (SKIP LOCKED);
 # a snapshot of the person -- FOR NO KEY UPDATE of its row, which KEY SHARE
 # neither waits for nor makes wait; the forgetting of the person -- FOR
@@ -71,7 +71,7 @@ from sqlalchemy import Interval, bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audience.sync import recipient_roles
-from app.core.database import get_session_factory, wait_briefly_for_locks
+from app.core.database import get_session_factory, purge_rows
 from app.oauth.authorize import with_query
 from app.oauth.signin import fingerprint
 from app.profile.oauth import OAuthDoor, rights_of
@@ -246,7 +246,7 @@ async def decide(
 _PURGE = text(
     "DELETE FROM oauth_authorization_codes WHERE key_hash = ANY(ARRAY("
     " SELECT key_hash FROM oauth_authorization_codes WHERE expires_at <= now()"
-    " FOR UPDATE SKIP LOCKED))"
+    " LIMIT :batch FOR UPDATE SKIP LOCKED))"
 )
 
 
@@ -267,12 +267,8 @@ async def erase_codes_of(session: AsyncSession, recipient_id: UUID) -> None:
 
 
 async def purge_codes() -> int:
-    """The worker's purge (app/worker.py): the dead codes, in one
-    statement, committed; how many. It passes by a row another transaction
-    holds, and waits briefly for the table (wait_briefly_for_locks)."""
-    async with get_session_factory()() as session:
-        await wait_briefly_for_locks(session)
-        result = await session.execute(_PURGE)
-        await session.commit()
-    count: int = getattr(result, "rowcount", 0) or 0
-    return count
+    """The worker's purge (app/worker.py): the dead codes, a batch
+    a transaction (app/core/database.py purge_in_batches); how many. It
+    passes by a row another transaction holds, and waits briefly for the
+    table."""
+    return await purge_rows(_PURGE)

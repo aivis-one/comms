@@ -34,7 +34,7 @@
 # cycle: the fetch writes ONE row (INSERT ... ON CONFLICT DO UPDATE,
 # store_copy); the refusal of a crooked document deletes ONE row, and only
 # if it is not newer than the copy that was read (_drop); the purge
-# deletes the rows older than SERVES in one statement (purge_copies). Each
+# deletes the rows older than SERVES in batches (purge_copies). Each
 # writer but the purge takes one row, and the purge holds no row while it
 # waits for one: no cycle can form, no lock order to keep, no deadlock to
 # build. No foreign key points at or from the table. Of a fetch and the
@@ -53,7 +53,12 @@ from sqlalchemy import Interval, bindparam, func, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.database import get_session_factory, wait_briefly_for_locks
+from app.core.database import (
+    Purged,
+    get_session_factory,
+    purge_batch,
+    purge_in_batches,
+)
 from app.oauth.cimd import (
     OUTAGES,
     Client,
@@ -98,7 +103,7 @@ _DROP = text(
 _PURGE = text(
     "DELETE FROM oauth_client_documents WHERE client_id = ANY(ARRAY("
     " SELECT client_id FROM oauth_client_documents"
-    " WHERE fetched_at < now() - :serves FOR UPDATE SKIP LOCKED))"
+    " WHERE fetched_at < now() - :serves LIMIT :batch FOR UPDATE SKIP LOCKED))"
 ).bindparams(bindparam("serves", SERVES, type_=Interval()))
 
 
@@ -145,22 +150,17 @@ async def store_copy(session: AsyncSession, client: Client) -> None:
     ))
 
 
-async def purge_copies(session: AsyncSession) -> int:
-    """Delete every copy older than SERVES that nobody holds in `session`
-    (the caller commits); how many."""
-    result = await session.execute(_PURGE)
-    count: int = result.rowcount  # type: ignore[attr-defined]
-    return count
+async def purge_copies(session: AsyncSession, batch: int) -> Purged:
+    """Delete `batch` at most of the copies older than SERVES that nobody
+    holds, in `session` (the caller commits)."""
+    return await purge_batch(session, _PURGE, batch)
 
 
 async def purge_client_documents() -> int:
-    """The worker's purge (app/worker.py): purge_copies, committed; it
-    waits briefly for the table (wait_briefly_for_locks)."""
-    async with get_session_factory()() as session:
-        await wait_briefly_for_locks(session)
-        count = await purge_copies(session)
-        await session.commit()
-    return count
+    """The worker's purge (app/worker.py): purge_copies, a batch a
+    transaction (app/core/database.py purge_in_batches); how many. It waits
+    briefly for the table."""
+    return await purge_in_batches(purge_copies)
 
 
 async def _read(client_id: str) -> _Copy | None:

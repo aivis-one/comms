@@ -346,7 +346,7 @@ class TestTheRace:
         factory = owner_session_factory()
         async with factory() as fetcher, factory() as purger:
             await store_copy(fetcher, _NEW)
-            assert await asyncio.wait_for(purge_copies(purger), 5) == 1
+            assert (await asyncio.wait_for(purge_copies(purger, 10), 5)).rows == 1
             await purger.commit()
             await fetcher.commit()
         rows = await _rows()
@@ -361,7 +361,7 @@ class TestTheRace:
         await _keep(_OLD, SERVES + timedelta(minutes=1))
         factory = owner_session_factory()
         async with factory() as purger, factory() as fetcher:
-            assert await purge_copies(purger) == 1
+            assert (await purge_copies(purger, 10)).rows == 1
 
             async def keep() -> None:
                 await store_copy(fetcher, _NEW)
