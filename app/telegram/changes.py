@@ -21,6 +21,10 @@
 # an edit went first and replaced the buttons this change was owed for -- or
 # it is of another bot: its number in the same chat is somebody else's message.
 #
+# NOT TAKEN YET (_take): the last call of the message ended without an answer
+# and the job of its last edit is open -- the edit may be on the screen, and
+# tries again (app/telegram/messages.py, AN EDIT WITHOUT AN ANSWER).
+#
 # WHAT AN ANSWER DOES:
 #   taken, or "message is not modified" -- done;
 #   429 -- again after Telegram's own wait, no longer than
@@ -49,7 +53,18 @@ from aiogram.exceptions import (
     TelegramServerError,
     TelegramUnauthorizedError,
 )
-from sqlalchemy import Delete, delete, func, or_, select, update
+from sqlalchemy import (
+    Delete,
+    and_,
+    column,
+    delete,
+    exists,
+    func,
+    or_,
+    select,
+    table,
+    update,
+)
 
 from app.core import liveness
 from app.core.config import settings
@@ -58,6 +73,11 @@ from app.core.sanitize import pipeline_error_of
 from app.telegram.models import TelegramMessage, TelegramMessageChange
 
 logger = structlog.get_logger()
+
+# The jobs, by name: this package does not import app.engine. The two
+# statuses of an open one (app/engine/constants.py NotificationStatus).
+_jobs = table("notifications", column("id"), column("status"))
+_OPEN = ("pending", "processing")
 
 CLIENT_SECONDS = 10.0
 """The client's bound of one call."""
@@ -99,7 +119,13 @@ async def _take(bot_id: int) -> _Due | bool:
                     TelegramMessageChange.next_try_at <= func.now(),
                     or_(
                         TelegramMessage.busy_until.is_(None),
-                        TelegramMessage.busy_until <= func.now(),
+                        and_(
+                            TelegramMessage.busy_until <= func.now(),
+                            ~exists().where(
+                                _jobs.c.id == TelegramMessage.last_edit,
+                                _jobs.c.status.in_(_OPEN),
+                            ),
+                        ),
                     ),
                 )
                 .order_by(TelegramMessageChange.id)

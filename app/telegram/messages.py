@@ -45,18 +45,29 @@
 # are replaced. An edit Telegram refused leaves pressed_at, and the removal
 # goes as if there had been none.
 #
+# AN EDIT WITHOUT AN ANSWER (FIX-F1): its timeout, the network, a 5xx, a
+# process that died. Telegram may have carried it out, and the buttons on the
+# screen may be its own. So busy_until is not cleared, it is over: free for
+# the next call, and it says how the last one ended. While the job of the last
+# edit is open the removal is not taken (changes.py _take) -- that job tries
+# again, the first time EDIT_AGAIN_SECONDS later (app/engine/service.py): an
+# edit made twice is one edit. Closed without an answer -- out of attempts,
+# expired, cancelled --, it leaves the message to the removal, whatever
+# buttons are on it. An edit not sent yet holds nothing back.
+#
 # HOW AN EDIT WAITS: only while a call that changes its message is on its way,
 # as a deferred delivery (WaitReason.message_queue; app/engine/service.py
 # _EDIT_FIRST_WAIT_SECONDS). When it is due it wakes its lane
 # (app/engine/processor.py _attempt); the lane's poll is the safeguard. It
 # never compares the lease, which is the database's time, with its own clock.
 #
-# HOW MANY WAIT AT ONCE: no more than there are messages in a call -- one
-# removal of a worker process and an edit in each place of its lanes
-# (LANE_JOBS), ten in all, and after a crash the same number for the rest of
-# their leases. Each asks once a second. Edits that are ready are letters like
-# any other; a letter behind a queue of them waits for one batch, not for all
-# (app/engine/processor.py process_lane, THE LETTERS BEHIND THE EDITS).
+# HOW MANY WAIT AT ONCE: no more than there are messages in a call -- in each
+# worker process one removal and an edit in each place of its lanes
+# (LANE_JOBS), ten in a process with every lane, and after a crash the same
+# number for the rest of their leases. Each asks once a second. Edits that are
+# ready are letters like any other; a letter behind a queue of them waits for
+# one batch, not for all (app/engine/processor.py process_lane, THE LETTERS
+# BEHIND THE EDITS).
 # Measured on the lane `interactive`, a call of 100 ms, 600 and 1000 edits
 # ready before a letter: the letter is out in 0.9 s either way, the edits at
 # 13 a second -- 1000 of them in 77 s, and nothing asks after that.
@@ -78,7 +89,11 @@
 #      commit of the row, or a write of it that fails, leaves a message comms
 #      does not know: its presses are answered and dropped, its buttons
 #      stay. So with an edit: until the commit the buttons it brought are not
-#      the message's, and a press of them is dropped.
+#      the message's, and a press of them is dropped -- of an edit without an
+#      answer, until its next try is answered: about a second after a 5xx;
+#      after a timeout, the timeout of the call (app/core/channels.py) and
+#      that second. If that try has no answer either, the usual pauses of the
+#      job's retries follow.
 #   2. Status: acknowledged by design (the dispatcher's gate of TI-4) -- the
 #      window of app/engine/journal.py record_channel_answer, P2-1.
 #   3. Promotion trigger: `journal_channel_answer_error` in the log for the
@@ -187,13 +202,16 @@ class NoEdit(enum.Enum):
 
 @dataclass(frozen=True)
 class Claim:
-    """The message taken for one edit: where it is, what it is, and the
-    lease (busy_until as written) that settle_edit gives back."""
+    """The message taken for one edit: where it is, what it is, how the call
+    before ended, and the lease (busy_until as written) that settle_edit
+    gives back."""
 
     ref: UUID
     place: SentMessage
     sent_as: str
     lease: datetime
+    # The call before this one had no answer (AN EDIT WITHOUT AN ANSWER).
+    unanswered: bool
 
 
 async def claim_edit(
@@ -229,21 +247,32 @@ async def claim_edit(
         now = (await session.execute(select(func.clock_timestamp()))).scalar_one()
         if message.busy_until is not None and message.busy_until > now:
             return NoEdit.BUSY
+        unanswered = message.busy_until is not None
         message.busy_until = now + timedelta(seconds=seconds)
         return Claim(
             ref=ref,
             place=SentMessage(message.bot_id, message.chat_id, message.message_id),
             sent_as=message.sent_as,
             lease=message.busy_until,
+            unanswered=unanswered,
         )
 
 
-async def settle_edit(
-    session: AsyncSession, claim: Claim, block: dict[str, Any] | None,
-) -> None:
-    """Give the message back; `block` -- the edit's `telegram` when Telegram
-    took it: its buttons are the message's, and it is not pressed yet. The
-    caller commits."""
+@dataclass(frozen=True)
+class EditEnd:
+    """How the call of an edit ended. `taken` -- the edit's `telegram` when
+    Telegram took it; `unanswered` -- nobody knows whether it did."""
+
+    claim: Claim
+    taken: dict[str, Any] | None = None
+    unanswered: bool = False
+
+
+async def settle_edit(session: AsyncSession, end: EditEnd) -> None:
+    """Give the message back. Taken: the edit's buttons are the message's,
+    and it is not pressed yet. Unanswered: free, and marked so (the header).
+    The caller commits."""
+    claim, block = end.claim, end.taken
     taken: dict[str, Any] = {} if block is None else {
         "buttons": _data_of(block),
         "one_shot": block["one_shot"],
@@ -255,7 +284,10 @@ async def settle_edit(
             TelegramMessage.ref == claim.ref,
             TelegramMessage.busy_until == claim.lease,
         )
-        .values(busy_until=None, **taken)
+        .values(
+            busy_until=func.clock_timestamp() if end.unanswered else None,
+            **taken,
+        )
         .execution_options(synchronize_session=False)
     )
 

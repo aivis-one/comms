@@ -155,6 +155,7 @@ from app.profile.registry import (
 )
 from app.telegram.messages import (
     Claim,
+    EditEnd,
     NoEdit,
     accept_edit,
     claim_edit,
@@ -2130,6 +2131,15 @@ async def deliver_notification(
                     _keep_in_app_text(session, delivery, outcome.in_app)
             else:
                 _apply_transient_failure(notification, delivery, outcome.error)
+                if outcome.unanswered and delivery.attempts == 1 and (
+                    delivery.status != DeliveryStatus.FAILED
+                ):
+                    # Its buttons may be on the screen, and their presses are
+                    # dropped until it is answered (app/telegram/messages.py).
+                    delivery.next_retry_at = datetime.now(UTC) + timedelta(
+                        seconds=EDIT_AGAIN_SECONDS,
+                    )
+                    session.info[EDIT_ASKS_AGAIN_AT] = delivery.next_retry_at
             journal.record_delivery(
                 session, notification, delivery, JournalStep.DELIVER,
             )
@@ -2242,6 +2252,7 @@ class _DeliveryOutcome:
         "retry_after",
         "success",
         "superseded",
+        "unanswered",
     )
 
     def __init__(
@@ -2254,12 +2265,15 @@ class _DeliveryOutcome:
         in_app: InAppLetter | None = None,
         superseded: bool = False,
         busy: bool = False,
+        unanswered: bool = False,
     ) -> None:
         self.success = success
         # An edit Telegram was not asked about (TI-5): overtaken, or its
         # message is in another call.
         self.superseded = superseded
         self.busy = busy
+        # An edit Telegram may have carried out: nobody knows (FIX-F1).
+        self.unanswered = unanswered
         # Non-None marks a permanent failure: its class, decided once.
         self.failure_class = failure_class
         self.error = error
@@ -2282,6 +2296,11 @@ _EDIT_LEASE_MARGIN_SECONDS = 10.0
 # is far longer than the call, and by the clock of the database.
 _EDIT_FIRST_WAIT_SECONDS = 0.25
 _EDIT_NEXT_WAIT_SECONDS = 1.0
+
+# How soon an edit without an answer tries again the first time, whatever the
+# pause of its type: made twice it is one edit, no second letter. The tries
+# after it have the usual pauses.
+EDIT_AGAIN_SECONDS = 1.0
 
 # session.info key: when the edit this attempt put off asks again -- the
 # processor's, once the attempt is committed (app/engine/processor.py).
@@ -2505,6 +2524,8 @@ async def _deliver_single(
             outcome = _DeliveryOutcome(
                 error=journal.answer_text(answer, exc),
                 retry_after=exc.retry_after,
+                # Not carried out this time; the time before may have been.
+                unanswered=held is not None and held.unanswered,
             )
         except TimeoutError as exc:
             logger.warning(
@@ -2515,6 +2536,7 @@ async def _deliver_single(
             )
             outcome = _DeliveryOutcome(
                 error=f"Timeout after {timeout}s",
+                unanswered=held is not None,
             )
             answer = journal.answer_of(exc)
         except Exception as exc:
@@ -2533,6 +2555,7 @@ async def _deliver_single(
             answer = journal.answer_of(exc)
             outcome = _DeliveryOutcome(
                 error=journal.answer_text(answer, exc),
+                unanswered=held is not None,
             )
         else:
             if isinstance(success, TelegramSent):
@@ -2561,8 +2584,10 @@ async def _deliver_single(
             )
         stored = await journal.record_channel_answer(
             delivery, answer, llm_answer=llm_answer, message=message,
-            edit=None if held is None else (
-                held, notification.telegram if outcome.success else None,
+            edit=None if held is None else EditEnd(
+                held,
+                taken=notification.telegram if outcome.success else None,
+                unanswered=outcome.unanswered,
             ),
         )
         if llm_answer is not None and not stored:

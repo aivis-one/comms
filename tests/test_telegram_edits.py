@@ -25,7 +25,12 @@ back (M36); a letter behind every edit of the lane (M37), the edits left to
 the poll after it (M33), the lane woken after a batch it could not take (M38)
 or after one without an edit (M34); an edit comms refuses taken first (M39),
 or waited for (M40), or said gone when a later one overtook it (M41); a file
-not kept counted as Telegram's answer (M42).
+not kept counted as Telegram's answer (M42); the removal taken over an edit
+nobody answered (M43), or never taken once its job is closed (M44); a 429 that
+forgets the try before it had no answer (M45); an edit not sent yet that holds
+the removal back (M46); a holder that died taken for an answer (M47); the first
+try again half a minute later (M48). Not killed: a refusal of Telegram marked
+as no answer -- its job is closed, and the removal goes either way.
 """
 
 import asyncio
@@ -560,10 +565,11 @@ class TestTheOrder:
     async def test_a_press_while_an_edit_is_on_its_way(
         self, telegram: _Messenger, taken: bool,  # noqa: F811
     ) -> None:
-        """M4. The old button pressed under the edit: Telegram took the edit
-        -- its buttons are another keyboard, the removal is done without a
-        call; it did not -- the old buttons are taken away, and the edit goes
-        after."""
+        """M4, M43. The old button pressed under the edit: Telegram took the
+        edit -- its buttons are another keyboard, the removal is done without
+        a call; nobody knows (a 5xx) -- the removal is not taken before the
+        edit has tried again. Before FIX-F1 it took the buttons at once,
+        though the edit might have been carried out."""
         person = await _person()
         message = await _send(person, telegram=_block("old", one_shot=True))
         telegram.held = asyncio.Event()
@@ -578,12 +584,12 @@ class TestTheOrder:
         finally:
             telegram.held.set()
             await asyncio.wait_for(going, 10)
-        assert await _change() is True
-        assert len(telegram.edited) == (0 if taken else 1)
-        assert await _count(TelegramMessageChange) == 0
+        assert await _change() is taken
         telegram.change_refusal = None
         await _pass()
         assert (await _state(key))[:2] == ("sent", "sent")
+        assert await _change() is not taken
+        assert telegram.edited == [] and await _count(TelegramMessageChange) == 0
         await _receive(telegram, _pressed(message, "new"))
         assert [e.payload["data"] for e in await _presses()] == ["old", "new"]
 
@@ -664,7 +670,8 @@ class TestTheAnswers:
         state: tuple[Any, ...],
     ) -> None:
         """M6: a message that is gone is one call. The buttons stay as they
-        were, and the message is free."""
+        were, and the message is free -- after a 5xx, marked: nobody knows
+        whether Telegram has carried the edit out (FIX-F1)."""
         person = await _person()
         message = await _send(person, telegram=_block("old"))
         telegram.change_refusal = refusal
@@ -672,8 +679,11 @@ class TestTheAnswers:
         await _pass()
         assert await _state(key) == state
         kept = await _kept(message.ref)
-        assert kept is not None
-        assert kept.buttons == ["old"] and kept.busy_until is None
+        assert kept is not None and kept.buttons == ["old"]
+        if refusal[0] == 500:
+            assert kept.busy_until is not None and kept.busy_until <= await _now()
+        else:
+            assert kept.busy_until is None
         await _pass()
         ended = state[0] == "failed"
         assert len(telegram.changed) == (1 if ended else 2)
@@ -837,6 +847,140 @@ async def _owing(
     return sent
 
 
+class TestWithoutAnAnswer:
+    """FIX-F1: Telegram has the edit, comms does not know."""
+
+    async def _pressed_and_edited(
+        self, telegram: _Messenger,  # noqa: F811
+    ) -> tuple[UUID, TelegramMessage, str]:
+        person = await _person()
+        message = await _send(person, telegram=_block("old", one_shot=True))
+        await _receive(telegram, _pressed(message, "old"))
+        return person, message, await _edit(person, message, "new", one_shot=True)
+
+    @pytest.mark.parametrize("how", ["5xx", "timeout", "died"])
+    async def test_the_removal_does_not_overtake_it(
+        self, telegram: _Messenger, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+        how: str,
+    ) -> None:
+        """M43, M47: the edit's buttons may be on the screen. They stay, the
+        next try is answered, and they give their press."""
+        _, message, key = await self._pressed_and_edited(telegram)
+        if how == "died":
+            async with get_session_factory()() as session, session.begin():
+                await session.execute(update(TelegramMessage).values(
+                    busy_until=func.now() - timedelta(seconds=1)))
+        elif how == "timeout":
+            telegram.held = asyncio.Event()
+            monkeypatch.setattr(
+                settings, "notification_lane_normal_deliver_timeout_seconds", 1,
+            )
+            await _pass()
+            telegram.held.set()
+        else:
+            telegram.change_refusal = _refused(502, "Bad Gateway")
+            await _pass()
+        assert await _change() is False and telegram.edited == []
+        telegram.change_refusal = telegram.held = None
+        await _pass()
+        assert await _state(key) in (_SENT, (*_SENT[:4], 2))
+        assert await _change() is True and telegram.edited == []
+        await _receive(telegram, _pressed(message, "new"))
+        assert [e.payload["data"] for e in await _presses()] == ["old", "new"]
+
+    @pytest.mark.parametrize("end", ["exhausted", "expired", "cancelled", "deleted"])
+    async def test_its_job_closed(
+        self, telegram: _Messenger, end: str,  # noqa: F811
+    ) -> None:
+        """M44: however it closed, the removal goes."""
+        _, _, key = await self._pressed_and_edited(telegram)
+        telegram.change_refusal = _refused(500, "Internal Server Error")
+        await _pass()
+        assert await _change() is False
+        mine = Notification.idempotency_key == key
+        if end == "exhausted":
+            await _pass()
+            assert await _change() is False
+            await _pass()
+            assert (await _state(key))[2] == "transient_exhausted"
+        else:
+            async with get_session_factory()() as session, session.begin():
+                await session.execute({
+                    "expired": update(Notification).where(mine).values(
+                        expiry_at=func.now() - timedelta(seconds=1)),
+                    "cancelled": update(Notification).where(mine).values(
+                        status="cancelled"),
+                    "deleted": delete(Notification).where(mine),
+                }[end])
+            if end == "expired":
+                assert await processor.expire_overdue_notifications(tuple(Lane)) == 1
+        assert await _change() is True
+        assert len(telegram.edited) == 1
+
+    @pytest.mark.parametrize("before", [True, False])
+    async def test_too_many_requests(
+        self, telegram: _Messenger, before: bool,  # noqa: F811
+    ) -> None:
+        """M45: Telegram did not carry out this try; the one before it, with
+        no answer, it may have."""
+        await self._pressed_and_edited(telegram)
+        if before:
+            telegram.change_refusal = _refused(500, "Internal Server Error")
+            await _pass()
+        telegram.change_refusal = _refused(
+            429, "Too Many Requests: retry after 5", retry_after=5,
+        )
+        await _pass()
+        assert await _change() is not before
+        assert len(telegram.edited) == (0 if before else 1)
+
+    async def test_an_edit_not_sent_yet(
+        self, telegram: _Messenger,  # noqa: F811
+    ) -> None:
+        """M46: it holds nothing back; one accepted after an edit without an
+        answer does -- the buttons of that one may be on the screen."""
+        person, _, _ = await self._pressed_and_edited(telegram)
+        assert await _change() is True and len(telegram.edited) == 1
+
+        other = await _send(person, telegram=_block("old", one_shot=True))
+        await _receive(telegram, _pressed(other, "old"))
+        early = await _edit(person, other, "early")
+        telegram.change_refusal = _refused(500, "Internal Server Error")
+        await _pass()
+        late = await _edit(person, other, "late")
+        assert await _change() is False
+        telegram.change_refusal = None
+        await _pass()
+        assert await _state(late) == _SENT
+        assert (await _state(early))[0] == "superseded"
+        assert await _change() is True and len(telegram.edited) == 1
+
+    async def test_while_the_attempt_is_not_committed(
+        self, telegram: _Messenger, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+    ) -> None:
+        """M43: the message is given back before the attempt ends; the removal
+        that looks in between leaves it, too."""
+        await self._pressed_and_edited(telegram)
+        telegram.change_refusal = _refused(500, "Internal Server Error")
+        reached, go = asyncio.Event(), asyncio.Event()
+        rollup = processor.rollup_notification
+
+        async def slow(*args: Any) -> None:
+            reached.set()
+            await go.wait()
+            await rollup(*args)
+
+        monkeypatch.setattr(processor, "rollup_notification", slow)
+        going = asyncio.create_task(_pass())
+        try:
+            await asyncio.wait_for(reached.wait(), 5)
+            assert await _change() is False
+        finally:
+            go.set()
+            await asyncio.wait_for(going, 10)
+        assert await _change() is False and telegram.edited == []
+
+
 class TestTheWakes:
     """The real loop of a lane, its interval far longer than a test."""
 
@@ -891,6 +1035,32 @@ class TestTheWakes:
         assert 1.5 < took < 3.8
         # 0, 0.3, 1.4, 2.4 s: it asks, and does not spin.
         assert 2 <= len(passes) <= 5
+
+    async def test_an_edit_without_an_answer_tries_again_in_a_second(
+        self, telegram: _Messenger, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+    ) -> None:
+        """M48: the first time; the second has the pause of its type. A letter
+        has it from the first."""
+        person = await _person()
+        message = await _send(person)
+        key = await _edit(person, message)
+        await self._in(Lane.INTERACTIVE)
+        telegram.change_refusal = _refused(500, "Internal Server Error")
+        clock = asyncio.get_running_loop().time
+        async with self._loop(monkeypatch):
+            await _until(lambda: telegram.changed)
+            began = clock()
+            await _until(lambda: len(telegram.changed) == 2)
+            assert 0.9 < clock() - began < 3
+            await asyncio.sleep(2)
+        assert len(telegram.changed) == 2
+        async with get_session_factory()() as session:
+            pause = await session.scalar(
+                select(NotificationDelivery.next_retry_at - func.now())
+                .join(Notification, Notification.id
+                      == NotificationDelivery.notification_id)
+                .where(Notification.idempotency_key == key))
+        assert pause is not None and pause > timedelta(seconds=20)
 
     @pytest.mark.parametrize("where", ["before the commit", "the commit"])
     async def test_not_for_an_attempt_rolled_back(
@@ -1118,9 +1288,9 @@ class TestAPressAsAnEditEnds:
         factory = get_session_factory()
         with capture_logs() as logs:
             async with factory() as ending:
-                await messages.settle_edit(
-                    ending, claim, _block(*data, one_shot=one_shot),
-                )
+                await messages.settle_edit(ending, messages.EditEnd(
+                    claim, taken=_block(*data, one_shot=one_shot),
+                ))
                 press = asyncio.create_task(
                     _receive(telegram, _pressed(message, "old")),
                 )
