@@ -242,10 +242,11 @@ async def decide(
     )
 
 
+# = ANY(ARRAY(...)), not IN: app/core/database.py PURGES AND THEIR PLAN.
 _PURGE = text(
-    "DELETE FROM oauth_authorization_codes WHERE key_hash IN ("
+    "DELETE FROM oauth_authorization_codes WHERE key_hash = ANY(ARRAY("
     " SELECT key_hash FROM oauth_authorization_codes WHERE expires_at <= now()"
-    " FOR UPDATE SKIP LOCKED)"
+    " FOR UPDATE SKIP LOCKED))"
 )
 
 

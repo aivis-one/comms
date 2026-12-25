@@ -617,10 +617,11 @@ async def check_code(
     return CodeWrong(remaining=MAX_WRONG_CODES - failures)
 
 
+# = ANY(ARRAY(...)), not IN: app/core/database.py PURGES AND THEIR PLAN.
 _PURGE = text(
-    "DELETE FROM login_codes WHERE attempt_hash IN ("
+    "DELETE FROM login_codes WHERE attempt_hash = ANY(ARRAY("
     " SELECT attempt_hash FROM login_codes WHERE created_at < now() - :keep"
-    " FOR UPDATE SKIP LOCKED)"
+    " FOR UPDATE SKIP LOCKED))"
 ).bindparams(bindparam("keep", CODE_KEEP, type_=Interval()))
 
 

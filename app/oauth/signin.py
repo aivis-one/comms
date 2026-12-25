@@ -285,10 +285,11 @@ async def erase_sessions_of(session: AsyncSession, recipient_id: UUID) -> None:
     await session.execute(_ERASE, {"recipient_id": recipient_id})
 
 
+# = ANY(ARRAY(...)), not IN: app/core/database.py PURGES AND THEIR PLAN.
 _PURGE = text(
-    "DELETE FROM oauth_sessions WHERE key_hash IN ("
+    "DELETE FROM oauth_sessions WHERE key_hash = ANY(ARRAY("
     " SELECT key_hash FROM oauth_sessions WHERE expires_at <= now()"
-    " FOR UPDATE SKIP LOCKED)"
+    " FOR UPDATE SKIP LOCKED))"
 )
 # The worker's purge, every so often (app/worker.py).
 PURGE_INTERVAL_SECONDS = 3600

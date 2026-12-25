@@ -273,10 +273,11 @@ _KEEP = text(
     " :code_challenge, :scopes, :resource, :state, now(), now() + :lifetime)"
 ).bindparams(bindparam("lifetime", REQUEST_LIFETIME, type_=Interval()))
 
+# = ANY(ARRAY(...)), not IN: app/core/database.py PURGES AND THEIR PLAN.
 _PURGE = text(
-    "DELETE FROM oauth_authorization_requests WHERE key_hash IN ("
+    "DELETE FROM oauth_authorization_requests WHERE key_hash = ANY(ARRAY("
     " SELECT key_hash FROM oauth_authorization_requests WHERE expires_at <= now()"
-    " FOR UPDATE SKIP LOCKED)"
+    " FOR UPDATE SKIP LOCKED))"
 )
 
 

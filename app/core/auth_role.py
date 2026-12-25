@@ -89,17 +89,22 @@
 # door's own (oauth_sessions, oauth_authorization_requests,
 # oauth_authorization_codes, oauth_client_documents and the rest of RIGHTS).
 # While it holds them all, the worker's six purges of them give up after half
-# a second each: one maintenance pass an hour is three seconds longer (four
-# and a half, the locks let go and taken again between the statements), the
+# a second each: one maintenance pass an hour is three seconds longer, the
 # others are not (app/worker.py _isolated); the purges catch up within an
 # hour of the locks' end. The forgetting of a person (app/forgetting.py)
-# waits for these tables to the consumer's lock_timeout, 10 s, fails, and is
-# held: tried again at every pass over the pending list, the stream waiting
-# each time, until the locks end (app/transport/consumer.py).
+# waits longer: 150 s for a lock (app/core/database.py wait_seconds, the
+# consumer's), of such a table or of the person's row held by
+# door_person_held. Then it fails and is held: tried again at every pass
+# over the pending list, the stream waiting each time, until the locks end
+# (app/transport/consumer.py).
 #
 # KNOWN CEILING: rows past their time. A door broken into may insert as many
-# as it likes into its own tables: a purge of more than statement_timeout
-# (30 s) of them fails with 57014, every pass, and deletes none.
+# as it likes into its own tables. A purge of more than it can delete in two
+# seconds (app/core/database.py BRIEF_STATEMENT_MS) ends with 57014 and
+# deletes none, every hour, until the owner deletes them by hand; the log says
+# door_purge_refused with the table and how many times in a row. The pass of
+# that hour is longer: 14 s measured, a million rows in each of the six; 18
+# at most, nine statements of two seconds.
 #
 # KNOWN CEILING: the policies of 0059, 0066 and 0067 are TO PUBLIC -- a role
 # of another process, when there is one, meets them as ROLE does, until it

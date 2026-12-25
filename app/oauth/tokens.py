@@ -98,8 +98,9 @@
 #                     their tokens (the cascade of the DELETE);
 #   the worker        one statement, one table at a time: the dead codes,
 #                     the dead tokens; the connections without a live
-#                     token marked revoked, the ones revoked 30 days ago
-#                     deleted with their tokens (app/oauth/connections.py).
+#                     token marked revoked; the ones revoked 30 days ago
+#                     FOR UPDATE, then their tokens, then those of them left
+#                     without one deleted (app/oauth/connections.py).
 #                     The tokens and the connections it takes FOR ...
 #                     SKIP LOCKED: it waits for no row, passing by one held
 #                     -- the next pass takes it. A purge in the heap's
@@ -492,10 +493,11 @@ async def revoke(*, token: str, client_id: str) -> bool:
     return True
 
 
+# = ANY(ARRAY(...)), not IN: app/core/database.py PURGES AND THEIR PLAN.
 _PURGE = text(
-    "DELETE FROM oauth_refresh_tokens WHERE key_hash IN ("
+    "DELETE FROM oauth_refresh_tokens WHERE key_hash = ANY(ARRAY("
     " SELECT key_hash FROM oauth_refresh_tokens WHERE expires_at <= now()"
-    " FOR UPDATE SKIP LOCKED)"
+    " FOR UPDATE SKIP LOCKED))"
 )
 
 

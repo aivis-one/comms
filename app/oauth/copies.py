@@ -94,10 +94,11 @@ _DROP = text(
     " WHERE client_id = :client_id AND fetched_at <= :seen"
 )
 
+# = ANY(ARRAY(...)), not IN: app/core/database.py PURGES AND THEIR PLAN.
 _PURGE = text(
-    "DELETE FROM oauth_client_documents WHERE client_id IN ("
+    "DELETE FROM oauth_client_documents WHERE client_id = ANY(ARRAY("
     " SELECT client_id FROM oauth_client_documents"
-    " WHERE fetched_at < now() - :serves FOR UPDATE SKIP LOCKED)"
+    " WHERE fetched_at < now() - :serves FOR UPDATE SKIP LOCKED))"
 ).bindparams(bindparam("serves", SERVES, type_=Interval()))
 
 

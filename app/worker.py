@@ -105,7 +105,7 @@ from app.core.config import settings
 from app.core.database import (
     ProcessRole,
     dispose_engine,
-    is_lock_timeout,
+    refused_by_limit,
     set_attempt_hold,
     set_process_role,
 )
@@ -175,6 +175,9 @@ _last_code_purge_at: float | None = None
 _last_token_purge_at: float | None = None
 _last_connection_purge_at: float | None = None
 _last_inbound_purge_at: float | None = None
+# The purges of the door's tables refused by their brief limits, by name:
+# how many times in a row (_isolated).
+_door_refusals: dict[str, int] = {}
 
 
 def reset_retention_gate() -> None:
@@ -302,7 +305,7 @@ async def run_maintenance_pass() -> int:
     # close notices, retention and auto-close with it. A slow pass's
     # cadence mark moves only after it SUCCEEDED, so a failed one runs
     # again next cycle instead of a whole interval later. But for the six
-    # purges of the door's tables a lock not had in time (_isolated).
+    # purges of the door's tables ended by their brief limits (_isolated).
     done = 0
     engine_done = await _isolated("engine_maintenance", run_engine_maintenance)
     done += engine_done or 0
@@ -372,7 +375,8 @@ async def run_maintenance_pass() -> int:
         or now - _last_document_purge_at >= DOCUMENT_PURGE_SECONDS
     )
     if due and await _isolated(
-        "document_purge", purge_client_documents, of_the_door=True,
+        "document_purge", purge_client_documents,
+        of_the_door=("oauth_client_documents",),
     ) is not None:
         _last_document_purge_at = now
 
@@ -385,7 +389,8 @@ async def run_maintenance_pass() -> int:
         or now - _last_request_purge_at >= REQUEST_PURGE_SECONDS
     )
     if due and await _isolated(
-        "request_purge", purge_authorization_requests, of_the_door=True,
+        "request_purge", purge_authorization_requests,
+        of_the_door=("oauth_authorization_requests",),
     ) is not None:
         _last_request_purge_at = now
 
@@ -397,7 +402,8 @@ async def run_maintenance_pass() -> int:
         or now - _last_session_purge_at >= SESSION_PURGE_SECONDS
     )
     if due and await _isolated(
-        "session_purge", purge_sessions, of_the_door=True,
+        "session_purge", purge_sessions,
+        of_the_door=("oauth_sessions",),
     ) is not None:
         _last_session_purge_at = now
 
@@ -409,7 +415,8 @@ async def run_maintenance_pass() -> int:
         or now - _last_code_purge_at >= CODE_PURGE_SECONDS
     )
     if due and await _isolated(
-        "code_purge", purge_codes, of_the_door=True,
+        "code_purge", purge_codes,
+        of_the_door=("oauth_authorization_codes",),
     ) is not None:
         _last_code_purge_at = now
 
@@ -421,7 +428,8 @@ async def run_maintenance_pass() -> int:
         or now - _last_token_purge_at >= TOKEN_PURGE_SECONDS
     )
     if due and await _isolated(
-        "token_purge", purge_refresh_tokens, of_the_door=True,
+        "token_purge", purge_refresh_tokens,
+        of_the_door=("oauth_refresh_tokens",),
     ) is not None:
         _last_token_purge_at = now
 
@@ -435,7 +443,8 @@ async def run_maintenance_pass() -> int:
         or now - _last_connection_purge_at >= CONNECTION_PURGE_SECONDS
     )
     if due and await _isolated(
-        "connection_purge", purge_connections, of_the_door=True,
+        "connection_purge", purge_connections,
+        of_the_door=("oauth_connections", "oauth_refresh_tokens"),
     ) is not None:
         _last_connection_purge_at = now
 
@@ -478,30 +487,48 @@ async def _auto_close_pass() -> int | None:
 
 
 async def _isolated(
-    name: str, run: Callable[[], Awaitable[int]], *, of_the_door: bool = False,
+    name: str, run: Callable[[], Awaitable[int]], *,
+    of_the_door: tuple[str, ...] = (),
 ) -> int | None:
     """Run one maintenance pass on its own: its result, or None when it
     raised -- logged here with its class and place (TX-3). Each starts
     with a step of the maintenance loop (LIVENESS, the header).
 
-    of_the_door: a purge of a table comms-auth's role may lock as a whole
-    (app/core/auth_role.py). A lock it did not get in its brief wait
-    (app/core/database.py wait_briefly_for_locks) is logged the same and
-    counts as a pass of nothing: the cadence mark moves, and the purge tries
-    again an interval later -- tried every cycle, it held up expiry, close
-    notices and retention for as long as a door broken into held the table.
-    What it left is past its time and opens nothing. Any other failure runs
+    of_the_door: the tables of a purge comms-auth's role may lock as a whole
+    (app/core/auth_role.py). A purge its brief limits ended (app/core/
+    database.py wait_briefly_for_locks) counts as a pass of nothing: the
+    cadence mark moves, and the purge tries again an interval later -- tried
+    every cycle, it held up expiry, close notices and retention for as long
+    as a door broken into held the table. What it left is past its time and
+    opens nothing. It is said by a line of its own, door_purge_refused: the
+    tables, the SQLSTATE (55P03, a table held; 57014, too long -- held on
+    and off, or too many rows), and how many times in a row -- hours, at a
+    try an hour. Any other failure is a defect: said as every pass's, run
     again next cycle."""
     liveness.step()
     try:
-        return await run()
+        done = await run()
     except Exception as exc:
+        sqlstate = refused_by_limit(exc) if of_the_door else None
+        if sqlstate is not None:
+            _door_refusals[name] = _door_refusals.get(name, 0) + 1
+            logger.error(
+                "door_purge_refused",
+                maintenance_pass=name,
+                tables=list(of_the_door),
+                sqlstate=sqlstate,
+                in_a_row=_door_refusals[name],
+                error=pipeline_error_of(exc),
+            )
+            return 0
         logger.error(
             "maintenance_pass_error",
             maintenance_pass=name,
             error=pipeline_error_of(exc),
         )
-        return 0 if of_the_door and is_lock_timeout(exc) else None
+        return None
+    _door_refusals.pop(name, None)
+    return done
 
 
 def lane_step_bound(lane: Lane) -> float:

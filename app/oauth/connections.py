@@ -20,16 +20,23 @@
 #
 # purge_connections -- the worker's, every PURGE_INTERVAL_SECONDS: the dead
 # connections marked revoked, then the ones revoked REVOKED_KEPT ago and
-# more deleted, their tokens with them by the foreign key's cascade (the
-# form, section 8). Two statements, each of one table, each in its own
-# transaction, holding nothing while the other runs. The mark cannot race
-# a refresh into a wrong state: a connection it marks has no live token,
-# so no refresh of it can succeed (app/oauth/tokens.py, the lock order).
-# NEITHER WAITS FOR A ROW: each takes its rows FOR ... SKIP LOCKED and
-# passes by one a refresh, a revocation or a forgetting holds -- taken by
-# the next pass. Those take a person's connections by id; a purge taking
-# its rows in the heap's order and waiting would close a cycle with them
-# (40P01). Waiting for nobody, it is in no cycle; they may wait for the
+# more deleted with their tokens, PURGED_AT_ONCE at a time (the form,
+# section 8). Two transactions, the second holding nothing of the first.
+# THE DELETION takes the connections first, then their tokens (the lock
+# order, app/oauth/tokens.py), then deletes the connections left without
+# one. Not by the foreign key's cascade: it waits for a token somebody
+# holds, whatever SKIP LOCKED said of the connection, and a wait begun anew
+# with every holder ends only with the statement. A connection whose token is
+# held stays, with that token, for the next pass; none is written meanwhile:
+# a token's foreign key waits for the connection held here.
+# THE MARK cannot race a refresh into a wrong state: a connection it marks
+# has no live token, so no refresh of it can succeed (app/oauth/tokens.py,
+# the lock order).
+# NOTHING HERE WAITS FOR A ROW: each statement takes its rows FOR ... SKIP
+# LOCKED and passes by one a refresh, a revocation or a forgetting holds --
+# taken by the next pass. Those take a person's connections by id; a purge
+# taking its rows in the heap's order and waiting would close a cycle with
+# them (40P01). Waiting for nobody, it is in no cycle; they may wait for the
 # rows it holds, until its commit.
 # Its revoked_at = now() keeps ck_oauth_connections_revoked: a connection
 # made after the mark's transaction began has the live token its exchange
@@ -97,31 +104,54 @@ async def live_connections(
     return items, (rows[-1].created_at, rows[-1].id) if more else None
 
 
-# Both pass by a row another transaction holds (SKIP LOCKED, the header).
+# How many connections one purge deletes at most: their ids pass through the
+# worker. The rest go with the next.
+PURGED_AT_ONCE = 10_000
+
+# Each passes by a row another transaction holds (SKIP LOCKED, the header).
+# = ANY(ARRAY(...)), not IN: app/core/database.py PURGES AND THEIR PLAN.
 _MARK_DEAD = text(
-    "UPDATE oauth_connections SET revoked_at = now() WHERE id IN ("
+    "UPDATE oauth_connections SET revoked_at = now() WHERE id = ANY(ARRAY("
     " SELECT c.id FROM oauth_connections c"
     " WHERE c.revoked_at IS NULL AND NOT EXISTS ("
     "   SELECT 1 FROM oauth_refresh_tokens t WHERE t.connection_id = c.id"
     "   AND t.used_at IS NULL AND t.expires_at > now())"
-    " FOR NO KEY UPDATE OF c SKIP LOCKED)"
+    " FOR NO KEY UPDATE OF c SKIP LOCKED))"
 )
-_DELETE_REVOKED = text(
-    "DELETE FROM oauth_connections WHERE id IN ("
-    " SELECT id FROM oauth_connections WHERE revoked_at <= now() - :kept"
-    " FOR UPDATE SKIP LOCKED)"
-).bindparams(bindparam("kept", REVOKED_KEPT, type_=Interval()))
+_TAKE_REVOKED = text(
+    "SELECT id FROM oauth_connections WHERE revoked_at <= now() - :kept"
+    " LIMIT :at_once FOR UPDATE SKIP LOCKED"
+).bindparams(
+    bindparam("kept", REVOKED_KEPT, type_=Interval()),
+    bindparam("at_once", PURGED_AT_ONCE),
+)
+_DELETE_TOKENS = text(
+    "DELETE FROM oauth_refresh_tokens WHERE key_hash = ANY(ARRAY("
+    " SELECT key_hash FROM oauth_refresh_tokens"
+    " WHERE connection_id = ANY(CAST(:ids AS uuid[])) FOR UPDATE SKIP LOCKED))"
+)
+_DELETE_TAKEN = text(
+    "DELETE FROM oauth_connections c WHERE c.id = ANY(CAST(:ids AS uuid[]))"
+    " AND NOT EXISTS (SELECT 1 FROM oauth_refresh_tokens t"
+    " WHERE t.connection_id = c.id)"
+)
 
 
 async def purge_connections() -> int:
     """The worker's purge (the header): the dead connections marked
-    revoked, the ones revoked REVOKED_KEPT ago deleted; how many rows
-    either statement touched."""
-    touched = 0
-    for statement in (_MARK_DEAD, _DELETE_REVOKED):
-        async with get_session_factory()() as session:
-            await wait_briefly_for_locks(session)
-            result = await session.execute(statement)
-            await session.commit()
-        touched += getattr(result, "rowcount", 0) or 0
-    return touched
+    revoked, the ones revoked REVOKED_KEPT ago deleted; how many
+    connections were marked or deleted."""
+    async with get_session_factory()() as session:
+        await wait_briefly_for_locks(session)
+        marked = await session.execute(_MARK_DEAD)
+        await session.commit()
+    touched: int = getattr(marked, "rowcount", 0) or 0
+    async with get_session_factory()() as session:
+        await wait_briefly_for_locks(session)
+        ids = list((await session.scalars(_TAKE_REVOKED)).all())
+        if not ids:
+            return touched
+        await session.execute(_DELETE_TOKENS, {"ids": ids})
+        deleted = await session.execute(_DELETE_TAKEN, {"ids": ids})
+        await session.commit()
+    return touched + (getattr(deleted, "rowcount", 0) or 0)

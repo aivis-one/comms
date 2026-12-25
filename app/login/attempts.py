@@ -224,10 +224,11 @@ async def take_attempt(state: str, *, surface: Surface) -> TakenAttempt | NotTak
     return NotTaken.REPLAYED if taken else NotTaken.EXPIRED
 
 
+# = ANY(ARRAY(...)), not IN: app/core/database.py PURGES AND THEIR PLAN.
 _PURGE = text(
-    "DELETE FROM login_attempts WHERE state_hash IN ("
+    "DELETE FROM login_attempts WHERE state_hash = ANY(ARRAY("
     " SELECT state_hash FROM login_attempts WHERE created_at < now() - :keep"
-    " FOR UPDATE SKIP LOCKED)"
+    " FOR UPDATE SKIP LOCKED))"
 ).bindparams(bindparam("keep", ATTEMPT_KEEP, type_=Interval()))
 
 
