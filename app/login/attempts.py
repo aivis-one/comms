@@ -14,6 +14,15 @@
 # taken, bot_access and the times. Nothing personal: who signs in is not
 # known to comms at the start, and the take does not learn it either.
 #
+# A ROW IS ITS SURFACE'S (`surface`, migration 0067), as a code's attempt is
+# (app/login/codes.py): the start and the take name it, and an attempt of
+# another's is unknown to the take. comms-auth's role (app/core/auth_role.py)
+# meets the door's rows alone -- row security --, inserts a fresh one, and of
+# a row writes taken_at and nothing else: the verifier is erased by the
+# database when the attempt is taken (the trigger login_attempts_erased). A
+# door broken into neither reads the verifier of a product's attempt nor
+# ends one.
+#
 # WHAT IS NEVER WRITTEN to a log, an answer of an error or a repr: the
 # state, the verifier, the authorize URL (it carries the state). This
 # module logs nothing; the results hide them from their repr.
@@ -44,7 +53,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import TELEGRAM_LOGIN_AUTHORIZE_URL
 from app.core.database import get_session_factory
-from app.login.models import LoginAttempt
+from app.login.models import LoginAttempt, Surface
 
 # The terms of the contract (form of v4.2): constants of comms, not
 # settings.
@@ -102,8 +111,8 @@ class TakenAttempt:
 class NotTaken(StrEnum):
     """Why an attempt was not taken."""
 
-    # The state was never given, or its attempt is older than
-    # ATTEMPT_KEEP (purged or not yet).
+    # The state was never given on this surface, or its attempt is older
+    # than ATTEMPT_KEEP (purged or not yet).
     UNKNOWN = "unknown"
     # Not taken, and ATTEMPT_LIFETIME has passed since its start.
     EXPIRED = "expired"
@@ -114,12 +123,13 @@ class NotTaken(StrEnum):
 async def start_attempt(
     session: AsyncSession,
     *,
+    surface: Surface,
     redirect_uri: str,
     bot_access: bool,
     client_id: str,
 ) -> StartedAttempt:
-    """Record a new attempt in `session` (the caller commits) and build
-    the authorize URL: the parameters of the form's appendix A."""
+    """Record a new attempt of `surface` in `session` (the caller commits)
+    and build the authorize URL: the parameters of the form's appendix A."""
     state = secrets.token_urlsafe(STATE_BYTES)
     verifier = secrets.token_urlsafe(VERIFIER_BYTES)
     expires_at = await session.scalar(
@@ -127,6 +137,7 @@ async def start_attempt(
         .values(
             state_hash=state_fingerprint(state),
             provider=PROVIDER_TELEGRAM,
+            surface=surface.value,
             redirect_uri=redirect_uri,
             code_verifier=verifier,
             bot_access=bot_access,
@@ -156,29 +167,32 @@ async def start_attempt(
 
 # THE TAKE, one statement: the row is locked and re-read under the lock
 # (a waiting FOR NO KEY UPDATE re-checks its WHERE on the version the
-# winner committed), then marked taken with the verifier erased.
-# RETURNING of an UPDATE gives the NEW values in Postgres 16, so the old
-# verifier comes from the CTE.
+# winner committed), then marked taken, the verifier erased by the trigger
+# login_attempts_erased. RETURNING of an UPDATE gives the NEW values in
+# Postgres 16, so the old verifier comes from the CTE.
 _TAKE = text(
     "WITH free AS ("
     " SELECT state_hash, code_verifier, redirect_uri, bot_access"
     " FROM login_attempts"
-    " WHERE state_hash = :state_hash AND taken_at IS NULL"
+    " WHERE state_hash = :state_hash AND surface = :surface"
+    " AND taken_at IS NULL"
     " AND expires_at > now()"
     " FOR NO KEY UPDATE)"
-    " UPDATE login_attempts AS a SET taken_at = now(), code_verifier = NULL"
+    " UPDATE login_attempts AS a SET taken_at = now()"
     " FROM free WHERE a.state_hash = free.state_hash"
     " RETURNING free.code_verifier, free.redirect_uri, free.bot_access"
 )
 # Why not: the attempt younger than ATTEMPT_KEEP, taken or not.
 _WHY_NOT = text(
     "SELECT taken_at IS NOT NULL FROM login_attempts"
-    " WHERE state_hash = :state_hash AND created_at > now() - :keep"
+    " WHERE state_hash = :state_hash AND surface = :surface"
+    " AND created_at > now() - :keep"
 ).bindparams(bindparam("keep", ATTEMPT_KEEP, type_=Interval()))
 
 
-async def take_attempt(state: str) -> TakenAttempt | NotTaken:
-    """Take the attempt of `state` -- at most once, ever.
+async def take_attempt(state: str, *, surface: Surface) -> TakenAttempt | NotTaken:
+    """Take the attempt of `state` on `surface` -- at most once, ever. No
+    default: a caller that forgot it would take another's row.
 
     In a session of its own, COMMITTED before it returns: the caller
     calls Telegram outside any transaction of the database.
@@ -193,11 +207,9 @@ async def take_attempt(state: str) -> TakenAttempt | NotTaken:
     between is the purge deleting the row, which makes it `unknown`: what
     the contract says of an attempt older than a day.
     """
-    fingerprint = state_fingerprint(state)
+    of_row = {"state_hash": state_fingerprint(state), "surface": surface.value}
     async with get_session_factory()() as session:
-        row = (await session.execute(
-            _TAKE, {"state_hash": fingerprint},
-        )).one_or_none()
+        row = (await session.execute(_TAKE, of_row)).one_or_none()
         await session.commit()
         if row is not None:
             return TakenAttempt(
@@ -205,7 +217,7 @@ async def take_attempt(state: str) -> TakenAttempt | NotTaken:
                 redirect_uri=row.redirect_uri,
                 bot_access=row.bot_access,
             )
-        taken = await session.scalar(_WHY_NOT, {"state_hash": fingerprint})
+        taken = await session.scalar(_WHY_NOT, of_row)
         await session.commit()
     if taken is None:
         return NotTaken.UNKNOWN

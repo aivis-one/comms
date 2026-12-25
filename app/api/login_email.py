@@ -94,9 +94,9 @@ from app.login.codes import (
     CodeWrong,
     Purpose,
     RateLimited,
-    Surface,
     check_code,
 )
+from app.login.models import Surface
 
 logger = structlog.get_logger()
 

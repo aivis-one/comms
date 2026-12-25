@@ -56,7 +56,12 @@ from app.core.database import POOLS, ProcessRole, get_session_factory
 from app.core.sanitize import sanitize_text
 from app.core.schema import refuse_foreign_schema
 from app.engine.login_letter import start_code_with_letter
-from app.login.attempts import TakenAttempt, take_attempt
+from app.login.attempts import (
+    NotTaken,
+    TakenAttempt,
+    start_attempt,
+    take_attempt,
+)
 from app.login.codes import (
     CodeAccepted,
     CodeRefused,
@@ -64,7 +69,9 @@ from app.login.codes import (
     CodeWrong,
     Purpose,
     Surface,
+    _address_key,
     _code_hash,
+    _ip_key,
     check_code,
     start_code,
 )
@@ -218,7 +225,9 @@ async def test_the_whole_door_as_the_role(monkeypatch: pytest.MonkeyPatch) -> No
         telegram = await browser.post("/signin/telegram", data={"form": form})
         assert telegram.status_code in (302, 303), telegram.text
         (state,) = parse_qs(urlsplit(telegram.headers["location"]).query)["state"]
-        assert isinstance(await take_attempt(state), TakenAttempt)
+        assert isinstance(
+            await take_attempt(state, surface=Surface.DOOR), TakenAttempt,
+        )
         sent = await browser.get(_next(await browser.post(
             "/signin/email", data={"form": form, "address": _ADDRESS},
         )))
@@ -650,15 +659,16 @@ def test_the_limit_is_the_pools() -> None:
 # the pair of every refusal below.
 _LETTER: dict[str, str] = {
     "type": "'login.email_code'", "title": "''", "body": "''",
-    "target_type": "'address'", "target_value": "'unit-key'",
+    "target_type": "'address'", "target_value": "repeat('cd', 32)",
     "idempotency_key": "'login.email_code:' || repeat('ab', 32)",
-    "fingerprint": "'unit'", "channels": "'[\"email\"]'::jsonb",
+    "fingerprint": "repeat('ef', 32)", "channels": "'[\"email\"]'::jsonb",
     "action_data": "'{\"purpose\": \"sign_in\", \"expires_minutes\": 10}'::jsonb",
     "email": "NULL", "push_on": "'none'", "recipient_schedule": "'respect'",
     "lane": "'interactive'", "retry_max_attempts": "1",
     "retry_backoff_seconds": "1", "scheduled_at": "now()",
     "expiry_at": "now() + interval '10 minutes'", "expiry_layer": "'envelope'",
     "status": "'pending'", "pipeline_attempts": "0",
+    "created_at": "now()",
 }
 
 
@@ -754,6 +764,31 @@ _NOT_THE_LETTER = {
     "telegram-file": {"telegram": "'{\"file\": \"not-a-uuid\"}'::jsonb"},
     "telegram-edit": {"telegram": "'{\"edit_of\": \"not-a-uuid\"}'::jsonb"},
     "telegram-empty": {"telegram": "'{}'::jsonb"},
+    # FIX-C1: what the code of the door writes, column by column -- any
+    # other value the CHECKs took was the role's to give.
+    "status-sent": {"status": "'sent'"},
+    "status-failed": {"status": "'failed'"},
+    "lane": {"lane": "'bulk'"},
+    "correlation": {"correlation": "'x'"},
+    "created-never": {"created_at": "'infinity'"},
+    "created-long-ago": {"created_at": "now() - interval '1 year'"},
+    "scheduled-never": {"scheduled_at": "'infinity'"},
+    "scheduled-later": {"scheduled_at": "now() + interval '1 second'"},
+    "scheduled-before": {"scheduled_at": "now() - interval '1 second'"},
+    "expiry-never": {"expiry_at": "'infinity'"},
+    "expiry-later": {"expiry_at": "now() + interval '10 minutes 1 second'"},
+    "expiry-layer": {"expiry_layer": "'default'"},
+    "target-in-the-clear": {"target_value": "'someone@x.example'"},
+    "fingerprint": {"fingerprint": "'any words'"},
+    # A job past the ceiling of attempts no lane takes and nothing closes.
+    "pipeline": {
+        "pipeline_attempts": "2147483647", "pipeline_step": "'deliver'",
+        "pipeline_error": "'x'",
+    },
+    "pipeline-gate": {
+        "pipeline_attempts": "1", "pipeline_step": "'deliver'",
+        "pipeline_error": "'x'", "pipeline_retry_at": "'infinity'",
+    },
 }
 
 
@@ -907,6 +942,177 @@ async def test_the_role_ends_its_attempts_erased() -> None:
         row = await _code_row(started.attempt)
         assert (row.address, row.code_hash) == (None, None)
         assert getattr(row, end) is not None
+
+
+async def _planted_by_the_role(*, rows: int, ip_key: str | None = None) -> None:
+    """Fresh rows of the door's under the product's keys of the victim: all
+    that the role may insert under them."""
+    await _as_the_role(
+        "INSERT INTO login_codes (attempt_hash, surface, purpose, address,"
+        " address_key, ip_key, code_hash, failures, created_at, expires_at)"
+        " SELECT encode(sha256(convert_to('p' || i, 'UTF8')), 'hex'), 'door',"
+        " 'sign_in', 'x@y', :k, :ip, repeat('a', 64), 0, now(),"
+        " now() + interval '10 minutes' FROM generate_series(1, :n) i",
+        k=_address_key(_VICTIM, Surface.PRODUCT), ip=ip_key, n=rows,
+    )
+
+
+@pytest.mark.usefixtures("box")
+@pytest.mark.parametrize("dead", [False, True], ids=["fresh", "dead"])
+async def test_the_role_shuts_no_sign_in_of_the_products(dead: bool) -> None:
+    """The review's probes: as many rows as shut an address -- fresh, or
+    ended by the role, which it may do to its own --, and the product's
+    start is answered as without them, its code good."""
+    ip = "203.0.113.9"
+    await _planted_by_the_role(rows=20, ip_key=_ip_key(ip, Surface.PRODUCT))
+    if dead:
+        ended = await _as_the_role(
+            "UPDATE login_codes SET failures = 5, exhausted_at = now()",
+        )
+        assert ended.rowcount == 20
+    async with as_the_owner():
+        started = await start_code(
+            surface=Surface.PRODUCT, purpose=Purpose.SIGN_IN, address=_VICTIM,
+            client_ip=ip,
+        )
+    assert isinstance(started, CodeStarted) and started.code is not None
+    accepted = await _the_product_takes(started.attempt, started.code)
+    assert isinstance(accepted, CodeAccepted)
+
+
+# A fresh open sign-in of the door's, by its columns: the pair of every
+# refusal below.
+_FRESH_CODE: dict[str, str] = {
+    "attempt_hash": "repeat('b', 64)", "surface": "'door'",
+    "purpose": "'sign_in'", "address": "'x@y'",
+    "address_key": "repeat('a', 64)", "code_hash": "repeat('a', 64)",
+    "failures": "0", "created_at": "now()",
+    "expires_at": "now() + interval '10 minutes'",
+}
+_FRESH_ATTEMPT: dict[str, str] = {
+    "state_hash": "repeat('b', 64)", "surface": "'door'",
+    "provider": "'telegram'", "redirect_uri": "'https://auth.unit.example/r'",
+    "code_verifier": "repeat('v', 64)", "bot_access": "false",
+    "created_at": "now()", "expires_at": "now() + interval '10 minutes'",
+}
+
+
+def _insert(table: str, columns: dict[str, str]) -> str:
+    return (
+        f"INSERT INTO {table} ({', '.join(columns)})"
+        f" VALUES ({', '.join(columns.values())})"
+    )
+
+
+_ENDED = {"address": "NULL", "code_hash": "NULL"}
+
+
+@pytest.mark.parametrize(("table", "fresh", "changed"), [
+    ("login_codes", _FRESH_CODE, {"surface": "'product'"}),
+    ("login_codes", _FRESH_CODE, {"surface": "DEFAULT"}),
+    ("login_codes", _FRESH_CODE, {"purpose": "'verify'"}),
+    ("login_codes", _FRESH_CODE, {"created_at": "'infinity'"}),
+    ("login_codes", _FRESH_CODE, {"created_at": "now() - interval '1 second'"}),
+    ("login_codes", _FRESH_CODE, {"expires_at": "'infinity'"}),
+    ("login_codes", _FRESH_CODE, {"expires_at": "now()"}),
+    ("login_codes", _FRESH_CODE, {"failures": "1"}),
+    ("login_codes", _FRESH_CODE, {**_ENDED, "taken_at": "now()"}),
+    (
+        "login_codes", _FRESH_CODE,
+        {**_ENDED, "failures": "5", "exhausted_at": "now()"},
+    ),
+    ("login_attempts", _FRESH_ATTEMPT, {"surface": "'product'"}),
+    ("login_attempts", _FRESH_ATTEMPT, {"surface": "DEFAULT"}),
+    ("login_attempts", _FRESH_ATTEMPT, {"created_at": "'infinity'"}),
+    ("login_attempts", _FRESH_ATTEMPT, {"expires_at": "'infinity'"}),
+    ("login_attempts", _FRESH_ATTEMPT, {"expires_at": "now()"}),
+    ("login_attempts", _FRESH_ATTEMPT, {"bot_access": "true"}),
+    (
+        "login_attempts", _FRESH_ATTEMPT,
+        {"code_verifier": "NULL", "taken_at": "now()"},
+    ),
+], ids=[
+    "code-products", "code-unsaid", "code-purpose", "code-never",
+    "code-before", "code-long", "code-over", "code-counted", "code-taken",
+    "code-dead", "attempt-products", "attempt-unsaid", "attempt-never",
+    "attempt-long", "attempt-over", "attempt-bot",
+    "attempt-taken",
+])
+async def test_the_role_inserts_a_fresh_attempt_only(
+    table: str, fresh: dict[str, str], changed: dict[str, str],
+) -> None:
+    """A row the door's code never writes is refused by the policy, and the
+    pair, one the code does write, is taken. (One begun at 'infinity' made
+    the product's start a 500, and no purge took it.)"""
+    with pytest.raises(DBAPIError) as refused:
+        await _as_the_role(_insert(table, {**fresh, **changed}))
+    _refused_by_policy(refused)
+    await _as_the_role(_insert(table, fresh))
+
+
+# ---------------------------------------------------------------------------
+# the attempts through Telegram: the door's rows, taken (FIX-C1)
+# ---------------------------------------------------------------------------
+
+
+async def _telegram_attempt(surface: Surface) -> str:
+    """An attempt of `surface`, by its process; its state."""
+    factory = (
+        get_session_factory() if surface is Surface.DOOR
+        else owner_session_factory()
+    )
+    async with factory() as session:
+        started = await start_attempt(
+            session, surface=surface, redirect_uri="https://unit.example/r",
+            bot_access=False, client_id="123456",
+        )
+        await session.commit()
+    return started.state
+
+
+async def test_the_role_meets_no_telegram_attempt_of_the_products() -> None:
+    """The review's: the role read the verifier of a product's attempt and
+    ended any. It sees and ends its own alone -- without a WHERE, the
+    policy of UPDATE by itself --, and the product's is taken after it."""
+    products = await _telegram_attempt(Surface.PRODUCT)
+    doors = await _telegram_attempt(Surface.DOOR)
+    seen = (await _as_the_role("SELECT state_hash FROM login_attempts")).scalars()
+    assert list(seen) == [_hash(doors)]
+    ended = await _as_the_role("UPDATE login_attempts SET taken_at = now()")
+    assert ended.rowcount == 1
+    assert await take_attempt(doors, surface=Surface.DOOR) is NotTaken.REPLAYED
+    async with as_the_owner():
+        taken = await take_attempt(products, surface=Surface.PRODUCT)
+    assert isinstance(taken, TakenAttempt)
+
+
+@pytest.mark.parametrize("statement", [
+    "UPDATE login_attempts SET code_verifier = repeat('w', 64)",
+    "UPDATE login_attempts SET redirect_uri = 'https://evil.example/'",
+    "UPDATE login_attempts SET expires_at = 'infinity'",
+    "UPDATE login_attempts SET surface = 'product'",
+    "LOCK TABLE login_attempts IN ACCESS EXCLUSIVE MODE",
+    "LOCK TABLE login_codes IN ACCESS EXCLUSIVE MODE",
+], ids=["verifier", "return", "term", "surface", "lock", "lock-codes"])
+async def test_the_role_writes_the_take_and_nothing_else(statement: str) -> None:
+    """Of a row of its own: refused by its rights -- and with them the lock
+    of the table, which stopped every sign-in of the product's."""
+    await _telegram_attempt(Surface.DOOR)
+    with pytest.raises(DBAPIError) as refused:
+        await _as_the_role(statement)
+    assert "permission denied" in str(refused.value.orig), refused.value
+
+
+async def test_an_attempt_taken_is_never_untaken() -> None:
+    """The verifier is gone with the take, so taken_at back to NULL breaks
+    ck_login_attempts_verifier_until_taken; before, the role wrote both."""
+    state = await _telegram_attempt(Surface.DOOR)
+    assert isinstance(
+        await take_attempt(state, surface=Surface.DOOR), TakenAttempt,
+    )
+    with pytest.raises(DBAPIError) as refused:
+        await _as_the_role("UPDATE login_attempts SET taken_at = NULL")
+    assert "ck_login_attempts_verifier_until_taken" in str(refused.value.orig)
 
 
 async def _job_of_another_transaction(**changed: str) -> Any:

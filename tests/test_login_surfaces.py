@@ -163,10 +163,12 @@ class TestTheSurfaces:
 # -----------------------------------------------------------------------------
 
 
-async def _locked_at(minutes_ago: tuple[int, int, int]) -> None:
+async def _locked_at(
+    minutes_ago: tuple[int, int, int], surface: Surface = Surface.DOOR,
+) -> None:
     """Three honest deaths, the last `minutes_ago[2]` minutes ago."""
     for _ in range(3):
-        await _killed(Surface.DOOR)
+        await _killed(surface)
     async with get_session_factory()() as session:
         hashes = [row for row in (await session.execute(
             select(LoginCode.attempt_hash).order_by(LoginCode.created_at),
@@ -180,6 +182,92 @@ async def _locked_at(minutes_ago: tuple[int, int, int]) -> None:
                 " WHERE attempt_hash = :h"
             ), {"m": ago, "h": attempt_hash})
         await session.commit()
+
+
+async def _planted(
+    whose: Surface, address_key: str, *, ip_key: str | None = None,
+    dead: bool, rows: int,
+) -> None:
+    """Rows of `whose` under keys of another surface's: what a door broken
+    into, holding the pepper, writes."""
+    async with get_session_factory()() as session:
+        await session.execute(text(
+            "INSERT INTO login_codes (attempt_hash, surface, purpose, address,"
+            " address_key, ip_key, code_hash, failures, created_at, expires_at,"
+            " exhausted_at) SELECT encode(sha256(convert_to('p' || i, 'UTF8')),"
+            " 'hex'), :whose, 'sign_in', CASE WHEN :dead THEN NULL ELSE 'x@y' END,"
+            " :address_key, :ip_key, CASE WHEN :dead THEN NULL ELSE repeat('a', 64)"
+            " END, CASE WHEN :dead THEN 5 ELSE 0 END, now(),"
+            " now() + interval '10 minutes', CASE WHEN :dead THEN now() END"
+            " FROM generate_series(1, :rows) i"
+        ), {
+            "whose": whose.value, "dead": dead, "rows": rows,
+            "address_key": address_key, "ip_key": ip_key,
+        })
+        await session.commit()
+
+
+class TestTheCountsAreByTheColumn:
+    """A surface's own rows, whatever key they carry (FIX-C1): until then a
+    row counted for the surface its KEY was of, and the door's rows under
+    the product's keys shut the product's sign-in. The pair of each: as many
+    rows of the surface's own do count."""
+
+    @pytest.mark.parametrize("counted", list(Surface))
+    @pytest.mark.parametrize("planted", list(Surface))
+    async def test_the_address(self, planted: Surface, counted: Surface) -> None:
+        key = _hmac(f"address:{counted}", _VICTIM)
+        await _planted(planted, key, dead=False, rows=ADDRESS_STARTS)
+        answer = await _start(counted)
+        assert isinstance(answer, RateLimited) is (planted is counted), answer
+
+    @pytest.mark.parametrize("counted", list(Surface))
+    @pytest.mark.parametrize("planted", list(Surface))
+    async def test_the_lock(self, planted: Surface, counted: Surface) -> None:
+        key = _hmac(f"address:{counted}", _VICTIM)
+        await _planted(planted, key, dead=True, rows=codes.LOCK_DEATHS)
+        started = await _started(counted)
+        assert (started.code is None) is (planted is counted)
+
+    async def test_the_lock_counts_no_death_of_anothers(self) -> None:
+        """Any number of deaths of the door's under the product's key, and
+        one honest of the product's after them: no lock -- the deaths
+        counted up to one are the surface's own too."""
+        await _planted(
+            Surface.DOOR, _hmac("address:product", _VICTIM), dead=True, rows=4,
+        )
+        await _killed(Surface.PRODUCT)
+        assert (await _started(Surface.PRODUCT)).code is not None
+
+    @pytest.mark.parametrize("planted", list(Surface))
+    async def test_no_death_of_anothers_prolongs_the_lock(
+        self, planted: Surface,
+    ) -> None:
+        """Three deaths of the product's 70 to 62 minutes ago -- their lock
+        is over --, and one 50 minutes ago under the key: the door's, no
+        lock; the pair, the product's own, a lock of an hour from it."""
+        await _locked_at((70, 65, 62), Surface.PRODUCT)
+        await _planted(
+            planted, _hmac("address:product", _VICTIM), dead=True, rows=1,
+        )
+        async with get_session_factory()() as session:
+            await session.execute(text(
+                "UPDATE login_codes SET exhausted_at = now() - interval '50 minutes'"
+                " WHERE exhausted_at = created_at"
+            ))
+            await session.commit()
+        started = await _started(Surface.PRODUCT)
+        assert (started.code is None) is (planted is Surface.PRODUCT)
+
+    @pytest.mark.parametrize("counted", list(Surface))
+    @pytest.mark.parametrize("planted", list(Surface))
+    async def test_the_ip(self, planted: Surface, counted: Surface) -> None:
+        await _planted(
+            planted, "b" * 64, dead=False, rows=codes.IP_STARTS,
+            ip_key=_hmac(f"ip:{counted}", "203.0.113.9"),
+        )
+        answer = await _start(counted, client_ip="203.0.113.9")
+        assert isinstance(answer, RateLimited) is (planted is counted), answer
 
 
 class TestAnAttemptIsItsSurfaces:

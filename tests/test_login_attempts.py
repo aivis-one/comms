@@ -41,19 +41,26 @@ from app.login.attempts import (
     start_attempt,
     take_attempt,
 )
-from app.login.models import LoginAttempt
+from app.login.models import LoginAttempt, Surface
 
 _RETURN = "https://product.example.org/auth/telegram/return"
 
 
-async def _start(bot_access: bool = False) -> StartedAttempt:
+async def _start(
+    bot_access: bool = False, surface: Surface = Surface.PRODUCT,
+) -> StartedAttempt:
     async with get_session_factory()() as session:
         started = await start_attempt(
-            session, redirect_uri=_RETURN, bot_access=bot_access,
-            client_id="123456",
+            session, surface=surface, redirect_uri=_RETURN,
+            bot_access=bot_access, client_id="123456",
         )
         await session.commit()
     return started
+
+
+async def _take(state: str) -> TakenAttempt | NotTaken:
+    """The product's take, as its starts here."""
+    return await take_attempt(state, surface=Surface.PRODUCT)
 
 
 def _hash(state: str) -> str:
@@ -88,7 +95,7 @@ def _challenge_of(started: StartedAttempt) -> str:
 class TestTheTake:
     async def test_a_fresh_attempt_is_taken_and_committed(self) -> None:
         started = await _start(bot_access=True)
-        taken = await take_attempt(started.state)
+        taken = await _take(started.state)
         assert isinstance(taken, TakenAttempt)
         # The verifier the start made: its challenge is the URL's.
         assert code_challenge(taken.code_verifier) == _challenge_of(started)
@@ -102,15 +109,30 @@ class TestTheTake:
 
     async def test_twice_is_replayed(self) -> None:
         started = await _start()
-        assert isinstance(await take_attempt(started.state), TakenAttempt)
-        assert await take_attempt(started.state) is NotTaken.REPLAYED
-        assert await take_attempt(started.state) is NotTaken.REPLAYED
+        assert isinstance(await _take(started.state), TakenAttempt)
+        assert await _take(started.state) is NotTaken.REPLAYED
+        assert await _take(started.state) is NotTaken.REPLAYED
+
+    @pytest.mark.parametrize("whose", list(Surface))
+    async def test_the_other_surface_does_not_know_it(self, whose: Surface) -> None:
+        """An attempt asked on the other surface is unknown, open and taken
+        alike, and nothing of it is written; on its own it is taken once."""
+        other = Surface.DOOR if whose is Surface.PRODUCT else Surface.PRODUCT
+        started = await _start(surface=whose)
+        assert await take_attempt(started.state, surface=other) is NotTaken.UNKNOWN
+        row = await _row(started.state)
+        assert row is not None and row.surface == whose.value
+        assert row.taken_at is None and row.code_verifier is not None
+        taken = await take_attempt(started.state, surface=whose)
+        assert isinstance(taken, TakenAttempt)
+        assert await take_attempt(started.state, surface=whose) is NotTaken.REPLAYED
+        assert await take_attempt(started.state, surface=other) is NotTaken.UNKNOWN
 
     async def test_never_given_is_unknown(self) -> None:
         """EMPTY: a table with no row, and a table with another's."""
-        assert await take_attempt("x" * 43) is NotTaken.UNKNOWN
+        assert await _take("x" * 43) is NotTaken.UNKNOWN
         other = await _start()
-        assert await take_attempt("y" * 43) is NotTaken.UNKNOWN
+        assert await _take("y" * 43) is NotTaken.UNKNOWN
         assert (await _row(other.state)).code_verifier is not None  # type: ignore[union-attr]
 
     @pytest.mark.parametrize("ago", [
@@ -120,16 +142,16 @@ class TestTheTake:
     async def test_past_its_term_is_expired(self, ago: timedelta) -> None:
         started = await _start()
         await _age(started.state, ago)
-        assert await take_attempt(started.state) is NotTaken.EXPIRED
+        assert await _take(started.state) is NotTaken.EXPIRED
         row = await _row(started.state)
         assert row is not None and row.code_verifier is not None
         assert row.taken_at is None
 
     async def test_taken_then_past_its_term_is_replayed(self) -> None:
         started = await _start()
-        assert isinstance(await take_attempt(started.state), TakenAttempt)
+        assert isinstance(await _take(started.state), TakenAttempt)
         await _age(started.state, timedelta(hours=1))
-        assert await take_attempt(started.state) is NotTaken.REPLAYED
+        assert await _take(started.state) is NotTaken.REPLAYED
 
     @pytest.mark.parametrize("taken_first", [False, True], ids=["fresh", "taken"])
     async def test_older_than_a_day_is_unknown_purged_or_not(
@@ -137,16 +159,16 @@ class TestTheTake:
     ) -> None:
         started = await _start()
         if taken_first:
-            assert isinstance(await take_attempt(started.state), TakenAttempt)
+            assert isinstance(await _take(started.state), TakenAttempt)
         await _age(started.state, ATTEMPT_KEEP + timedelta(minutes=30))
         assert await _row(started.state) is not None  # not purged yet
-        assert await take_attempt(started.state) is NotTaken.UNKNOWN
+        assert await _take(started.state) is NotTaken.UNKNOWN
 
     async def test_purged_is_unknown(self) -> None:
         started = await _start()
         await _age(started.state, ATTEMPT_KEEP + timedelta(hours=1))
         assert await purge_login_attempts() == 1
-        assert await take_attempt(started.state) is NotTaken.UNKNOWN
+        assert await _take(started.state) is NotTaken.UNKNOWN
 
     def test_the_results_keep_secrets_out_of_their_repr(self) -> None:
         started = StartedAttempt(
@@ -206,7 +228,7 @@ class TestTheRace:
             ),
             {"h": _hash(started.state)},
         )
-        tasks = [asyncio.create_task(take_attempt(started.state)) for _ in range(2)]
+        tasks = [asyncio.create_task(_take(started.state)) for _ in range(2)]
         await _until_both_wait(pid, tasks)
         await holder.rollback()
         results = await asyncio.gather(*tasks)
@@ -281,12 +303,13 @@ class TestThePurge:
 
 _INSERT = text(
     "INSERT INTO login_attempts (state_hash, provider, redirect_uri, "
-    "code_verifier, bot_access, created_at, expires_at, taken_at) VALUES "
+    "code_verifier, bot_access, created_at, expires_at, taken_at, surface) VALUES "
     "(:h, :provider, 'https://r.example.org/', :verifier, false, now(), "
-    "now() + interval '10 minutes', CASE WHEN :taken THEN now() END)"
+    "now() + interval '10 minutes', CASE WHEN :taken THEN now() END, "
+    ":surface)"
 )
 _GOOD = {"h": "a" * 64, "provider": "telegram", "verifier": "v" * 64,
-         "taken": False}
+         "taken": False, "surface": "product"}
 
 
 class TestTheChecks:
@@ -296,8 +319,10 @@ class TestTheChecks:
         {"h": "unit-state-in-the-clear-" + "x" * 19},
         {"verifier": None},  # not taken, no verifier
         {"taken": True},  # taken, the verifier kept
+        {"surface": "other"},
+        {"surface": None},  # the CHECK passes a NULL; the column does not
     ], ids=["provider", "hash-upper", "state-in-clear", "untaken-null",
-            "taken-kept"])
+            "taken-kept", "surface", "surface-null"])
     async def test_refused(self, change: dict[str, Any]) -> None:
         async with get_session_factory()() as session:
             with pytest.raises(IntegrityError):
@@ -306,7 +331,8 @@ class TestTheChecks:
     @pytest.mark.parametrize("change", [
         {},
         {"verifier": None, "taken": True},  # taken, the verifier gone
-    ], ids=["untaken", "taken"])
+        {"surface": "door"},
+    ], ids=["untaken", "taken", "door"])
     async def test_the_pair_accepted(self, change: dict[str, Any]) -> None:
         async with get_session_factory()() as session:
             await session.execute(_INSERT, {**_GOOD, **change})

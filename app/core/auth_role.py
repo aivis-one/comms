@@ -7,12 +7,13 @@
 # as ROLE, which may do what the door does and nothing else -- no letter's
 # text, no journal, no code of another's letter, no DDL.
 #
-# WHAT THE DATABASE ITSELF BOUNDS (migrations 0059, 0060, 0066): of the
-# engine's tables ROLE writes the job of the door's letter of a code and
-# nothing else -- row security on notifications, notification_transitions
-# and login_letters; of the attempts of a code (login_codes) it meets the
-# door's alone, never the product's, and changes only a row's count and its
-# end; the address book it never reads -- it finds a person and asks whether
+# WHAT THE DATABASE ITSELF BOUNDS (migrations 0059, 0060, 0066, 0067): of
+# the engine's tables ROLE writes the job of the door's letter of a code, as
+# the door's code writes it, and nothing else -- row security on
+# notifications, notification_transitions and login_letters; of the attempts
+# of a sign-in (login_codes, login_attempts) it meets the door's alone,
+# never the product's, inserts a fresh one, and changes only a row's count
+# and its end; the address book it never reads -- it finds a person and asks whether
 # one is active through the functions of FUNCTION rows of RIGHTS, which give
 # an id, a locale and the address that was asked.
 #
@@ -66,9 +67,18 @@
 # never another text. Binding them in the database is a second writer of
 # the starts.
 #
-# KNOWN CEILING: the policies of 0059 and 0066 are TO PUBLIC -- a role of
-# another process, when there is one, meets them as ROLE does, until it has
-# its own.
+# KNOWN CEILING: five columns of the letter's job are the product's profile's
+# (category, push_on, recipient_schedule, retry_max_attempts,
+# retry_backoff_seconds), which the database does not know: a door broken
+# into gives them any value their CHECKs take. Ten minutes bound the job.
+#
+# KNOWN CEILING: the advisory locks of Postgres are any role's (PUBLIC): a
+# door broken into may hold the one of the product's key of an address, and
+# the product's starts of it wait (app/login/codes.py).
+#
+# KNOWN CEILING: the policies of 0059, 0066 and 0067 are TO PUBLIC -- a role
+# of another process, when there is one, meets them as ROLE does, until it
+# has its own.
 #
 # KNOWN CEILING: one database of comms on a cluster. The role is the
 # cluster's: an alembic command that leads another database of the same
@@ -145,7 +155,10 @@ RIGHTS: tuple[tuple[str, str], ...] = (
         "SELECT, INSERT, UPDATE (failures, taken_at, exhausted_at)",
     ),
     ("login_code_locked_starts", "SELECT, INSERT"),
-    ("login_attempts", "SELECT, INSERT, UPDATE"),
+    # Telegram's attempts, the door's alone (0067's row security): taken, and
+    # the verifier erased by the table's trigger. By the column -- UPDATE of
+    # the whole table is also the right to LOCK it from the product.
+    ("login_attempts", "SELECT, INSERT, UPDATE (taken_at)"),
     # The job of a code's letter, and nothing else (0059's row security):
     # inserted; read back the columns the insert returns and the ones the
     # policies of its journal and its letter ask; never a text.

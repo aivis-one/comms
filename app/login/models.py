@@ -22,12 +22,23 @@
 # =============================================================================
 
 from datetime import datetime
+from enum import StrEnum
 
 from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.constants import FINGERPRINT_LEN, MAX_EMAIL_LEN
 from app.core.database import Base
+
+
+class Surface(StrEnum):
+    """Whose an attempt is -- of either table, its column `surface`: the
+    product's route's (comms-app), or comms' own sign-in page's
+    (comms-auth), whose role meets the door's rows alone (migrations 0066,
+    0067)."""
+
+    PRODUCT = "product"
+    DOOR = "door"
 
 
 class LoginAttempt(Base):
@@ -44,10 +55,16 @@ class LoginAttempt(Base):
         String(FINGERPRINT_LEN), primary_key=True,
     )
     provider: Mapped[str] = mapped_column(String(16), nullable=False)
+    # Whose attempt it is (Surface). The default is the product's -- a door
+    # that forgot to say is refused.
+    surface: Mapped[str] = mapped_column(
+        String(8), nullable=False, server_default="product",
+    )
     # The product's own return address, used by the code exchange as it
     # came (REDIRECT_URI_MAX of app/login/attempts.py).
     redirect_uri: Mapped[str] = mapped_column(String(2048), nullable=False)
-    # The PKCE verifier; NULL from the moment the attempt is taken.
+    # The PKCE verifier; NULL from the moment the attempt is taken (the
+    # trigger login_attempts_erased, migration 0067).
     code_verifier: Mapped[str | None] = mapped_column(String(128), nullable=True)
     bot_access: Mapped[bool] = mapped_column(Boolean, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
@@ -82,9 +99,8 @@ class LoginCode(Base):
     attempt_hash: Mapped[str] = mapped_column(
         String(FINGERPRINT_LEN), primary_key=True,
     )
-    # Whose attempt it is, product or door (app/login/codes.py Surface):
-    # comms-auth's role meets the door's rows alone (migration 0066). The
-    # default is the product's -- a door that forgot to say is refused.
+    # Whose attempt it is (Surface). The default is the product's -- a door
+    # that forgot to say is refused.
     surface: Mapped[str] = mapped_column(
         String(8), nullable=False, server_default="product",
     )

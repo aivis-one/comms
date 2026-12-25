@@ -42,6 +42,7 @@ from app.login.identity import (
     bot_access_granted,
     verify_identity,
 )
+from app.login.models import Surface
 
 
 class Refusal(StrEnum):
@@ -85,10 +86,11 @@ def _utc_now() -> datetime:
 
 
 async def complete_sign_in(
-    state: str, code: str, *, client_id: str, client_secret: str,
+    state: str, code: str, *, surface: Surface, client_id: str, client_secret: str,
 ) -> SignedIn | SignInRefused:
-    """Complete the sign-in of `state` with Telegram's `code`."""
-    taken = await take_attempt(state)
+    """Complete the sign-in of `state`, begun on `surface`, with Telegram's
+    `code`."""
+    taken = await take_attempt(state, surface=surface)
     if isinstance(taken, NotTaken):
         return SignInRefused(_NOT_TAKEN[taken], taken.value)
 

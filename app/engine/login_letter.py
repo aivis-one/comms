@@ -64,10 +64,10 @@ from app.login.codes import (
     LetterOrder,
     Purpose,
     RateLimited,
-    Surface,
     mask_code,
     start_code,
 )
+from app.login.models import Surface
 
 
 async def enqueue_login_letter(session: AsyncSession, order: LetterOrder) -> None:
@@ -93,6 +93,9 @@ async def enqueue_login_letter(session: AsyncSession, order: LetterOrder) -> Non
             "purpose": order.purpose.value,
             "expires_minutes": int(CODE_LIFETIME.total_seconds()) // 60,
         },
+        # The database's now() of the start, not this process's clock: the
+        # door's role may write no other (migration 0067).
+        scheduled_at=order.expires_at - CODE_LIFETIME,
         expiry_at=order.expires_at,
         address_target=True,
     )

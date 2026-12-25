@@ -68,6 +68,7 @@ from app.core.channels import telegram_bot_id
 from app.core.config import settings
 from app.login.attempts import PROVIDER_TELEGRAM, REDIRECT_URI_MAX, start_attempt
 from app.login.complete import Refusal, SignInRefused, complete_sign_in
+from app.login.models import Surface
 
 logger = structlog.get_logger()
 
@@ -170,6 +171,7 @@ async def start(body: LoginStartIn, session: DbSession) -> dict[str, Any]:
     """Record a sign-in attempt; where to send the browser."""
     started = await start_attempt(
         session,
+        surface=Surface.PRODUCT,
         redirect_uri=body.redirect_uri,
         bot_access=body.bot_access,
         client_id=telegram_bot_id(settings.telegram_bot_token),
@@ -239,6 +241,7 @@ async def complete(body: LoginCompleteIn) -> JSONResponse:
     outcome = await complete_sign_in(
         body.state,
         body.code,
+        surface=Surface.PRODUCT,
         client_id=telegram_bot_id(settings.telegram_bot_token),
         client_secret=settings.telegram_login_client_secret,
     )

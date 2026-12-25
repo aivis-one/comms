@@ -60,6 +60,7 @@ from app.oauth.authorize import keep_request
 from app.oauth.limits import AddressLimit
 from app.oauth.signin import (
     ADDRESS,
+    CODE,
     SESSION_COOKIE,
     SIGNIN_COOKIE,
     SignInCookie,
@@ -568,10 +569,76 @@ class TestTheCookieIsTheClients:
         assert (await browser.get("/signin/go")).status_code == 200
         assert len(_CODES) == await _letters() == 1
 
+    async def _with_a_code(self, browser: AsyncClient, code: str) -> None:
+        """An attempt begun, and `code` put in its cookie by the client."""
+        _, form = await _signin(browser)
+        await _step(browser, "/signin/email", {"form": form, "address": _ADDRESS})
+        cookie = SignInCookie.read(browser.cookies.get(SIGNIN_COOKIE))
+        assert cookie is not None and cookie.attempt
+        browser.cookies.clear()
+        browser.cookies.set(
+            SIGNIN_COOKIE, cookie.entering(CODE, code).value(),
+            domain="auth.unit.example",
+        )
+
+    @pytest.mark.parametrize("code", [
+        "1" * 5000, "12\x0034", "\u0661\u0662\u0663\u0664\u0665\u0666",
+        "12345", "1234567", "123456\n",
+    ], ids=["5000", "nul", "arabic", "five", "seven", "a-line"])
+    async def test_no_check_of_what_a_form_refuses(
+        self, browser: AsyncClient, code: str,
+    ) -> None:
+        """400, the form of the code, as the POST answers; no wrong code
+        counted, the cookie holds it no more, and the right one is taken
+        after it. Before: each was a wrong code of the attempt's five."""
+        await _person(email=_ADDRESS)
+        await self._with_a_code(browser, code)
+        for status in (400, 200):  # opened again: the form, nothing to take
+            answer = await browser.get("/signin/go")
+            assert answer.status_code == status
+            assert '<form method="post" action="/signin/email/code">' in answer.text
+            assert await _failures() == 0
+        left = SignInCookie.read(browser.cookies.get(SIGNIN_COOKIE))
+        assert left is not None and left.given == "" and left.attempt
+        signed = await _step(browser, "/signin/email/code", {
+            "form": left.form, "code": _CODES[-1],
+        })
+        assert signed.status_code == 302, signed.text
+
+    async def test_six_digits_are_checked(self, browser: AsyncClient) -> None:
+        """The pair: six digits in the cookie, wrong, are counted."""
+        await self._with_a_code(browser, "000000")
+        if _CODES[-1] == "000000":
+            pytest.skip("the one code in a million")
+        assert (await browser.get("/signin/go")).status_code == 400
+        assert await _failures() == 1
+
+    @pytest.mark.parametrize("code", ["123456", "1" * 5000], ids=["six", "5000"])
+    async def test_a_code_of_no_attempt(
+        self, browser: AsyncClient, code: str,
+    ) -> None:
+        """No attempt begun in this browser: the word to begin again,
+        whatever the code -- a form of the code would have none to check."""
+        request, form = await _signin(browser)
+        browser.cookies.clear()
+        browser.cookies.set(
+            SIGNIN_COOKIE, SignInCookie(request, form).entering(CODE, code).value(),
+            domain="auth.unit.example",
+        )
+        _begin_again(await browser.get("/signin/go"))
+
 
 # ---------------------------------------------------------------------------
 # a button pressed twice, a page opened again
 # ---------------------------------------------------------------------------
+
+
+async def _failures() -> int:
+    async with owner_session_factory()() as session:
+        failures = (await session.execute(
+            text("SELECT failures FROM login_codes"),
+        )).scalar_one()
+    return int(failures)
 
 
 async def _letters() -> int:

@@ -185,10 +185,10 @@ from app.login.codes import (
     CodeWrong,
     Purpose,
     RateLimited,
-    Surface,
     check_code,
 )
 from app.login.complete import Refusal, SignInRefused, complete_sign_in
+from app.login.models import Surface
 from app.oauth.authorize import (
     NOT_REACHED,
     AuthorizeLater,
@@ -686,7 +686,8 @@ async def signin_telegram_route(request: Request) -> Response:
     cookie, _ = step
     async with get_session_factory()() as session:
         started = await start_attempt(
-            session, redirect_uri=f"{_issuer()}{TELEGRAM_RETURN_PATH}",
+            session, surface=Surface.DOOR,
+            redirect_uri=f"{_issuer()}{TELEGRAM_RETURN_PATH}",
             bot_access=False, client_id=settings.telegram_bot_id,
         )
         await session.commit()
@@ -720,7 +721,7 @@ async def signin_telegram_return_route(request: Request) -> Response:
         return _again(door, _language(request))
     assert state is not None
     outcome = await complete_sign_in(
-        state, code, client_id=settings.telegram_bot_id,
+        state, code, surface=Surface.DOOR, client_id=settings.telegram_bot_id,
         client_secret=settings.telegram_login_client_secret,
     )
     if isinstance(outcome, SignInRefused):
@@ -788,6 +789,18 @@ async def signin_email_route(request: Request) -> Response:
     return _entered(request, door, cookie, ADDRESS, address)
 
 
+def _code_refused(
+    request: Request, door: OAuthDoor, cookie: SignInCookie, code: str | None,
+) -> Response | None:
+    """The one rule of a code given to the sign-in, asked of the form
+    (signin_code_route) and of the cookie (signin_go_route), as
+    _address_refused is of an address: None -- six digits; else the form of
+    the code with the word to try again, 400, and no wrong code counted."""
+    if code is not None and _CODE.fullmatch(code):
+        return None
+    return _code_page(request, door, cookie, 400)
+
+
 async def signin_code_route(request: Request) -> Response:
     """POST /signin/email/code: six digits, taken on to GET /signin/go."""
     door = _door_of_pages()
@@ -798,8 +811,10 @@ async def signin_code_route(request: Request) -> Response:
     code = _single(fields, "code")
     if not cookie.attempt:
         return _again(door, _language(request), 400)
-    if code is None or not _CODE.fullmatch(code):
-        return _code_page(request, door, cookie, 400)
+    refused = _code_refused(request, door, cookie, code)
+    if refused is not None:
+        return refused
+    assert code is not None
     return _entered(request, door, cookie, CODE, code)
 
 
@@ -809,8 +824,9 @@ async def signin_go_route(request: Request) -> Response:
     to take -- the page opened again -- is the form of the code, and no
     second letter. An address of another site that leads here does nothing
     the person did not ask: it cannot write the cookie. The browser's owner
-    can, so an address is held to the form's rule again (_address_refused),
-    and one refused leaves the cookie."""
+    can, so what it holds is held to the form's rule again
+    (_address_refused, _code_refused), and what is refused leaves the
+    cookie."""
     door = _door_of_pages()
     held = _held(request, door)
     if held is not None:
@@ -831,6 +847,11 @@ async def signin_go_route(request: Request) -> Response:
             _cookie(refused, SIGNIN_COOKIE, cookie.value(), SIGNIN_COOKIE_SECONDS)
             return refused
         return await _letter_sent(request, door, cookie, value)
+    if not cookie.attempt:
+        return _again(door, _language(request))
+    refused = _code_refused(request, door, cookie, value)
+    if refused is not None:
+        return refused
     return await _code_checked(request, door, cookie, value)
 
 

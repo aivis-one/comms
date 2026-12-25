@@ -51,19 +51,32 @@
 # EACH SURFACE ITS OWN COUNTS (R-A; review 4.6, 1.1). A start comes from
 # the product's route (Surface.PRODUCT, app/api/login_email.py) or from
 # comms' own sign-in page, open to the internet (Surface.DOOR,
-# app/auth.py). The keys of the address and of the IP are of the
-# surface's own domain (_address_key, _ip_key), so its windows and its
-# lock are its own: an anonymous on the door who kills attempts of
-# another's address locks that address ON THE DOOR, never for the
-# product's sign-in. A link's key is the product's alone (the door never
-# links).
+# app/auth.py). A window and the lock count the rows of the start's
+# surface alone (`surface` in every one of their statements) -- by the
+# column, not by the key: the keys of the address and of the IP are of the
+# surface's own domain too (_address_key, _ip_key), but the door holds the
+# pepper and can write a row of its own under the product's key. So the
+# windows and the lock of a surface are its own: an anonymous on the door
+# who kills attempts of another's address locks that address ON THE DOOR,
+# never for the product's sign-in. A link's key is the product's alone (the door
+# never links).
 #
 # A ROW IS ITS SURFACE'S (`surface`, migration 0066). The check names its
 # surface, and an attempt of another's is unknown to it. comms-auth's role
 # (app/core/auth_role.py) reads, writes and inserts the door's rows alone
 # -- row security --, and of a row changes its count and its end, never the
-# address, the code or the purpose: so a door broken into, which holds the
-# pepper, neither makes nor bends nor reads an attempt the product takes.
+# address, the code or the purpose; the row it inserts is a fresh open
+# sign-in of ten minutes at most, begun now (migration 0067). So a door
+# broken into, which holds the pepper, neither makes nor bends nor reads an
+# attempt the product takes, nor is counted in the product's limits.
+#
+# KNOWN CEILING: the advisory lock of a key (THE LOCK ORDER below) is no
+# row's, and any role of the database may take any: a door broken into that
+# holds the lock of the product's key of an address keeps the product's
+# starts of that address waiting to lock_timeout of comms-app
+# (app/core/database.py LIMITS, 5 s), 55P03, 500 `internal`, for as long as
+# it holds it. No other address waits. To close it: pg_advisory_* taken from
+# PUBLIC, the door's own keys locked through a function.
 #
 # KNOWN CEILING: the marks (login_code_locked_starts) carry no surface: the
 # role may mark an attempt of the product's whose hash it knows, and that
@@ -136,6 +149,7 @@ from app.core.addresses import client_address_key
 from app.core.config import settings
 from app.core.database import get_session_factory
 from app.login.attempts import state_fingerprint
+from app.login.models import Surface
 
 # The terms of the contract (form 4.4, part A 1.3): constants of comms,
 # not settings.
@@ -237,14 +251,6 @@ class CodeWrong:
     remaining: int
 
 
-class Surface(StrEnum):
-    """Where a start comes from: each its own windows and lock (the
-    header)."""
-
-    PRODUCT = "product"
-    DOOR = "door"
-
-
 class CodeRefused(StrEnum):
     """Why a code was not checked against its attempt."""
 
@@ -341,7 +347,8 @@ _WAIT = (
 )
 _NTH_NEWEST = (
     "SELECT created_at FROM login_codes"
-    " WHERE {column} = :key AND created_at > now() - :window"
+    " WHERE {column} = :key AND surface = :surface"
+    " AND created_at > now() - :window"
     " ORDER BY created_at DESC OFFSET :n - 1 LIMIT 1"
 )
 _ADDRESS_WAIT = text(
@@ -361,7 +368,8 @@ _IP_WAIT = text(
 # address the key had in the window is no new one.
 _LINK_WAIT = text(_WAIT.format(rows=(
     "SELECT max(created_at) AS created_at FROM login_codes"
-    " WHERE link_key_hash = :key AND created_at > now() - :window"
+    " WHERE link_key_hash = :key AND surface = :surface"
+    " AND created_at > now() - :window"
     " AND address_key <> :address_key"
     " GROUP BY address_key"
     " ORDER BY created_at DESC OFFSET :n - 1 LIMIT 1"
@@ -379,11 +387,11 @@ _UNMARKED = (
 )
 _LOCKED = text(
     "SELECT EXISTS (SELECT 1 FROM login_codes d"
-    " WHERE d.address_key = :address_key"
+    " WHERE d.address_key = :address_key AND d.surface = :surface"
     " AND d.exhausted_at > now() - :lock_time"
     + _UNMARKED.format(row="d")
     + " AND (SELECT count(*) FROM login_codes e"
-    " WHERE e.address_key = :address_key"
+    " WHERE e.address_key = :address_key AND e.surface = :surface"
     " AND e.exhausted_at > d.exhausted_at - :span"
     " AND e.exhausted_at <= d.exhausted_at"
     + _UNMARKED.format(row="e")
@@ -481,19 +489,23 @@ async def start_code(
         for key in (address_key, link_key_hash, ip_key):
             if key is not None:
                 await session.execute(_LOCK, {"id": _lock_id(key)})
-        waits = [await session.scalar(_ADDRESS_WAIT, {"key": address_key})]
+        counted = {"surface": surface.value}
+        waits = [await session.scalar(
+            _ADDRESS_WAIT, {"key": address_key, **counted},
+        )]
         if link_key_hash is not None:
             waits.append(await session.scalar(
-                _LINK_WAIT, {"key": link_key_hash, "address_key": address_key},
+                _LINK_WAIT,
+                {"key": link_key_hash, "address_key": address_key, **counted},
             ))
         if ip_key is not None:
-            waits.append(await session.scalar(_IP_WAIT, {"key": ip_key}))
+            waits.append(await session.scalar(_IP_WAIT, {"key": ip_key, **counted}))
         over = [wait for wait in waits if wait is not None]
         if over:
             await session.rollback()
             return RateLimited(retry_after=max(over))
         locked = bool(await session.scalar(
-            _LOCKED, {"address_key": address_key},
+            _LOCKED, {"address_key": address_key, **counted},
         ))
         attempt = secrets.token_urlsafe(ATTEMPT_BYTES)
         attempt_hash = state_fingerprint(attempt)

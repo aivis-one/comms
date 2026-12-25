@@ -404,13 +404,17 @@ MIGRATION_OWNED_INDEXES: dict[str, IndexShape] = {
     ),
     # The windows of the limits of a code's attempt (A-2, migration
     # 0043, app/login/codes.py start_code): equality on the key, a range
-    # on created_at. The two of a key that may be NULL are partial -- a
+    # on created_at. The address's and the IP's by the surface between them
+    # (migration 0067): the rows the door may write under the product's key
+    # are not walked by the product's start; a link's rows are the
+    # product's alone. The two of a key that may be NULL are partial -- a
     # row without one is never looked up by it.
     "ix_login_codes_address_window": IndexShape(
         unique=False,
         definition=(
             "CREATE INDEX ix_login_codes_address_window "
-            "ON public.login_codes USING btree (address_key, created_at)"
+            "ON public.login_codes USING btree "
+            "(address_key, surface, created_at)"
         ),
     ),
     "ix_login_codes_link_window": IndexShape(
@@ -425,7 +429,7 @@ MIGRATION_OWNED_INDEXES: dict[str, IndexShape] = {
         unique=False,
         definition=(
             "CREATE INDEX ix_login_codes_ip_window "
-            "ON public.login_codes USING btree (ip_key, created_at) "
+            "ON public.login_codes USING btree (ip_key, surface, created_at) "
             "WHERE (ip_key IS NOT NULL)"
         ),
     ),
@@ -577,6 +581,8 @@ MIGRATION_OWNED_CHECKS = frozenset({
     # exactly while the attempt is not taken.
     "ck_login_attempts_provider",
     "ck_login_attempts_state_hash",
+    # Whose attempt it is (migration 0067): the product's or the door's.
+    "ck_login_attempts_surface",
     "ck_login_attempts_verifier_until_taken",
     # A code's attempt (A-2, migration 0043): one of the four purposes;
     # fingerprints and HMACs, never the attempt, the code, the IP or a
@@ -703,6 +709,17 @@ MIGRATION_OWNED_TRIGGERS: dict[str, TriggerShape] = {
             "BEGIN NEW.address := NULL; NEW.link_label := NULL; "
             "NEW.code_hash := NULL; RETURN NEW; END"
         ),
+    ),
+    # An attempt of a sign-in through Telegram taken keeps no verifier,
+    # whoever takes it (app/login/attempts.py, migration 0067).
+    "login_attempts_erased": TriggerShape(
+        definition=(
+            "CREATE TRIGGER login_attempts_erased BEFORE UPDATE ON "
+            "public.login_attempts FOR EACH ROW WHEN ((new.taken_at IS NOT "
+            "NULL)) EXECUTE FUNCTION login_attempts_erase()"
+        ),
+        function="login_attempts_erase",
+        source="BEGIN NEW.code_verifier := NULL; RETURN NEW; END",
     ),
 }
 
