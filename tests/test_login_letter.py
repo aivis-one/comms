@@ -251,7 +251,9 @@ class TestTheLetter:
         for _ in range(3):
             dead = await _start()
             for _ in range(5):
-                await check_code(dead.attempt, _wrong(dead.code))
+                await check_code(
+                    dead.attempt, _wrong(dead.code), surface=Surface.PRODUCT,
+                )
         assert len(await _jobs()) == 3
         locked = await _start()
         assert locked.code is None

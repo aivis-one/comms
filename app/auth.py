@@ -165,7 +165,7 @@ from fastapi.responses import (
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.core.config import AUTH_PROCESS, settings
-from app.core.constants import MAX_EMAIL_LEN, MAX_OAUTH_NAME_LEN
+from app.core.constants import MAX_OAUTH_NAME_LEN
 from app.core.database import (
     ProcessRole,
     dispose_engine,
@@ -752,28 +752,39 @@ def _entered(
     return answer
 
 
+def _address_refused(
+    request: Request, door: OAuthDoor, cookie: SignInCookie, address: str | None,
+) -> Response | None:
+    """The one rule of an address given to the sign-in, asked of the form
+    (signin_email_route) and of the cookie (signin_go_route): the cookie is
+    the client's to write, so what it holds was not necessarily a form's.
+    None -- one address by the strict rule (app/core/email_address.py); else
+    the first page with the word to try again, 400. A language whose letter
+    has no text (letter_ready) is the path unknown, as with the option off:
+    no page offers it (signin_route), no code is started."""
+    language = _language(request)
+    if not letter_ready(language):
+        raise StarletteHTTPException(status_code=404)
+    if not isinstance(email_address(address), EmailFlaw):
+        return None
+    return _drawn(door, language, 400, choose_content(
+        door, language, cookie.form,
+        telegram=settings.login_enabled == "true", email=True, retry=True,
+    ), FORM_PAGE_HEADERS)
+
+
 async def signin_email_route(request: Request) -> Response:
-    """POST /signin/email: an address, taken on to GET /signin/go. A form
-    of a language whose letter has no text (letter_ready) -- read and held
-    as every form of the sign-in -- is answered as the path unknown, as with
-    the option off: no page offers it (signin_route), no code is started."""
+    """POST /signin/email: an address, taken on to GET /signin/go."""
     door = _door_of_pages()
     step = await _form_step(request, door)
     if isinstance(step, Response):
         return step
     cookie, fields = step
-    language = _language(request)
-    if not letter_ready(language):
-        raise StarletteHTTPException(status_code=404)
     address = _single(fields, "address")
-    if (
-        address is None or len(address) > MAX_EMAIL_LEN
-        or isinstance(email_address(address), EmailFlaw)
-    ):
-        return _drawn(door, language, 400, choose_content(
-            door, language, cookie.form,
-            telegram=settings.login_enabled == "true", email=True, retry=True,
-        ), FORM_PAGE_HEADERS)
+    refused = _address_refused(request, door, cookie, address)
+    if refused is not None:
+        return refused
+    assert address is not None
     return _entered(request, door, cookie, ADDRESS, address)
 
 
@@ -796,9 +807,10 @@ async def signin_go_route(request: Request) -> Response:
     """GET /signin/go: what the form left in the cookie, taken once -- the
     letter of a code sent to the address, or the code checked. Nothing left
     to take -- the page opened again -- is the form of the code, and no
-    second letter. It is what the person of this browser entered (the form
-    was held to its token), so an address of another site that leads here
-    does nothing they did not ask."""
+    second letter. An address of another site that leads here does nothing
+    the person did not ask: it cannot write the cookie. The browser's owner
+    can, so an address is held to the form's rule again (_address_refused),
+    and one refused leaves the cookie."""
     door = _door_of_pages()
     held = _held(request, door)
     if held is not None:
@@ -814,6 +826,10 @@ async def signin_go_route(request: Request) -> Response:
         return _code_page(request, door, cookie, 200)
     kind, value = entered
     if kind == ADDRESS:
+        refused = _address_refused(request, door, cookie, value)
+        if refused is not None:
+            _cookie(refused, SIGNIN_COOKIE, cookie.value(), SIGNIN_COOKIE_SECONDS)
+            return refused
         return await _letter_sent(request, door, cookie, value)
     return await _code_checked(request, door, cookie, value)
 
@@ -834,15 +850,11 @@ def _code_page(
 async def _letter_sent(
     request: Request, door: OAuthDoor, cookie: SignInCookie, address: str,
 ) -> Response:
-    """A code sent to the address, its letter a job of the worker's; the
-    form of the code. Its language may have changed since the form was
-    sent: without a letter, the path unknown."""
-    language = _language(request)
-    if not letter_ready(language):
-        raise StarletteHTTPException(status_code=404)
+    """A code sent to the address (_address_refused passed it), its letter
+    a job of the worker's; the form of the code."""
     started = await start_code_with_letter(
         surface=Surface.DOOR, purpose=Purpose.SIGN_IN, address=address,
-        client_ip=_client_ip(request), language=language,
+        client_ip=_client_ip(request), language=_language(request),
     )
     if isinstance(started, RateLimited):
         answer = _too_many(request, door, started.retry_after)
@@ -857,7 +869,7 @@ async def _code_checked(
     request: Request, door: OAuthDoor, cookie: SignInCookie, code: str,
 ) -> Response:
     """The code checked as comms-app checks it."""
-    outcome = await check_code(cookie.attempt, code)
+    outcome = await check_code(cookie.attempt, code, surface=Surface.DOOR)
     if isinstance(outcome, CodeWrong):
         return _code_page(request, door, cookie, 400)
     if isinstance(outcome, CodeRefused) or outcome.purpose is not Purpose.SIGN_IN:

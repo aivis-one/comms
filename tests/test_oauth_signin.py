@@ -49,7 +49,7 @@ from structlog.testing import capture_logs
 import app.auth as auth
 from app import worker
 from app.core.config import settings
-from app.core.constants import LOGIN_LETTER_TYPE
+from app.core.constants import LOGIN_LETTER_TYPE, MAX_EMAIL_LEN
 from app.engine.login_letter import start_code_with_letter
 from app.engine.models import Notification
 from app.forgetting import forget_recipient
@@ -59,6 +59,7 @@ from app.login.identity import TelegramIdentity
 from app.oauth.authorize import keep_request
 from app.oauth.limits import AddressLimit
 from app.oauth.signin import (
+    ADDRESS,
     SESSION_COOKIE,
     SIGNIN_COOKIE,
     SignInCookie,
@@ -492,6 +493,80 @@ class TestTheCode:
             if when == "before-the-form" else await browser.get("/signin/go"),
         )
         assert await _sessions() == []
+
+
+# ---------------------------------------------------------------------------
+# the cookie is the client's to write (FIX-A)
+# ---------------------------------------------------------------------------
+
+# What a form of the address refuses, carried by a cookie nobody's form
+# made: a list, a name -- each a key of the limits of its own --, a header,
+# too long, what no column takes.
+_NO_ADDRESS = {
+    "a-list": "a@x.example,b@y.example",
+    "a-list-of-semicolons": "a@x.example;b@y.example",
+    "a-name": "A <victim@unit.example>",
+    "a-header": "a@x.example\r\nBcc: victim@unit.example",
+    "too-long-by-one": "a" * (MAX_EMAIL_LEN - 9) + "@x.example",
+    "too-long": "a" * 400 + "@x.example",
+    "nul": "a\0@x.example",
+    "no-name": "@",
+}
+
+
+class TestTheCookieIsTheClients:
+    async def _carrying(self, browser: AsyncClient, address: str) -> None:
+        request, form = await _signin(browser)
+        browser.cookies.clear()
+        browser.cookies.set(
+            SIGNIN_COOKIE,
+            SignInCookie(request, form).entering(ADDRESS, address).value(),
+            domain="auth.unit.example",
+        )
+
+    @pytest.mark.parametrize(
+        "address", list(_NO_ADDRESS.values()), ids=list(_NO_ADDRESS),
+    )
+    async def test_no_letter_to_what_a_form_refuses(
+        self, browser: AsyncClient, address: str,
+    ) -> None:
+        """400, the form of the address with the word to try again, as the
+        POST answers; no attempt, no letter, and the cookie holds it no
+        more. Before: 200 and a letter -- 500 past the column's length and
+        for a NUL."""
+        await self._carrying(browser, address)
+        answer = await browser.get("/signin/go")
+        assert answer.status_code == 400
+        assert "en signin_retry" in answer.text
+        assert '<form method="post" action="/signin/email">' in answer.text
+        assert _CODES == [] and await _letters() == 0
+        left = SignInCookie.read(browser.cookies.get(SIGNIN_COOKIE))
+        assert left is not None and left.given == ""
+        _begin_again(await browser.get("/signin/go"))
+        assert _CODES == [] and await _letters() == 0
+
+    async def test_the_form_goes_on_after_it(self, browser: AsyncClient) -> None:
+        """The page of the refusal is a page of the sign-in: its form,
+        filled well, sends one letter."""
+        await self._carrying(browser, _NO_ADDRESS["a-list"])
+        page = await browser.get("/signin/go")
+        (form,) = set(re.findall(r'name="form" value="([^"]+)"', page.text))
+        sent = await _step(
+            browser, "/signin/email", {"form": form, "address": _ADDRESS},
+        )
+        assert sent.status_code == 200
+        assert len(_CODES) == await _letters() == 1
+
+    @pytest.mark.parametrize("address", [
+        _ADDRESS, "a" * (MAX_EMAIL_LEN - 10) + "@x.example",
+    ], ids=["plain", "as-long-as-may-be"])
+    async def test_one_letter_to_an_address(
+        self, browser: AsyncClient, address: str,
+    ) -> None:
+        """The pair: one address in the cookie, one letter."""
+        await self._carrying(browser, address)
+        assert (await browser.get("/signin/go")).status_code == 200
+        assert len(_CODES) == await _letters() == 1
 
 
 # ---------------------------------------------------------------------------

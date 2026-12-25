@@ -104,6 +104,11 @@ async def _link(address: str, key: str = _LINK_KEY) -> CodeStarted | RateLimited
     )
 
 
+async def _check(attempt: str, code: str) -> CodeAccepted | CodeWrong | CodeRefused:
+    """The product's check, as its starts here."""
+    return await check_code(attempt, code, surface=Surface.PRODUCT)
+
+
 async def _row(attempt: str) -> LoginCode | None:
     async with get_session_factory()() as session:
         return await session.get(LoginCode, _sha(attempt))
@@ -140,7 +145,7 @@ async def _dead(address: str = _ADDRESS) -> CodeStarted:
     """An attempt killed by five wrong codes."""
     started = await _started(address)
     for _ in range(5):
-        await check_code(started.attempt, _wrong(started.code or "000000"))
+        await _check(started.attempt, _wrong(started.code or "000000"))
     row = await _row(started.attempt)
     assert row is not None and row.exhausted_at is not None
     return started
@@ -221,7 +226,7 @@ class TestTheStart:
 class TestTheCheck:
     async def test_the_right_code_is_accepted_once(self) -> None:
         started = await _started()
-        accepted = await check_code(started.attempt, started.code or "")
+        accepted = await _check(started.attempt, started.code or "")
         assert isinstance(accepted, CodeAccepted)
         assert accepted.purpose is Purpose.SIGN_IN
         assert accepted.address == _ADDRESS
@@ -232,14 +237,14 @@ class TestTheCheck:
         assert accepted.verified_at == row.taken_at
         # Erased in the row; the attempt stays its day, taken.
         assert (row.address, row.code_hash, row.link_label) == (None, None, None)
-        assert await check_code(started.attempt, started.code or "") is (
+        assert await _check(started.attempt, started.code or "") is (
             CodeRefused.REPLAYED
         )
 
     async def test_a_link_gives_its_label_back(self) -> None:
         started = await _link(_ADDRESS)
         assert isinstance(started, CodeStarted)
-        accepted = await check_code(started.attempt, started.code or "")
+        accepted = await _check(started.attempt, started.code or "")
         assert isinstance(accepted, CodeAccepted)
         assert (accepted.purpose, accepted.link_label) == (Purpose.LINK, _LABEL)
         assert accepted.address == _ADDRESS
@@ -250,7 +255,7 @@ class TestTheCheck:
     async def test_wrong_codes_count_down_and_the_fifth_kills(self) -> None:
         started = await _started()
         wrong = _wrong(started.code)
-        outcomes = [await check_code(started.attempt, wrong) for _ in range(5)]
+        outcomes = [await _check(started.attempt, wrong) for _ in range(5)]
         assert outcomes == [
             CodeWrong(4), CodeWrong(3), CodeWrong(2), CodeWrong(1),
             CodeRefused.EXHAUSTED,
@@ -260,7 +265,7 @@ class TestTheCheck:
         assert row.failures == 5 and row.exhausted_at is not None
         assert (row.address, row.code_hash, row.link_label) == (None, None, None)
         # Dead: the right code too, and again.
-        assert await check_code(started.attempt, started.code or "") is (
+        assert await _check(started.attempt, started.code or "") is (
             CodeRefused.EXHAUSTED
         )
 
@@ -268,9 +273,9 @@ class TestTheCheck:
         """SHORTFALL: one short of death, the attempt lives."""
         started = await _started()
         for _ in range(4):
-            await check_code(started.attempt, _wrong(started.code))
+            await _check(started.attempt, _wrong(started.code))
         assert isinstance(
-            await check_code(started.attempt, started.code or ""), CodeAccepted,
+            await _check(started.attempt, started.code or ""), CodeAccepted,
         )
 
     @pytest.mark.parametrize("ago", [
@@ -281,10 +286,10 @@ class TestTheCheck:
     ) -> None:
         started = await _started()
         await _age(started.attempt, ago)
-        assert await check_code(started.attempt, started.code or "") is (
+        assert await _check(started.attempt, started.code or "") is (
             CodeRefused.EXPIRED
         )
-        assert await check_code(started.attempt, _wrong(started.code)) is (
+        assert await _check(started.attempt, _wrong(started.code)) is (
             CodeRefused.EXPIRED
         )
         row = await _row(started.attempt)
@@ -295,27 +300,27 @@ class TestTheCheck:
         started = await _started()
         await _age(started.attempt, timedelta(minutes=9, seconds=59))
         assert isinstance(
-            await check_code(started.attempt, started.code or ""), CodeAccepted,
+            await _check(started.attempt, started.code or ""), CodeAccepted,
         )
 
     async def test_taken_or_dead_first_then_the_term(self) -> None:
         taken = await _started("a@example.org")
-        await check_code(taken.attempt, taken.code or "")
+        await _check(taken.attempt, taken.code or "")
         dead = await _dead("b@example.org")
         for started in (taken, dead):
             await _age(started.attempt, timedelta(hours=1))
-        assert await check_code(taken.attempt, "000000") is CodeRefused.REPLAYED
-        assert await check_code(dead.attempt, "000000") is CodeRefused.EXHAUSTED
+        assert await _check(taken.attempt, "000000") is CodeRefused.REPLAYED
+        assert await _check(dead.attempt, "000000") is CodeRefused.EXHAUSTED
 
     async def test_unknown(self) -> None:
         """EMPTY: no row at all; never given beside another; older than a
         day, not yet purged."""
-        assert await check_code("x" * 43, "123456") is CodeRefused.UNKNOWN
+        assert await _check("x" * 43, "123456") is CodeRefused.UNKNOWN
         old = await _started()
-        assert await check_code("y" * 43, "123456") is CodeRefused.UNKNOWN
+        assert await _check("y" * 43, "123456") is CodeRefused.UNKNOWN
         await _age(old.attempt, CODE_KEEP + timedelta(minutes=1))
         assert await _row(old.attempt) is not None  # the pair: still there
-        assert await check_code(old.attempt, old.code or "") is (
+        assert await _check(old.attempt, old.code or "") is (
             CodeRefused.UNKNOWN
         )
 
@@ -326,7 +331,7 @@ class TestTheCheck:
         is a wrong one."""
         started = await _started()
         monkeypatch.setattr(settings, "login_code_pepper", _PEPPER + "-other")
-        assert await check_code(started.attempt, started.code or "") == (
+        assert await _check(started.attempt, started.code or "") == (
             CodeWrong(4)
         )
 
@@ -343,8 +348,8 @@ class TestTheCheck:
 
         monkeypatch.setattr(codes.hmac, "compare_digest", spy)
         started = await _started()
-        await check_code(started.attempt, _wrong(started.code))
-        await check_code(started.attempt, started.code or "")
+        await _check(started.attempt, _wrong(started.code))
+        await _check(started.attempt, started.code or "")
         row_hash = _hmac("code", f"{_sha(started.attempt)}\0{started.code}")
         assert len(seen) == 2
         assert seen[1] == (row_hash, row_hash)
@@ -399,7 +404,7 @@ async def _held_checks(
         {"h": _sha(started.attempt)},
     )
     tasks = [
-        asyncio.create_task(check_code(started.attempt, code)) for code in given
+        asyncio.create_task(_check(started.attempt, code)) for code in given
     ]
     await _until_waiting(_CHECKS_WAITING, pid, tasks)
     await holder.rollback()
@@ -422,7 +427,7 @@ class TestTheRaceOfChecks:
         started = await _started()
         wrong = _wrong(started.code)
         for _ in range(3):
-            await check_code(started.attempt, wrong)
+            await _check(started.attempt, wrong)
         results = await _held_checks(holder, started, [wrong, wrong])
         assert sorted(results, key=str) == sorted(
             [CodeWrong(1), CodeRefused.EXHAUSTED], key=str,
@@ -567,14 +572,14 @@ class TestTheLock:
         row = await _row(silent.attempt)
         assert row is not None and row.code_hash is not None
         # A check of it is a wrong code like any other.
-        assert await check_code(silent.attempt, "123456") == CodeWrong(4)
+        assert await _check(silent.attempt, "123456") == CodeWrong(4)
 
     async def test_the_lock_counts_every_purpose_and_case(self) -> None:
         for address in ("anna@example.com", "ANNA@example.com"):
             await _dead(address)
         started = await _started("Anna@Example.com", purpose=Purpose.RESET)
         for _ in range(5):
-            await check_code(started.attempt, _wrong(started.code))
+            await _check(started.attempt, _wrong(started.code))
         assert (await _started("anna@example.com", purpose=Purpose.VERIFY)).code is None
 
     async def test_the_lock_lasts_an_hour_from_the_third_death(self) -> None:
@@ -757,16 +762,16 @@ _HEX = "a" * 64
 _INSERT = text(
     "INSERT INTO login_codes (attempt_hash, purpose, address, address_key, "
     "link_label, link_key_hash, ip_key, code_hash, failures, created_at, "
-    "expires_at, taken_at, exhausted_at) VALUES (:attempt_hash, :purpose, "
+    "expires_at, taken_at, exhausted_at, surface) VALUES (:attempt_hash, :purpose, "
     ":address, :address_key, :link_label, :link_key_hash, :ip_key, "
     ":code_hash, :failures, now(), now() + interval '10 minutes', "
-    "CASE WHEN :taken THEN now() END, CASE WHEN :dead THEN now() END)"
+    "CASE WHEN :taken THEN now() END, CASE WHEN :dead THEN now() END, :surface)"
 )
 _OPEN = {
     "attempt_hash": _HEX, "purpose": "sign_in", "address": "a@example.org",
     "address_key": _HEX, "link_label": None, "link_key_hash": None,
     "ip_key": None, "code_hash": _HEX, "failures": 0, "taken": False,
-    "dead": False,
+    "dead": False, "surface": "product",
 }
 _CLOSED = {"address": None, "code_hash": None}
 _LINK = {"purpose": "link", "link_label": "x", "link_key_hash": _HEX}
@@ -775,6 +780,8 @@ _LINK = {"purpose": "link", "link_label": "x", "link_key_hash": _HEX}
 class TestTheChecks:
     @pytest.mark.parametrize(("change", "check"), [
         ({"purpose": "other"}, "purpose"),
+        ({"surface": "other"}, "surface"),
+        ({"surface": ""}, "surface"),
         ({"attempt_hash": "A" * 64}, "attempt_hash"),
         ({"attempt_hash": "unit-attempt-in-the-clear-" + "x" * 17}, "attempt_hash"),
         ({"address_key": "a@example.org"}, "address_key"),
@@ -803,15 +810,25 @@ class TestTheChecks:
         cause: Any = caught.value.orig.__cause__  # type: ignore[union-attr]
         assert cause.constraint_name == f"ck_login_codes_{check}"
 
+    async def test_no_row_without_a_surface(self) -> None:
+        """The NULL twin of ck_login_codes_surface, which a NULL passes:
+        the column takes none."""
+        async with get_session_factory()() as session:
+            with pytest.raises(IntegrityError) as caught:
+                await session.execute(_INSERT, {**_OPEN, "surface": None})
+        cause: Any = caught.value.orig.__cause__  # type: ignore[union-attr]
+        assert cause.column_name == "surface"
+
     @pytest.mark.parametrize("change", [
         {},
+        {"surface": "door"},
         {"ip_key": _HEX},
         _LINK,
         {**_CLOSED, "taken": True},
         {**_LINK, **_CLOSED, "link_label": None, "taken": True},
         {**_CLOSED, "failures": 5, "dead": True},
         {"failures": 4},
-    ], ids=["open", "ip", "link-open", "taken", "link-taken", "dead", "four"])
+    ], ids=["open", "door", "ip", "link-open", "taken", "link-taken", "dead", "four"])
     async def test_the_pair_accepted(self, change: dict[str, Any]) -> None:
         """The NULL twins among them: no IP, no link's key, no code once
         closed, no label once a link is closed."""

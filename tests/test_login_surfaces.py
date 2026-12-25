@@ -26,6 +26,8 @@ from app.core.database import get_session_factory
 from app.login import codes
 from app.login.codes import (
     ADDRESS_STARTS,
+    CodeAccepted,
+    CodeRefused,
     CodeStarted,
     Purpose,
     RateLimited,
@@ -56,15 +58,15 @@ async def _started(surface: Surface, address: str = _VICTIM) -> CodeStarted:
     return started
 
 
-async def _kill(started: CodeStarted) -> None:
+async def _kill(started: CodeStarted, surface: Surface) -> None:
     for _ in range(5):
         wrong = "000000" if started.code != "000000" else "111111"
-        await check_code(started.attempt, wrong)
+        await check_code(started.attempt, wrong, surface=surface)
 
 
 async def _killed(surface: Surface, address: str = _VICTIM) -> CodeStarted:
     started = await _started(surface, address)
-    await _kill(started)
+    await _kill(started, surface)
     return started
 
 
@@ -180,6 +182,28 @@ async def _locked_at(minutes_ago: tuple[int, int, int]) -> None:
         await session.commit()
 
 
+class TestAnAttemptIsItsSurfaces:
+    @pytest.mark.parametrize("whose", list(Surface))
+    async def test_the_other_surface_does_not_know_it(self, whose: Surface) -> None:
+        """FIX-A. The right code of an attempt, asked on the other surface:
+        unknown, and nothing of the row is written -- a wrong one is not
+        counted either; on its own, taken. Before 0066 either check took
+        either's row: a row the door wrote signed in at the product."""
+        other = Surface.DOOR if whose is Surface.PRODUCT else Surface.PRODUCT
+        started = await _started(whose)
+        code = str(started.code)
+        for tried in (code, "000000" if code != "000000" else "111111"):
+            assert await check_code(started.attempt, tried, surface=other) is (
+                CodeRefused.UNKNOWN
+            )
+        async with get_session_factory()() as session:
+            row = await session.get(LoginCode, _sha(started.attempt))
+        assert row is not None and row.surface == whose.value
+        assert (row.failures, row.taken_at, row.address) == (0, None, _VICTIM)
+        taken = await check_code(started.attempt, code, surface=whose)
+        assert isinstance(taken, CodeAccepted) and taken.address == _VICTIM
+
+
 class TestTheLockIsNotFed:
     async def test_deaths_under_the_lock_do_not_extend_it(self) -> None:
         """S2 (review 4.6, 1.1): locked 20 minutes more; two attempts
@@ -190,7 +214,7 @@ class TestTheLockIsNotFed:
         for _ in range(2):
             silent = await _started(Surface.DOOR)
             assert silent.code is None
-            await _kill(silent)
+            await _kill(silent, Surface.DOOR)
         assert await _marks() == 2
         await _shift(25)
         assert (await _started(Surface.DOOR)).code is not None
@@ -200,7 +224,7 @@ class TestTheLockIsNotFed:
         within the hour makes no new lock."""
         await _locked_at((50, 45, 40))
         for _ in range(2):
-            await _kill(await _started(Surface.DOOR))
+            await _kill(await _started(Surface.DOOR), Surface.DOOR)
         await _shift(25)
         await _killed(Surface.DOOR)
         assert (await _started(Surface.DOOR)).code is not None
@@ -212,7 +236,7 @@ class TestTheLockIsNotFed:
         honest = await _started(Surface.DOOR)
         for _ in range(3):
             await _killed(Surface.DOOR)
-        await _kill(honest)
+        await _kill(honest, Surface.DOOR)
         assert await _marks() == 0
         await _shift(59)
         assert (await _started(Surface.DOOR)).code is None
@@ -280,7 +304,9 @@ class TestOneMailbox:
         """What the product is answered does not change: the address in
         lower case, not its folding."""
         started = await _started(Surface.PRODUCT, _SPELLINGS[2])
-        accepted = await check_code(started.attempt, str(started.code))
+        accepted = await check_code(
+            started.attempt, str(started.code), surface=Surface.PRODUCT,
+        )
         assert accepted.subject == normalized(_SPELLINGS[2])  # type: ignore[union-attr]
         assert accepted.subject != "user@example.com"  # type: ignore[union-attr]
 

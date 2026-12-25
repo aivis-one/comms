@@ -347,7 +347,9 @@ _CODE_WRONG = "the code is wrong; try again"
 async def complete(body: EmailCompleteIn) -> JSONResponse:
     """Complete a sign-in: the proven address, or the refusal of the
     contract."""
-    outcome = await check_code(body.attempt, body.code)
+    outcome = await check_code(
+        body.attempt, body.code, surface=Surface.PRODUCT,
+    )
     if isinstance(outcome, CodeWrong):
         answer = refusal(
             ErrorClass.CODE_WRONG, _CODE_WRONG, attempts_left=outcome.remaining,

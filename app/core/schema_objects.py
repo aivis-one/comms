@@ -596,6 +596,8 @@ MIGRATION_OWNED_CHECKS = frozenset({
     "ck_login_codes_address",
     "ck_login_codes_failures",
     "ck_login_codes_one_end",
+    # Whose attempt it is (migration 0066): the product's or the door's.
+    "ck_login_codes_surface",
     # The letter of a sign-in by a code (A-3, migration 0045): the
     # address and the masked code together -- both cleared at the job's
     # outcome --, six digits, a label only beside an address. 0045 also
@@ -685,6 +687,22 @@ MIGRATION_OWNED_TRIGGERS: dict[str, TriggerShape] = {
         ),
         function="threads_revision_next",
         source="BEGIN NEW.revision := OLD.revision + 1; RETURN NEW; END",
+    ),
+    # A code's attempt taken or dead keeps no address, no label and no
+    # HMAC of its code, whoever ends it (app/login/codes.py, migration
+    # 0066): the door's role has no right to write them.
+    "login_codes_erased": TriggerShape(
+        definition=(
+            "CREATE TRIGGER login_codes_erased BEFORE UPDATE ON "
+            "public.login_codes FOR EACH ROW WHEN (((new.taken_at IS NOT "
+            "NULL) OR (new.exhausted_at IS NOT NULL))) "
+            "EXECUTE FUNCTION login_codes_erase()"
+        ),
+        function="login_codes_erase",
+        source=(
+            "BEGIN NEW.address := NULL; NEW.link_label := NULL; "
+            "NEW.code_hash := NULL; RETURN NEW; END"
+        ),
     ),
 }
 

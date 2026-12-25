@@ -24,9 +24,10 @@
 # others are compared for equality only, which an HMAC keeps. In the
 # clear only what the letter and the answer need: the address as it was
 # entered (the letter goes there) and a link's label; both, with the
-# code's HMAC, are erased in the statement that takes the attempt or
-# kills it -- and an attempt left open keeps them until the purge
-# removes its row, CODE_KEEP from its start.
+# code's HMAC, are erased by the database when the attempt is taken or
+# dies (the trigger login_codes_erased, migration 0066) -- and an attempt
+# left open keeps them until the purge removes its row, CODE_KEEP from its
+# start.
 #
 # WHAT IS NEVER WRITTEN to a log, an answer of an error or a repr: the
 # attempt, the code, the pepper, the IP, the address. This module logs
@@ -55,7 +56,18 @@
 # lock are its own: an anonymous on the door who kills attempts of
 # another's address locks that address ON THE DOOR, never for the
 # product's sign-in. A link's key is the product's alone (the door never
-# links). A check needs no surface: the row's key is its start's.
+# links).
+#
+# A ROW IS ITS SURFACE'S (`surface`, migration 0066). The check names its
+# surface, and an attempt of another's is unknown to it. comms-auth's role
+# (app/core/auth_role.py) reads, writes and inserts the door's rows alone
+# -- row security --, and of a row changes its count and its end, never the
+# address, the code or the purpose: so a door broken into, which holds the
+# pepper, neither makes nor bends nor reads an attempt the product takes.
+#
+# KNOWN CEILING: the marks (login_code_locked_starts) carry no surface: the
+# role may mark an attempt of the product's whose hash it knows, and that
+# attempt's death then feeds no lock of its address.
 #
 # AN ATTEMPT STARTED UNDER THE LOCK DOES NOT FEED IT (R-A). Its start
 # writes, beside its row, a mark (login_code_locked_starts, migration
@@ -236,8 +248,8 @@ class Surface(StrEnum):
 class CodeRefused(StrEnum):
     """Why a code was not checked against its attempt."""
 
-    # The attempt was never given, or it is older than CODE_KEEP
-    # (purged or not yet).
+    # The attempt was never given on this surface, or it is older than
+    # CODE_KEEP (purged or not yet).
     UNKNOWN = "unknown"
     # Open, and CODE_LIFETIME has passed since its start.
     EXPIRED = "expired"
@@ -382,10 +394,10 @@ _LOCKED = text(
     bindparam("deaths", LOCK_DEATHS),
 )
 _INSERT = text(
-    "INSERT INTO login_codes (attempt_hash, purpose, address, address_key,"
+    "INSERT INTO login_codes (attempt_hash, surface, purpose, address, address_key,"
     " link_label, link_key_hash, ip_key, code_hash, failures, created_at,"
     " expires_at)"
-    " VALUES (:attempt_hash, :purpose, :address, :address_key, :link_label,"
+    " VALUES (:attempt_hash, :surface, :purpose, :address, :address_key, :link_label,"
     " :link_key_hash, :ip_key, :code_hash, 0, now(), now() + :lifetime)"
     " RETURNING expires_at"
 ).bindparams(bindparam("lifetime", CODE_LIFETIME, type_=Interval()))
@@ -496,6 +508,7 @@ async def start_code(
         )
         expires_at = await session.scalar(_INSERT, {
             "attempt_hash": attempt_hash,
+            "surface": surface.value,
             "purpose": purpose.value,
             "address": address,
             "address_key": address_key,
@@ -526,12 +539,14 @@ _HOLD = text(
     " taken_at IS NOT NULL AS taken, exhausted_at IS NOT NULL AS dead,"
     " expires_at > now() AS in_term"
     " FROM login_codes"
-    " WHERE attempt_hash = :attempt_hash AND created_at > now() - :keep"
+    " WHERE attempt_hash = :attempt_hash AND surface = :surface"
+    " AND created_at > now() - :keep"
     " FOR NO KEY UPDATE"
 ).bindparams(bindparam("keep", CODE_KEEP, type_=Interval()))
+# _TAKE and _DIE erase the address, the label and the code's HMAC through the
+# trigger login_codes_erased (the header).
 _TAKE = text(
-    "UPDATE login_codes SET taken_at = now(), address = NULL,"
-    " link_label = NULL, code_hash = NULL"
+    "UPDATE login_codes SET taken_at = now()"
     " WHERE attempt_hash = :attempt_hash RETURNING taken_at"
 )
 _WRONG = text(
@@ -539,16 +554,16 @@ _WRONG = text(
     " WHERE attempt_hash = :attempt_hash RETURNING failures"
 )
 _DIE = text(
-    "UPDATE login_codes SET failures = :failures, exhausted_at = now(),"
-    " address = NULL, link_label = NULL, code_hash = NULL"
+    "UPDATE login_codes SET failures = :failures, exhausted_at = now()"
     " WHERE attempt_hash = :attempt_hash"
 ).bindparams(bindparam("failures", MAX_WRONG_CODES))
 
 
 async def check_code(
-    attempt: str, code: str,
+    attempt: str, code: str, *, surface: Surface,
 ) -> CodeAccepted | CodeWrong | CodeRefused:
-    """Check `code` against the attempt -- taken at most once, ever.
+    """Check `code` against the attempt of `surface` -- taken at most once,
+    ever. No default: a caller that forgot it would take another's row.
 
     In a session of its own, COMMITTED before it returns. One
     transaction: the row held FOR NO KEY UPDATE, the HMACs compared in
@@ -559,7 +574,7 @@ async def check_code(
     attempt_hash = state_fingerprint(attempt)
     async with get_session_factory()() as session:
         row = (await session.execute(
-            _HOLD, {"attempt_hash": attempt_hash},
+            _HOLD, {"attempt_hash": attempt_hash, "surface": surface.value},
         )).one_or_none()
         if row is None:
             await session.rollback()

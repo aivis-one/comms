@@ -66,10 +66,11 @@ class LoginCode(Base):
 
     What a person could be found by is kept only while the attempt is
     open: the address as it was entered (and a link's label) is erased
-    when the attempt is taken or dies. The rest is fingerprints: of the
-    attempt (SHA-256), and keyed with the pepper (HMAC) -- of the code,
-    of the address in lower case, of the link's key and of the browser's
-    IP; the limits compare them for equality only.
+    when the attempt is taken or dies, by the trigger login_codes_erased.
+    The rest is fingerprints: of the attempt (SHA-256), and keyed with the
+    pepper (HMAC) -- of the code, of the address in lower case, of the
+    link's key and of the browser's IP; the limits compare them for
+    equality only.
 
     No attribute is a secret in the repr: SQLAlchemy's default repr names
     the class and the object, not a column.
@@ -80,6 +81,12 @@ class LoginCode(Base):
     # SHA-256 hex of the attempt the product holds; never the attempt.
     attempt_hash: Mapped[str] = mapped_column(
         String(FINGERPRINT_LEN), primary_key=True,
+    )
+    # Whose attempt it is, product or door (app/login/codes.py Surface):
+    # comms-auth's role meets the door's rows alone (migration 0066). The
+    # default is the product's -- a door that forgot to say is refused.
+    surface: Mapped[str] = mapped_column(
+        String(8), nullable=False, server_default="product",
     )
     # sign_in, verify, reset or link (app/login/codes.py Purpose).
     purpose: Mapped[str] = mapped_column(String(8), nullable=False)

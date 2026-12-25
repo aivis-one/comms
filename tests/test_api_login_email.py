@@ -158,7 +158,9 @@ class TestTheStart:
         for _ in range(3):
             dead = await _started()
             for _ in range(5):
-                await check_code(dead.attempt, _wrong(dead.code))
+                await check_code(
+                    dead.attempt, _wrong(dead.code), surface=Surface.PRODUCT,
+                )
         locked = await _start(client)
         assert locked.status_code == open_answer.status_code == 202
         assert set(locked.json()) == set(open_answer.json())

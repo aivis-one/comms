@@ -99,7 +99,7 @@ async def _kill(address: str) -> None:
     started = await _started(address)
     wrong = f"{(int(started.code or '0') + 1) % 10**6:06d}"
     for _ in range(5):
-        await check_code(started.attempt, wrong)
+        await check_code(started.attempt, wrong, surface=Surface.PRODUCT)
 
 
 def _six_digits_matching(attempt_hash: str, code_hash: str) -> list[str]:
@@ -146,7 +146,8 @@ class TestTheLock:
             await _kill(address)
         locked = await _started(address)
         outcomes = [
-            await check_code(locked.attempt, f"{n:06d}") for n in range(5)
+            await check_code(locked.attempt, f"{n:06d}", surface=Surface.PRODUCT)
+            for n in range(5)
         ]
         assert outcomes == [
             CodeWrong(4), CodeWrong(3), CodeWrong(2), CodeWrong(1),

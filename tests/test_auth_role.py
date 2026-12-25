@@ -57,14 +57,28 @@ from app.core.sanitize import sanitize_text
 from app.core.schema import refuse_foreign_schema
 from app.engine.login_letter import start_code_with_letter
 from app.login.attempts import TakenAttempt, take_attempt
-from app.login.codes import CodeStarted, Purpose, Surface
+from app.login.codes import (
+    CodeAccepted,
+    CodeRefused,
+    CodeStarted,
+    CodeWrong,
+    Purpose,
+    Surface,
+    _code_hash,
+    check_code,
+    start_code,
+)
 from app.oauth.cimd import Client
 from app.oauth.copies import store_copy
 from app.oauth.keys import ensure_keys
 from app.oauth.limits import AddressLimit
 from app.profile.loader import FileProfileSource, install_profile, load_profile
 from app.profile.registry import registry
-from tests.conftest import SUITE_ROLE_PASSWORD, bring_the_role_to_its_form
+from tests.conftest import (
+    SUITE_ROLE_PASSWORD,
+    as_the_owner,
+    bring_the_role_to_its_form,
+)
 from tests.helpers import owner_session_factory, upsert_snapshot
 from tests.test_login_letter import _profile_dir
 from tests.test_oauth_authorize import _CHALLENGE, _door
@@ -735,6 +749,11 @@ _NOT_THE_LETTER = {
     "key": {"idempotency_key": "'a-product-key'"},
     "key-of-another-form": {"idempotency_key": "'login.email_code:x'"},
     "no-expiry": {"expiry_at": "NULL", "expiry_layer": "'default'"},
+    # FIX-A: no block of Telegram's -- a reference that is no UUID failed
+    # the worker's every pass of the job.
+    "telegram-file": {"telegram": "'{\"file\": \"not-a-uuid\"}'::jsonb"},
+    "telegram-edit": {"telegram": "'{\"edit_of\": \"not-a-uuid\"}'::jsonb"},
+    "telegram-empty": {"telegram": "'{}'::jsonb"},
 }
 
 
@@ -750,6 +769,144 @@ async def test_no_job_but_the_letter(changed: dict[str, str]) -> None:
             await session.execute(text(_job(returning=False, **changed)))
         await session.rollback()
     _refused_by_policy(refused)
+
+
+# ---------------------------------------------------------------------------
+# the attempts of a code: the door's rows, their count and their end (FIX-A)
+# ---------------------------------------------------------------------------
+
+_VICTIM = "victim@unit.example"
+
+
+async def _started(surface: Surface, address: str) -> CodeStarted:
+    started = await start_code(
+        surface=surface, purpose=Purpose.SIGN_IN, address=address,
+    )
+    assert isinstance(started, CodeStarted) and started.code is not None
+    return started
+
+
+async def _products(address: str) -> CodeStarted:
+    """The product's start (comms-app)."""
+    async with as_the_owner():
+        return await _started(Surface.PRODUCT, address)
+
+
+async def _the_product_takes(attempt: str, code: str) -> Any:
+    async with as_the_owner():
+        return await check_code(attempt, code, surface=Surface.PRODUCT)
+
+
+def _hash(attempt: str) -> str:
+    return hashlib.sha256(attempt.encode()).hexdigest()
+
+
+async def _as_the_role(statement: str, **values: Any) -> Any:
+    async with get_session_factory()() as session:
+        result = await session.execute(text(statement), values)
+        await session.commit()
+    return result
+
+
+async def _code_row(attempt: str) -> Any:
+    return (await _rows(
+        "SELECT surface, address, code_hash, failures, taken_at, exhausted_at"
+        " FROM login_codes WHERE attempt_hash = :h", h=_hash(attempt),
+    ))[0]
+
+
+@pytest.mark.usefixtures("box")
+@pytest.mark.parametrize("assignment", [
+    "address = 'victim@unit.example'", "address = NULL",
+    "code_hash = repeat('a', 64)", "purpose = 'reset'",
+    "address_key = repeat('a', 64)", "expires_at = now() + interval '1 day'",
+    "surface = 'product'", "attempt_hash = repeat('a', 64)",
+])
+async def test_the_role_bends_no_attempt(assignment: str) -> None:
+    """The address, the code, the purpose, the term, the surface of a row
+    -- its own included -- are not the role's to change: a door broken
+    into wrote the victim's address in an attempt of its own, and the
+    product took it for the victim's sign-in."""
+    started = await _started(Surface.DOOR, "own@unit.example")
+    before = await _code_row(started.attempt)
+    with pytest.raises(DBAPIError) as refused:
+        await _as_the_role(f"UPDATE login_codes SET {assignment}")
+    assert "permission denied" in str(refused.value.orig), refused.value
+    assert await _code_row(started.attempt) == before
+
+
+@pytest.mark.usefixtures("box")
+async def test_the_role_meets_no_attempt_of_the_products() -> None:
+    """The role holds the pepper: a row of the product's read is its code
+    found, its count set back is a code guessed without end. It sees none
+    and changes none -- the pair: its own row it does both to."""
+    products = await _products(_VICTIM)
+    doors = await _started(Surface.DOOR, "own@unit.example")
+    seen = (await _as_the_role("SELECT attempt_hash FROM login_codes")).scalars()
+    assert list(seen) == [_hash(doors.attempt)]
+    changed = await _as_the_role("UPDATE login_codes SET failures = 3")
+    assert changed.rowcount == 1
+    assert (await _code_row(products.attempt)).failures == 0
+    assert (await _code_row(doors.attempt)).failures == 3
+    accepted = await _the_product_takes(products.attempt, str(products.code))
+    assert isinstance(accepted, CodeAccepted) and accepted.address == _VICTIM
+
+
+_CODE_ROW = (
+    "INSERT INTO login_codes (attempt_hash, purpose, address, address_key,"
+    " code_hash, failures, created_at, expires_at{column}) VALUES (:h,"
+    " 'sign_in', :a, repeat('a', 64), :c, 0, now(),"
+    " now() + interval '10 minutes'{value})"
+)
+
+
+@pytest.mark.usefixtures("box")
+@pytest.mark.parametrize("surface", ["product", None], ids=["product", "unsaid"])
+async def test_the_role_makes_no_attempt_of_the_products(surface: str | None) -> None:
+    """A row of the victim's address with a code of the door's own
+    choosing: refused as the product's, and as one that does not say whose
+    it is; as the door's it is written, and the product does not know it."""
+    attempt, code = "Z" * 43, "111111"
+    values = {
+        "h": _hash(attempt), "a": _VICTIM, "c": _code_hash(_hash(attempt), code),
+    }
+    with pytest.raises(DBAPIError) as refused:
+        await _as_the_role(_CODE_ROW.format(
+            column="" if surface is None else ", surface",
+            value="" if surface is None else f", '{surface}'",
+        ), **values)
+    _refused_by_policy(refused)
+    await _as_the_role(
+        _CODE_ROW.format(column=", surface", value=", 'door'"), **values,
+    )
+    assert await _the_product_takes(attempt, code) is CodeRefused.UNKNOWN
+
+
+@pytest.mark.usefixtures("box")
+async def test_the_role_ends_its_attempts_erased() -> None:
+    """What the door does by its code, as the role: a wrong code counted,
+    the right one taken, five wrong ones the end -- the address and the
+    code's HMAC erased at both ends by the table's trigger."""
+    taken = await _started(Surface.DOOR, "taken@unit.example")
+    code = str(taken.code)
+    wrong = f"{(int(code) + 1) % 10**6:06d}"
+    assert await check_code(taken.attempt, wrong, surface=Surface.DOOR) == CodeWrong(4)
+    assert (await _code_row(taken.attempt)).address == "taken@unit.example"
+    accepted = await check_code(taken.attempt, code, surface=Surface.DOOR)
+    assert isinstance(accepted, CodeAccepted)
+    assert accepted.address == "taken@unit.example"
+    assert await check_code(taken.attempt, code, surface=Surface.DOOR) is (
+        CodeRefused.REPLAYED
+    )
+    dead = await _started(Surface.DOOR, "dead@unit.example")
+    wrong = f"{(int(str(dead.code)) + 1) % 10**6:06d}"
+    for _ in range(5):
+        last = await check_code(dead.attempt, wrong, surface=Surface.DOOR)
+    assert last is CodeRefused.EXHAUSTED
+    for started, end in ((taken, "taken_at"), (dead, "exhausted_at")):
+        row = await _code_row(started.attempt)
+        assert (row.address, row.code_hash) == (None, None)
+        assert getattr(row, end) is not None
 
 
 async def _job_of_another_transaction(**changed: str) -> Any:

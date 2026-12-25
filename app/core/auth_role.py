@@ -7,12 +7,14 @@
 # as ROLE, which may do what the door does and nothing else -- no letter's
 # text, no journal, no code of another's letter, no DDL.
 #
-# WHAT THE DATABASE ITSELF BOUNDS (migration 0059): of the engine's
-# tables ROLE writes the job of the door's letter of a code and nothing
-# else -- row security on notifications, notification_transitions and
-# login_letters; the address book it never reads -- it finds a person and
-# asks whether one is active through the functions of FUNCTION rows of
-# RIGHTS, which give an id, a locale and the address that was asked.
+# WHAT THE DATABASE ITSELF BOUNDS (migrations 0059, 0060, 0066): of the
+# engine's tables ROLE writes the job of the door's letter of a code and
+# nothing else -- row security on notifications, notification_transitions
+# and login_letters; of the attempts of a code (login_codes) it meets the
+# door's alone, never the product's, and changes only a row's count and its
+# end; the address book it never reads -- it finds a person and asks whether
+# one is active through the functions of FUNCTION rows of RIGHTS, which give
+# an id, a locale and the address that was asked.
 #
 # ITS RIGHTS ARE ONE TABLE, RIGHTS below, and every run of the machine's
 # step `migrate` gives exactly them (converge): a table or a function of
@@ -64,9 +66,9 @@
 # never another text. Binding them in the database is a second writer of
 # the starts.
 #
-# KNOWN CEILING: the policies of 0059 are TO PUBLIC -- a role of another
-# process, when there is one, meets them as ROLE does, until it has its
-# own.
+# KNOWN CEILING: the policies of 0059 and 0066 are TO PUBLIC -- a role of
+# another process, when there is one, meets them as ROLE does, until it has
+# its own.
 #
 # KNOWN CEILING: one database of comms on a cluster. The role is the
 # cluster's: an alembic command that leads another database of the same
@@ -135,7 +137,13 @@ RIGHTS: tuple[tuple[str, str], ...] = (
     ("FUNCTION door_person_held(uuid)", "EXECUTE"),
     ("recipient_roles", "SELECT"),
     # The sign-ins on the door's page.
-    ("login_codes", "SELECT, INSERT, UPDATE"),
+    # A code's attempts: the door's rows alone (0066's row security). Of a
+    # row, the wrong codes counted, taken, dead -- the address, the label and
+    # the code's HMAC are erased by the table's trigger, not by the role.
+    (
+        "login_codes",
+        "SELECT, INSERT, UPDATE (failures, taken_at, exhausted_at)",
+    ),
     ("login_code_locked_starts", "SELECT, INSERT"),
     ("login_attempts", "SELECT, INSERT, UPDATE"),
     # The job of a code's letter, and nothing else (0059's row security):

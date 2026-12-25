@@ -81,7 +81,7 @@ class TestTheKey:
             assert len(await _jobs_keyed(_key_by_the_contract(dead.attempt))) == 1
             wrong = "000001" if dead.code == "000000" else "000000"
             for _ in range(codes.MAX_WRONG_CODES):
-                await check_code(dead.attempt, wrong)
+                await check_code(dead.attempt, wrong, surface=Surface.PRODUCT)
         locked = await _start()
         assert locked.code is None
         assert await _jobs_keyed(_key_by_the_contract(locked.attempt)) == []
