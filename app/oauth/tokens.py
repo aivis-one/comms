@@ -139,7 +139,7 @@ from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audience.sync import recipient_roles
-from app.core.database import get_session_factory
+from app.core.database import get_session_factory, wait_briefly_for_locks
 from app.oauth.authorize import same_resource
 from app.oauth.keys import ACCESS_TOKEN_LIFETIME, sign_access_token
 from app.oauth.signin import fingerprint
@@ -505,6 +505,7 @@ async def purge_refresh_tokens() -> int:
     a token another transaction holds -- the next pass takes it (the
     header's order)."""
     async with get_session_factory()() as session:
+        await wait_briefly_for_locks(session)
         result = await session.execute(_PURGE)
         await session.commit()
     count: int = getattr(result, "rowcount", 0) or 0

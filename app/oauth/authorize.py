@@ -45,9 +45,10 @@
 #
 # THE WRITERS of a row, and why no cycle: this INSERTs a new row (a random
 # key, no conflict to wait on); the worker's purge DELETEs the rows past
-# their time in one statement (purge_authorization_requests). Neither holds
-# a row while it waits for another one; a purge never sees a row being
-# inserted, and an insert never waits on the purge.
+# their time in one statement, passing by a row a decision holds (SKIP
+# LOCKED, purge_authorization_requests). Neither holds a row while it waits
+# for another one; a purge never sees a row being inserted, and an insert
+# never waits on the purge.
 #
 # ONE CLOCK: the database's now().
 #
@@ -68,7 +69,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from sqlalchemy import Interval, bindparam, text
 
-from app.core.database import get_session_factory
+from app.core.database import get_session_factory, wait_briefly_for_locks
 from app.oauth.cimd import Client, NotAClient, check_client_id, redirect_uri_allowed
 from app.oauth.copies import client_of
 
@@ -273,7 +274,9 @@ _KEEP = text(
 ).bindparams(bindparam("lifetime", REQUEST_LIFETIME, type_=Interval()))
 
 _PURGE = text(
-    "DELETE FROM oauth_authorization_requests WHERE expires_at <= now()"
+    "DELETE FROM oauth_authorization_requests WHERE key_hash IN ("
+    " SELECT key_hash FROM oauth_authorization_requests WHERE expires_at <= now()"
+    " FOR UPDATE SKIP LOCKED)"
 )
 
 
@@ -293,8 +296,11 @@ async def keep_request(
 
 async def purge_authorization_requests() -> int:
     """The worker's purge (app/worker.py): the requests past their time,
-    in one statement, committed; how many."""
+    in one statement, committed; how many. It passes by a row another
+    transaction holds, and waits briefly for the table
+    (wait_briefly_for_locks)."""
     async with get_session_factory()() as session:
+        await wait_briefly_for_locks(session)
         result = await session.execute(_PURGE)
         await session.commit()
     count: int = getattr(result, "rowcount", 0) or 0

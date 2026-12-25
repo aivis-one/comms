@@ -318,6 +318,21 @@ def _role_set() -> ProcessRole:
     return _role
 
 
+# How long a purge of the door's tables waits for one lock.
+BRIEF_LOCK_WAIT_MS = 500
+
+
+async def wait_briefly_for_locks(session: AsyncSession) -> None:
+    """Let this transaction's statements wait for a lock BRIEF_LOCK_WAIT_MS
+    and no longer: 55P03 past it. For the worker's purges of the tables
+    comms-auth's role may lock as a whole (app/core/auth_role.py): they run
+    one after another in the maintenance pass, before the next pass's expiry
+    and retention. The limit is one lock's, not the statement's, so their
+    statements wait for no ROW (SKIP LOCKED) -- rows let go one by one would
+    each start it anew. SET LOCAL: the transaction's, gone at its end."""
+    await session.execute(text(f"SET LOCAL lock_timeout = {BRIEF_LOCK_WAIT_MS}"))
+
+
 async def wait_for_attempts(session: AsyncSession) -> None:
     """Let this transaction's statements wait for an attempt's row: a
     statement that takes a job's row FOR UPDATE and waits (expiry,
@@ -578,6 +593,7 @@ async def once_more_on_insert_race[T](
 
 # SQLSTATE of a unique violation -- the insert race's one signature.
 UNIQUE_VIOLATION = "23505"
+_LOCK_NOT_AVAILABLE = "55P03"
 
 
 # -----------------------------------------------------------------------------
@@ -664,6 +680,11 @@ def _sqlstate(exc: BaseException) -> str | None:
     else:
         code = getattr(exc, "sqlstate", None)
     return code if isinstance(code, str) else None
+
+
+def is_lock_timeout(exc: BaseException) -> bool:
+    """Whether the database gave up waiting for a lock (55P03)."""
+    return _sqlstate(exc) == _LOCK_NOT_AVAILABLE
 
 
 def is_refused_data(exc: BaseException) -> bool:

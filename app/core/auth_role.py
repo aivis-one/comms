@@ -87,8 +87,19 @@
 # the next `migrate` that changes it ends at its lock_timeout -- and in
 # ACCESS EXCLUSIVE those it may UPDATE or DELETE as a whole, which are the
 # door's own (oauth_sessions, oauth_authorization_requests,
-# oauth_authorization_codes, oauth_client_documents and the rest of RIGHTS):
-# their purges wait to lock_timeout, too.
+# oauth_authorization_codes, oauth_client_documents and the rest of RIGHTS).
+# While it holds them all, the worker's six purges of them give up after half
+# a second each: one maintenance pass an hour is three seconds longer (four
+# and a half, the locks let go and taken again between the statements), the
+# others are not (app/worker.py _isolated); the purges catch up within an
+# hour of the locks' end. The forgetting of a person (app/forgetting.py)
+# waits for these tables to the consumer's lock_timeout, 10 s, fails, and is
+# held: tried again at every pass over the pending list, the stream waiting
+# each time, until the locks end (app/transport/consumer.py).
+#
+# KNOWN CEILING: rows past their time. A door broken into may insert as many
+# as it likes into its own tables: a purge of more than statement_timeout
+# (30 s) of them fails with 57014, every pass, and deletes none.
 #
 # KNOWN CEILING: the policies of 0059, 0066 and 0067 are TO PUBLIC -- a role
 # of another process, when there is one, meets them as ROLE does, until it

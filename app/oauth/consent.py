@@ -42,7 +42,7 @@
 # foreign key). The others who hold these rows: a second decision of the same
 # session -- it waits on the request's row, then finds it gone and touches
 # nothing more; the worker's purges -- one statement each, each of one table
-# (requests, sessions, codes), none holding a row of another while it waits;
+# (requests, sessions, codes), waiting for no row (SKIP LOCKED);
 # a snapshot of the person -- FOR NO KEY UPDATE of its row, which KEY SHARE
 # neither waits for nor makes wait; the forgetting of the person -- FOR
 # UPDATE of its row, which the code's KEY SHARE waits for, but it never
@@ -71,7 +71,7 @@ from sqlalchemy import Interval, bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audience.sync import recipient_roles
-from app.core.database import get_session_factory
+from app.core.database import get_session_factory, wait_briefly_for_locks
 from app.oauth.authorize import with_query
 from app.oauth.signin import fingerprint
 from app.profile.oauth import OAuthDoor, rights_of
@@ -242,7 +242,11 @@ async def decide(
     )
 
 
-_PURGE = text("DELETE FROM oauth_authorization_codes WHERE expires_at <= now()")
+_PURGE = text(
+    "DELETE FROM oauth_authorization_codes WHERE key_hash IN ("
+    " SELECT key_hash FROM oauth_authorization_codes WHERE expires_at <= now()"
+    " FOR UPDATE SKIP LOCKED)"
+)
 
 
 _ERASE = text(
@@ -263,8 +267,10 @@ async def erase_codes_of(session: AsyncSession, recipient_id: UUID) -> None:
 
 async def purge_codes() -> int:
     """The worker's purge (app/worker.py): the dead codes, in one
-    statement, committed; how many."""
+    statement, committed; how many. It passes by a row another transaction
+    holds, and waits briefly for the table (wait_briefly_for_locks)."""
     async with get_session_factory()() as session:
+        await wait_briefly_for_locks(session)
         result = await session.execute(_PURGE)
         await session.commit()
     count: int = getattr(result, "rowcount", 0) or 0

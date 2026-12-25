@@ -38,9 +38,9 @@
 # writer but the purge takes one row, and the purge holds no row while it
 # waits for one: no cycle can form, no lock order to keep, no deadlock to
 # build. No foreign key points at or from the table. Of a fetch and the
-# purge on one row, the second waits for the first: a purge after a fetch
-# re-reads the row and finds it fresh; a fetch after a purge inserts it
-# anew (tests/test_oauth_cimd_copies.py TestTheRace).
+# purge on one row: a purge after a fetch passes it by (SKIP LOCKED), and
+# the fetch commits it fresh; a fetch after a purge waits for it and inserts
+# the row anew (tests/test_oauth_cimd_copies.py TestTheRace).
 #
 # NOTHING IS LOGGED HERE; a refusal is a word of NotAClient.
 # =============================================================================
@@ -53,7 +53,7 @@ from sqlalchemy import Interval, bindparam, func, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.database import get_session_factory
+from app.core.database import get_session_factory, wait_briefly_for_locks
 from app.oauth.cimd import (
     OUTAGES,
     Client,
@@ -95,7 +95,9 @@ _DROP = text(
 )
 
 _PURGE = text(
-    "DELETE FROM oauth_client_documents WHERE fetched_at < now() - :serves"
+    "DELETE FROM oauth_client_documents WHERE client_id IN ("
+    " SELECT client_id FROM oauth_client_documents"
+    " WHERE fetched_at < now() - :serves FOR UPDATE SKIP LOCKED)"
 ).bindparams(bindparam("serves", SERVES, type_=Interval()))
 
 
@@ -143,16 +145,18 @@ async def store_copy(session: AsyncSession, client: Client) -> None:
 
 
 async def purge_copies(session: AsyncSession) -> int:
-    """Delete every copy older than SERVES in `session` (the caller
-    commits); how many."""
+    """Delete every copy older than SERVES that nobody holds in `session`
+    (the caller commits); how many."""
     result = await session.execute(_PURGE)
     count: int = result.rowcount  # type: ignore[attr-defined]
     return count
 
 
 async def purge_client_documents() -> int:
-    """The worker's purge (app/worker.py): purge_copies, committed."""
+    """The worker's purge (app/worker.py): purge_copies, committed; it
+    waits briefly for the table (wait_briefly_for_locks)."""
     async with get_session_factory()() as session:
+        await wait_briefly_for_locks(session)
         count = await purge_copies(session)
         await session.commit()
     return count

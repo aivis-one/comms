@@ -105,6 +105,7 @@ from app.core.config import settings
 from app.core.database import (
     ProcessRole,
     dispose_engine,
+    is_lock_timeout,
     set_attempt_hold,
     set_process_role,
 )
@@ -300,7 +301,8 @@ async def run_maintenance_pass() -> int:
     # a failed engine maintenance raised out of the cycle and took the
     # close notices, retention and auto-close with it. A slow pass's
     # cadence mark moves only after it SUCCEEDED, so a failed one runs
-    # again next cycle instead of a whole interval later.
+    # again next cycle instead of a whole interval later. But for the six
+    # purges of the door's tables a lock not had in time (_isolated).
     done = 0
     engine_done = await _isolated("engine_maintenance", run_engine_maintenance)
     done += engine_done or 0
@@ -370,7 +372,7 @@ async def run_maintenance_pass() -> int:
         or now - _last_document_purge_at >= DOCUMENT_PURGE_SECONDS
     )
     if due and await _isolated(
-        "document_purge", purge_client_documents,
+        "document_purge", purge_client_documents, of_the_door=True,
     ) is not None:
         _last_document_purge_at = now
 
@@ -383,7 +385,7 @@ async def run_maintenance_pass() -> int:
         or now - _last_request_purge_at >= REQUEST_PURGE_SECONDS
     )
     if due and await _isolated(
-        "request_purge", purge_authorization_requests,
+        "request_purge", purge_authorization_requests, of_the_door=True,
     ) is not None:
         _last_request_purge_at = now
 
@@ -394,7 +396,9 @@ async def run_maintenance_pass() -> int:
         _last_session_purge_at is None
         or now - _last_session_purge_at >= SESSION_PURGE_SECONDS
     )
-    if due and await _isolated("session_purge", purge_sessions) is not None:
+    if due and await _isolated(
+        "session_purge", purge_sessions, of_the_door=True,
+    ) is not None:
         _last_session_purge_at = now
 
     # The purge of the dead codes of authorization (O-7), alike and on its
@@ -404,7 +408,9 @@ async def run_maintenance_pass() -> int:
         _last_code_purge_at is None
         or now - _last_code_purge_at >= CODE_PURGE_SECONDS
     )
-    if due and await _isolated("code_purge", purge_codes) is not None:
+    if due and await _isolated(
+        "code_purge", purge_codes, of_the_door=True,
+    ) is not None:
         _last_code_purge_at = now
 
     # The purge of the refresh tokens past their time, used or not (O-8),
@@ -414,7 +420,9 @@ async def run_maintenance_pass() -> int:
         _last_token_purge_at is None
         or now - _last_token_purge_at >= TOKEN_PURGE_SECONDS
     )
-    if due and await _isolated("token_purge", purge_refresh_tokens) is not None:
+    if due and await _isolated(
+        "token_purge", purge_refresh_tokens, of_the_door=True,
+    ) is not None:
         _last_token_purge_at = now
 
     # The connections without a live token marked revoked, the ones revoked
@@ -427,7 +435,7 @@ async def run_maintenance_pass() -> int:
         or now - _last_connection_purge_at >= CONNECTION_PURGE_SECONDS
     )
     if due and await _isolated(
-        "connection_purge", purge_connections,
+        "connection_purge", purge_connections, of_the_door=True,
     ) is not None:
         _last_connection_purge_at = now
 
@@ -470,11 +478,20 @@ async def _auto_close_pass() -> int | None:
 
 
 async def _isolated(
-    name: str, run: Callable[[], Awaitable[int]],
+    name: str, run: Callable[[], Awaitable[int]], *, of_the_door: bool = False,
 ) -> int | None:
     """Run one maintenance pass on its own: its result, or None when it
     raised -- logged here with its class and place (TX-3). Each starts
-    with a step of the maintenance loop (LIVENESS, the header)."""
+    with a step of the maintenance loop (LIVENESS, the header).
+
+    of_the_door: a purge of a table comms-auth's role may lock as a whole
+    (app/core/auth_role.py). A lock it did not get in its brief wait
+    (app/core/database.py wait_briefly_for_locks) is logged the same and
+    counts as a pass of nothing: the cadence mark moves, and the purge tries
+    again an interval later -- tried every cycle, it held up expiry, close
+    notices and retention for as long as a door broken into held the table.
+    What it left is past its time and opens nothing. Any other failure runs
+    again next cycle."""
     liveness.step()
     try:
         return await run()
@@ -484,7 +501,7 @@ async def _isolated(
             maintenance_pass=name,
             error=pipeline_error_of(exc),
         )
-        return None
+        return 0 if of_the_door and is_lock_timeout(exc) else None
 
 
 def lane_step_bound(lane: Lane) -> float:

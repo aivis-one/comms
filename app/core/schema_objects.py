@@ -724,6 +724,11 @@ MIGRATION_OWNED_TRIGGERS: dict[str, TriggerShape] = {
     # A job of a sign-in's letter is committed with its row of
     # login_letters, an address in it (app/engine/login_letter.py,
     # migration 0068): without one every attempt of the job failed.
+    # KNOWN CEILING: `pg_dump --data-only` loaded into a schema already there
+    # is refused by it -- a letter whose outcome erased its address always,
+    # one with its address when the tables are loaded each in a transaction
+    # of its own. A full dump makes the triggers after the data and loads;
+    # a data-only one is made with --disable-triggers.
     "login_letter_there": TriggerShape(
         definition=(
             "CREATE CONSTRAINT TRIGGER login_letter_there AFTER INSERT ON "

@@ -47,7 +47,7 @@ from uuid import UUID
 from sqlalchemy import Interval, bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.database import get_session_factory
+from app.core.database import get_session_factory, wait_briefly_for_locks
 
 # The form of 4.6, section 8.
 REVOKED_KEPT = timedelta(days=30)
@@ -120,6 +120,7 @@ async def purge_connections() -> int:
     touched = 0
     for statement in (_MARK_DEAD, _DELETE_REVOKED):
         async with get_session_factory()() as session:
+            await wait_briefly_for_locks(session)
             result = await session.execute(statement)
             await session.commit()
         touched += getattr(result, "rowcount", 0) or 0

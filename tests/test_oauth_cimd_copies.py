@@ -21,6 +21,7 @@ invariant -- a fresh copy is there after both -- not a winner.
 
 import asyncio
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import timedelta
 from typing import Any
 
@@ -333,25 +334,25 @@ async def _until_one_waits() -> None:
 
 class TestTheRace:
     @pytest.mark.other_process("comms-worker")
-    async def test_the_purge_waits_for_the_fetch_and_spares_it(self) -> None:
-        """The fetch holds the row; the purge waits, then re-reads it as
-        the fetch committed it -- fresh -- and deletes nothing."""
+    async def test_the_purge_passes_by_the_fetch(self) -> None:
+        """The fetch holds the row, not committed: the purge ends at once,
+        the row untouched -- and a row beside it, as old, is deleted. The
+        fetch commits it fresh. (Until FIX-E2 the purge waited for the
+        fetch and re-read the row: right by its end, but a row held for
+        long held every purge.)"""
         await _keep(_OLD, SERVES + timedelta(minutes=1))
+        beside = f"{CLIENT_ID}/beside"
+        await _keep(replace(_OLD, client_id=beside), SERVES + timedelta(minutes=1))
         factory = owner_session_factory()
         async with factory() as fetcher, factory() as purger:
             await store_copy(fetcher, _NEW)
-
-            async def purge() -> int:
-                count = await purge_copies(purger)
-                await purger.commit()
-                return count
-            purging = asyncio.create_task(purge())
-            await _until_one_waits()
-            assert not purging.done()
+            assert await asyncio.wait_for(purge_copies(purger), 5) == 1
+            await purger.commit()
             await fetcher.commit()
-            assert await asyncio.wait_for(purging, 10) == 0
-        row = (await _rows())[CLIENT_ID]
-        assert row[1] == "New" and row[4] < timedelta(seconds=10)
+        rows = await _rows()
+        assert set(rows) == {CLIENT_ID}
+        assert rows[CLIENT_ID][1] == "New"
+        assert rows[CLIENT_ID][4] < timedelta(seconds=10)
 
     @pytest.mark.other_process("comms-worker")
     async def test_the_fetch_waits_for_the_purge_and_writes_anew(self) -> None:
