@@ -48,12 +48,35 @@
 # AN EDIT WITHOUT AN ANSWER (FIX-F1): its timeout, the network, a 5xx, a
 # process that died. Telegram may have carried it out, and the buttons on the
 # screen may be its own. So busy_until is not cleared, it is over: free for
-# the next call, and it says how the last one ended. While the job of the last
-# edit is open the removal is not taken (changes.py _take) -- that job tries
-# again, the first time EDIT_AGAIN_SECONDS later (app/engine/service.py): an
-# edit made twice is one edit. Closed without an answer -- out of attempts,
-# expired, cancelled --, it leaves the message to the removal, whatever
-# buttons are on it. An edit not sent yet holds nothing back.
+# the next call, and a mark that the last one had no answer. While the job of
+# the last edit is open the removal is not taken (changes.py _take) -- that job
+# tries again, the first time EDIT_AGAIN_SECONDS later, which spends no attempt
+# of its type (app/engine/service.py): an edit made twice is one edit. Closed
+# without an answer -- out of attempts, expired, cancelled --, it leaves the
+# message to the removal, whatever buttons are on it.
+#
+# WHOSE THE MARK IS (H1): the edit's in last_edit, always. An edit overtaken
+# will not try again, so nobody waits for it: the intake that moves last_edit
+# drops the mark of the one before (accept_edit), and an edit overtaken during
+# its call leaves none (settle_edit). An edit not sent yet holds nothing back.
+# A removal that died leaves a lease that is over too, and that is no mark. It
+# is told by one sign: busy_until EQUALS next_try_at of its row in the queue --
+# changes.py _take writes one value into both, and nothing else writes that
+# value (of_dead_removal).
+#
+# HOW LONG A REMOVAL WAITS for an edit without an answer (H1): to the end of
+# the edit's job at most -- one second, the pauses of its type, and the calls,
+# one more than its attempts, each up to its lane's timeout:
+#   by default (3 attempts, pauses of 30 and 60 s, a timeout of 30 s) --
+#     1 + 30 + 60 + 4 * 30 = 211 s, about 3.5 minutes; 91 s of them when
+#     Telegram answers 5xx at once;
+#   with retry_max_attempts 100, the most there is, and the pauses capped at
+#     600 s -- 60361 s, about 17 hours.
+# On top of that: each 429 puts the edit off by Telegram's wait, up to 1.5 *
+# NOTIFICATION_MAX_RETRY_AFTER_SECONDS (1.5 hours), at most
+# NOTIFICATION_MAX_RATE_LIMIT_DEFERRALS times (10) -- 15 hours; and the
+# person's quiet hours, if they begin between two tries, to their end. The
+# expiry of the job ends all of it.
 #
 # HOW AN EDIT WAITS: only while a call that changes its message is on its way,
 # as a deferred delivery (WaitReason.message_queue; app/engine/service.py
@@ -83,6 +106,18 @@
 #   4. Agreed fix: the product sends the edit again under a new key.
 #   5. Rejected: the edit waiting for the removal to succeed -- a queue of
 #      edits as long as the removals are behind, asking all the while.
+#
+# KNOWN CEILING (a dead call of an edit overtaken before its lease ended, H1):
+#   1. Mechanics: a process dies in the call of an edit, a later edit is
+#      accepted before that lease is over (up to 40 s) and is put off (quiet
+#      hours, a 429). The lease does not say whose it was, and once over it is
+#      taken for the later edit's: the removal waits for that one.
+#   2. Status: acknowledged by design (the dispatcher's gate of H1).
+#   3. Promotion trigger: a restart of the worker, and pressed buttons that
+#      stay while the last edit of their message is put off.
+#   4. Agreed fix: a column of the message naming the job that left the mark.
+#   5. Rejected: that column now -- a migration for a process's death within
+#      seconds of an edit that is then put off.
 #
 # KNOWN CEILING (the window of the channel's answer):
 #   1. Mechanics: a process that dies between Telegram's answer and the
@@ -122,7 +157,7 @@ from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import ColumnElement, and_, case, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_session_factory
@@ -175,14 +210,25 @@ async def accept_edit(
     session: AsyncSession, ref: UUID, *, recipient_id: UUID, job: UUID,
 ) -> bool:
     """Make `job` the last edit of the message, in the transaction of its
-    intake; False -- comms remembers no such message of this person."""
+    intake; False -- comms remembers no such message of this person. The
+    mark of the edit before goes (WHOSE THE MARK IS); a lease that runs is a
+    call on its way, and stays."""
     found = await session.scalar(
         update(TelegramMessage)
         .where(
             TelegramMessage.ref == ref,
             TelegramMessage.recipient_id == recipient_id,
         )
-        .values(last_edit=job)
+        .values(
+            last_edit=job,
+            busy_until=case(
+                (
+                    TelegramMessage.busy_until > func.clock_timestamp(),
+                    TelegramMessage.busy_until,
+                ),
+                else_=None,
+            ),
+        )
         .returning(TelegramMessage.ref)
         .execution_options(synchronize_session=False)
     )
@@ -202,16 +248,28 @@ class NoEdit(enum.Enum):
 
 @dataclass(frozen=True)
 class Claim:
-    """The message taken for one edit: where it is, what it is, how the call
-    before ended, and the lease (busy_until as written) that settle_edit
-    gives back."""
+    """The message taken for the edit `job`: where it is, what it is, how
+    the call before ended, and the lease (busy_until as written) that
+    settle_edit gives back."""
 
     ref: UUID
+    job: UUID
     place: SentMessage
     sent_as: str
     lease: datetime
-    # The call before this one had no answer (AN EDIT WITHOUT AN ANSWER).
+    # The call of this edit before had no answer (AN EDIT WITHOUT AN ANSWER).
     unanswered: bool
+
+
+def of_dead_removal() -> ColumnElement[bool]:
+    """The lease on the message is the one a removal took, the row of the
+    queue joined to it: busy_until EQUALS next_try_at. The decision stands on
+    that equality -- _take (app/telegram/changes.py) writes both. Of a lease
+    that is over: the removal died in its call, and no edit is behind it."""
+    return and_(
+        TelegramMessageChange.message == TelegramMessage.ref,
+        TelegramMessageChange.next_try_at == TelegramMessage.busy_until,
+    )
 
 
 async def claim_edit(
@@ -247,10 +305,21 @@ async def claim_edit(
         now = (await session.execute(select(func.clock_timestamp()))).scalar_one()
         if message.busy_until is not None and message.busy_until > now:
             return NoEdit.BUSY
-        unanswered = message.busy_until is not None
+        # A lease that is over: this edit's own call without an answer --
+        # unless busy_until EQUALS next_try_at of the queue's row, the sign of
+        # a removal that died (of_dead_removal).
+        unanswered = message.busy_until is not None and not await session.scalar(
+            select(
+                select(TelegramMessageChange.id)
+                .join(TelegramMessage, of_dead_removal())
+                .where(TelegramMessage.ref == ref)
+                .exists()
+            )
+        )
         message.busy_until = now + timedelta(seconds=seconds)
         return Claim(
             ref=ref,
+            job=job,
             place=SentMessage(message.bot_id, message.chat_id, message.message_id),
             sent_as=message.sent_as,
             lease=message.busy_until,
@@ -270,8 +339,9 @@ class EditEnd:
 
 async def settle_edit(session: AsyncSession, end: EditEnd) -> None:
     """Give the message back. Taken: the edit's buttons are the message's,
-    and it is not pressed yet. Unanswered: free, and marked so (the header).
-    The caller commits."""
+    and it is not pressed yet. Unanswered: free, and marked so -- unless a
+    later edit was accepted meanwhile (WHOSE THE MARK IS). The caller
+    commits."""
     claim, block = end.claim, end.taken
     taken: dict[str, Any] = {} if block is None else {
         "buttons": _data_of(block),
@@ -285,7 +355,10 @@ async def settle_edit(session: AsyncSession, end: EditEnd) -> None:
             TelegramMessage.busy_until == claim.lease,
         )
         .values(
-            busy_until=func.clock_timestamp() if end.unanswered else None,
+            busy_until=case(
+                (TelegramMessage.last_edit == claim.job, func.clock_timestamp()),
+                else_=None,
+            ) if end.unanswered else None,
             **taken,
         )
         .execution_options(synchronize_session=False)

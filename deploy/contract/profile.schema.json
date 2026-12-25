@@ -78,7 +78,7 @@
           "$ref": "#/$defs/duration"
         },
         "retry_max_attempts": {
-          "description": "How many times one delivery is attempted -- a number, never a condition. Not declared: the deploy's NOTIFICATION_MAX_DELIVERY_ATTEMPTS. The range is the setting's own.",
+          "description": "How many times one delivery is attempted -- a number, never a condition. The try 1 second after the first call of an edit of a Telegram message (`telegram.edit_of`) that had no answer is not counted: such an edit may be called once more than this. Not declared: the deploy's NOTIFICATION_MAX_DELIVERY_ATTEMPTS. The range is the setting's own.",
           "type": "integer",
           "minimum": 1,
           "maximum": 100

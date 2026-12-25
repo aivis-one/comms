@@ -663,7 +663,7 @@ class TestTheAnswers:
         (_refused(429, "Too Many Requests: retry after 40", retry_after=40),
          ("processing", "pending", None, "provider_rate_limit", 0)),
         (_refused(500, "Internal Server Error"),
-         ("processing", "pending", None, "transient_backoff", 1)),
+         ("processing", "pending", None, "transient_backoff", 0)),
     ], ids=["not found", "not to edit", "id", "blocked", "429", "500"])
     async def test_a_refusal(
         self, telegram: _Messenger, refusal: tuple[int, str],  # noqa: F811
@@ -671,7 +671,9 @@ class TestTheAnswers:
     ) -> None:
         """M6: a message that is gone is one call. The buttons stay as they
         were, and the message is free -- after a 5xx, marked: nobody knows
-        whether Telegram has carried the edit out (FIX-F1)."""
+        whether Telegram has carried the edit out (FIX-F1). The 5xx spends no
+        attempt: until H1 it spent one, and the repeat a second later the
+        next."""
         person = await _person()
         message = await _send(person, telegram=_block("old"))
         telegram.change_refusal = refusal
@@ -883,7 +885,7 @@ class TestWithoutAnAnswer:
         assert await _change() is False and telegram.edited == []
         telegram.change_refusal = telegram.held = None
         await _pass()
-        assert await _state(key) in (_SENT, (*_SENT[:4], 2))
+        assert await _state(key) == _SENT, "the repeat is no attempt (H1)"
         assert await _change() is True and telegram.edited == []
         await _receive(telegram, _pressed(message, "new"))
         assert [e.payload["data"] for e in await _presses()] == ["old", "new"]
@@ -892,15 +894,17 @@ class TestWithoutAnAnswer:
     async def test_its_job_closed(
         self, telegram: _Messenger, end: str,  # noqa: F811
     ) -> None:
-        """M44: however it closed, the removal goes."""
+        """M44: however it closed, the removal goes. Out of attempts -- after
+        the repeat, which is none (H1), and the three of the type."""
         _, _, key = await self._pressed_and_edited(telegram)
         telegram.change_refusal = _refused(500, "Internal Server Error")
         await _pass()
         assert await _change() is False
         mine = Notification.idempotency_key == key
         if end == "exhausted":
-            await _pass()
-            assert await _change() is False
+            for _ in range(2):
+                await _pass()
+                assert await _change() is False
             await _pass()
             assert (await _state(key))[2] == "transient_exhausted"
         else:
@@ -937,8 +941,10 @@ class TestWithoutAnAnswer:
     async def test_an_edit_not_sent_yet(
         self, telegram: _Messenger,  # noqa: F811
     ) -> None:
-        """M46: it holds nothing back; one accepted after an edit without an
-        answer does -- the buttons of that one may be on the screen."""
+        """M46: it holds nothing back; nor does one accepted after an edit
+        without an answer (H1). Until H1 that one did, for the buttons of the
+        earlier: but the earlier is overtaken and never tries again, so its
+        buttons never become the message's."""
         person, _, _ = await self._pressed_and_edited(telegram)
         assert await _change() is True and len(telegram.edited) == 1
 
@@ -947,13 +953,14 @@ class TestWithoutAnAnswer:
         early = await _edit(person, other, "early")
         telegram.change_refusal = _refused(500, "Internal Server Error")
         await _pass()
-        late = await _edit(person, other, "late")
         assert await _change() is False
+        late = await _edit(person, other, "late")
+        assert await _change() is True and len(telegram.edited) == 2
         telegram.change_refusal = None
         await _pass()
         assert await _state(late) == _SENT
         assert (await _state(early))[0] == "superseded"
-        assert await _change() is True and len(telegram.edited) == 1
+        assert await _change() is False
 
     async def test_while_the_attempt_is_not_committed(
         self, telegram: _Messenger, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
@@ -979,6 +986,248 @@ class TestWithoutAnAnswer:
             go.set()
             await asyncio.wait_for(going, 10)
         assert await _change() is False and telegram.edited == []
+
+    async def _failed(self, telegram: _Messenger, key: str) -> None:  # noqa: F811
+        """The edit out of attempts, no answer to any of them."""
+        telegram.change_refusal = _refused(500, "Internal Server Error")
+        for _ in range(10):
+            await _pass()
+            if (await _state(key))[0] == "failed":
+                break
+        assert (await _state(key))[2] == "transient_exhausted"
+        telegram.change_refusal = None
+
+    @pytest.mark.parametrize("later", ["not sent", "429"])
+    async def test_an_edit_closed_leaves_nothing_to_the_next(
+        self, telegram: _Messenger, later: str,  # noqa: F811
+    ) -> None:
+        """H1-1: an edit without an answer closed before the press; the next
+        one Telegram has not carried out -- not asked yet, or put off by a
+        429 -- does not hold the removal."""
+        person = await _person()
+        message = await _send(person, telegram=_block("old", one_shot=True))
+        await self._failed(telegram, await _edit(person, message, "lost"))
+        kept = await _kept(message.ref)
+        assert kept is not None and kept.busy_until is not None
+        await _receive(telegram, _pressed(message, "old"))
+        key = await _edit(person, message, "new")
+        if later == "429":
+            telegram.change_refusal = _refused(
+                429, "Too Many Requests: retry after 5", retry_after=5,
+            )
+            await _pass()
+            assert (await _state(key))[3] == "provider_rate_limit"
+        assert await _change() is True and len(telegram.edited) == 1
+        telegram.change_refusal = None
+        await _pass()
+        assert await _state(key) == _SENT
+        kept = await _kept(message.ref)
+        assert kept is not None and kept.buttons == ["new"]
+
+    async def test_overtaken_while_it_is_on_its_way(
+        self, telegram: _Messenger,  # noqa: F811
+    ) -> None:
+        """H1-2, H1-3: the later edit is accepted under the call of the
+        earlier. The call still holds the message; ended without an answer
+        it leaves no mark: that edit will not try again."""
+        person, message, early = await self._pressed_and_edited(telegram)
+        telegram.held = asyncio.Event()
+        telegram.change_refusal = _refused(500, "Internal Server Error")
+        going = asyncio.create_task(process_pending_notifications())
+        try:
+            await _until(lambda: telegram.changed)
+            late = await _edit(person, message, "late")
+            assert await _change() is False, "the message is busy"
+        finally:
+            telegram.held.set()
+            await asyncio.wait_for(going, 10)
+        assert await _change() is True and len(telegram.edited) == 1
+        telegram.change_refusal = None
+        await _pass()
+        assert (await _state(early))[0] == "superseded"
+        assert await _state(late) == _SENT
+
+    @pytest.mark.parametrize("edit", ["not sent", "429", "5xx"])
+    async def test_a_removal_that_died(
+        self, telegram: _Messenger, edit: str,  # noqa: F811
+    ) -> None:
+        """H1-4, H1-5: the lease a dead removal left is no edit without an
+        answer: the removal goes, whatever the edit waits for. The pair: an
+        edit that did go unanswered after it holds the removal, and has its
+        repeat."""
+        _, _, key = await self._pressed_and_edited(telegram)
+        assert isinstance(await changes._take(_BOT_ID), changes._Due)  # and dies
+        assert await _change() is False, "leased"
+        async with get_session_factory()() as session, session.begin():
+            ago = timedelta(seconds=changes.LEASE_SECONDS + 1)
+            await session.execute(update(TelegramMessage).values(
+                busy_until=TelegramMessage.busy_until - ago))
+            await session.execute(update(TelegramMessageChange).values(
+                next_try_at=TelegramMessageChange.next_try_at - ago))
+        if edit == "429":
+            telegram.change_refusal = _refused(
+                429, "Too Many Requests: retry after 5", retry_after=5,
+            )
+            await _pass()
+        elif edit == "5xx":
+            telegram.change_refusal = _refused(500, "Internal Server Error")
+            await _pass()
+            assert (await _state(key))[3:] == ("transient_backoff", 0)
+        assert await _change() is (edit != "5xx")
+        assert len(telegram.edited) == (0 if edit == "5xx" else 1)
+
+    @pytest.mark.parametrize("first", ["the end", "the intake"])
+    async def test_the_end_and_the_next_intake_at_once(
+        self, telegram: _Messenger, first: str,  # noqa: F811
+    ) -> None:
+        """H1-1, H1-2 on two sessions: the second waits for the message's
+        row and judges by what the first left. Either way no mark stays."""
+        person, message, key = await self._pressed_and_edited(telegram)
+        async with get_session_factory()() as session:
+            job = (await session.scalars(select(Notification.id).where(
+                Notification.idempotency_key == key))).one()
+        claim = await messages.claim_edit(
+            message.ref, job=job, seconds=60, chat=None,
+        )
+        assert isinstance(claim, messages.Claim)
+        later = uuid4()
+
+        async def end(session: AsyncSession) -> None:
+            await messages.settle_edit(
+                session, messages.EditEnd(claim, unanswered=True),
+            )
+
+        async def intake(session: AsyncSession) -> None:
+            assert await messages.accept_edit(
+                session, message.ref, recipient_id=person, job=later,
+            )
+
+        one, two = (end, intake) if first == "the end" else (intake, end)
+        factory = get_session_factory()
+
+        async def second() -> None:
+            async with factory() as session, session.begin():
+                await session.execute(text("SET LOCAL application_name = 'second'"))
+                await two(session)
+
+        async with factory() as session:
+            await one(session)
+            other = asyncio.create_task(second())
+            async with factory() as observer:
+                for _ in range(500):
+                    waits = await observer.scalar(text(
+                        "SELECT count(*) FROM pg_stat_activity WHERE "
+                        "application_name = 'second' AND wait_event_type = 'Lock'"
+                    ))
+                    await observer.rollback()
+                    if waits:
+                        break
+                    await asyncio.sleep(0.01)
+            assert waits == 1, "the two were at once"
+            await session.commit()
+        await asyncio.wait_for(other, 5)
+        kept = await _kept(message.ref)
+        assert kept is not None
+        assert kept.last_edit == later and kept.busy_until is None
+
+
+class TestTheRepeat:
+    """The try a second after an edit without an answer is no attempt."""
+
+    async def _tries(self, key: str) -> tuple[int, float | None]:
+        """The attempts spent and the pause to the next try."""
+        async with get_session_factory()() as session:
+            attempts, pause = (await session.execute(
+                select(
+                    NotificationDelivery.attempts,
+                    NotificationDelivery.next_retry_at - func.now(),
+                )
+                .join(Notification, Notification.id
+                      == NotificationDelivery.notification_id)
+                .where(Notification.idempotency_key == key))).one()
+        return attempts, None if pause is None else pause.total_seconds()
+
+    @pytest.mark.parametrize(("limit", "backoff", "pauses"), [
+        (1, 30, [1]), (2, 30, [1, 30]), (3, 30, [1, 30, 60]), (2, 0, [1, 0]),
+    ])
+    async def test_the_attempts_of_the_type_are_whole(
+        self, telegram: _Messenger, limit: int, backoff: int,  # noqa: F811
+        pauses: list[int],
+    ) -> None:
+        """H1-6, H1-7: one repeat, then the type's pauses from the first and
+        every attempt of its limit."""
+        person = await _person()
+        message = await _send(person)
+        key = await _edit(person, message)
+        async with get_session_factory()() as session, session.begin():
+            await session.execute(
+                update(Notification).where(Notification.idempotency_key == key)
+                .values(retry_max_attempts=limit, retry_backoff_seconds=backoff))
+        telegram.change_refusal = _refused(500, "Internal Server Error")
+        for spent, expected in enumerate(pauses):
+            await _pass()
+            attempts, pause = await self._tries(key)
+            assert attempts == spent
+            assert pause is not None and expected - 1 < pause <= expected
+        await _pass()
+        assert await _state(key) == (
+            "failed", "failed", "transient_exhausted", None, limit,
+        )
+        assert len(telegram.changed) == limit + 1
+
+    async def test_one_whatever_comes_between(
+        self, telegram: _Messenger,  # noqa: F811
+    ) -> None:
+        """H1-7: a 429 after the repeat was given does not give another."""
+        person = await _person()
+        key = await _edit(person, await _send(person))
+        lost = _refused(500, "Internal Server Error")
+        spent = []
+        for refusal in (
+            lost, _refused(429, "Too Many Requests: retry after 5", retry_after=5),
+            lost, lost,
+        ):
+            telegram.change_refusal = refusal
+            await _pass()
+            spent.append((await self._tries(key))[0])
+        assert spent == [0, 0, 1, 2]
+
+    async def test_what_the_product_reads(
+        self, telegram: _Messenger, client: AsyncClient,  # noqa: F811
+    ) -> None:
+        """No attempt in /deliveries while the repeat is waited for; in /path
+        the call and its repeat are answers of one attempt."""
+        person = await _person()
+        key = await _edit(person, await _send(person))
+
+        async def read(what: str) -> list[dict[str, Any]]:
+            answer = await client.get(
+                f"/api/v1/notifications/by-key/{what}", params={"key": key},
+            )
+            assert answer.status_code == 200, answer.text
+            return list(answer.json()["items"])
+
+        telegram.change_refusal = _refused(500, "Internal Server Error")
+        await _pass()
+        (delivery,) = await read("deliveries")
+        assert (delivery["attempts"], delivery["wait_reason"]) == (
+            0, "transient_backoff",
+        )
+        assert delivery["next_retry_at"] is not None
+        telegram.change_refusal = None
+        await _pass()
+        (delivery,) = await read("deliveries")
+        assert (delivery["status"], delivery["attempts"]) == ("sent", 1)
+        path = await read("path")
+        assert [
+            (step["outcome"], step["attempt"]) for step in path
+            if step["subject"] == "channel"
+        ] == [("transient", 1), ("accepted", 1)]
+        assert [
+            (step["outcome"], step["attempt"]) for step in path
+            if step["subject"] == "delivery" and step["step"] == "deliver"
+        ] == [("pending", 0), ("sent", 1)]
+
 
 
 class TestTheWakes:

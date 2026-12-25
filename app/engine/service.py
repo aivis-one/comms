@@ -2129,17 +2129,20 @@ async def deliver_notification(
                 delivery.sent_at = datetime.now(UTC)
                 if outcome.in_app is not None:
                     _keep_in_app_text(session, delivery, outcome.in_app)
+            elif outcome.repeatable and delivery.attempts == 0:
+                # An edit without an answer: its buttons may be on the
+                # screen, and their presses are dropped until it is answered
+                # (app/telegram/messages.py). No attempt spent (H1): the call
+                # and its repeat are one, and the budget of the type and its
+                # pauses begin after it.
+                delivery.error_message = outcome.error
+                delivery.next_retry_at = datetime.now(UTC) + timedelta(
+                    seconds=EDIT_AGAIN_SECONDS,
+                )
+                delivery.wait_reason = WaitReason.TRANSIENT_BACKOFF
+                session.info[EDIT_ASKS_AGAIN_AT] = delivery.next_retry_at
             else:
                 _apply_transient_failure(notification, delivery, outcome.error)
-                if outcome.unanswered and delivery.attempts == 1 and (
-                    delivery.status != DeliveryStatus.FAILED
-                ):
-                    # Its buttons may be on the screen, and their presses are
-                    # dropped until it is answered (app/telegram/messages.py).
-                    delivery.next_retry_at = datetime.now(UTC) + timedelta(
-                        seconds=EDIT_AGAIN_SECONDS,
-                    )
-                    session.info[EDIT_ASKS_AGAIN_AT] = delivery.next_retry_at
             journal.record_delivery(
                 session, notification, delivery, JournalStep.DELIVER,
             )
@@ -2249,6 +2252,7 @@ class _DeliveryOutcome:
         "error",
         "failure_class",
         "in_app",
+        "repeatable",
         "retry_after",
         "success",
         "superseded",
@@ -2266,6 +2270,7 @@ class _DeliveryOutcome:
         superseded: bool = False,
         busy: bool = False,
         unanswered: bool = False,
+        repeatable: bool = False,
     ) -> None:
         self.success = success
         # An edit Telegram was not asked about (TI-5): overtaken, or its
@@ -2274,6 +2279,10 @@ class _DeliveryOutcome:
         self.busy = busy
         # An edit Telegram may have carried out: nobody knows (FIX-F1).
         self.unanswered = unanswered
+        # ... for the first time: its one repeat has not been given. The
+        # mark of the message says it (Claim.unanswered), so there is one
+        # repeat for a delivery whatever comes between.
+        self.repeatable = repeatable
         # Non-None marks a permanent failure: its class, decided once.
         self.failure_class = failure_class
         self.error = error
@@ -2298,8 +2307,8 @@ _EDIT_FIRST_WAIT_SECONDS = 0.25
 _EDIT_NEXT_WAIT_SECONDS = 1.0
 
 # How soon an edit without an answer tries again the first time, whatever the
-# pause of its type: made twice it is one edit, no second letter. The tries
-# after it have the usual pauses.
+# pause of its type: made twice it is one edit, no second letter. That try
+# spends no attempt; those after it have the pauses of the type, from the first.
 EDIT_AGAIN_SECONDS = 1.0
 
 # session.info key: when the edit this attempt put off asks again -- the
@@ -2537,6 +2546,7 @@ async def _deliver_single(
             outcome = _DeliveryOutcome(
                 error=f"Timeout after {timeout}s",
                 unanswered=held is not None,
+                repeatable=held is not None and not held.unanswered,
             )
             answer = journal.answer_of(exc)
         except Exception as exc:
@@ -2556,6 +2566,7 @@ async def _deliver_single(
             outcome = _DeliveryOutcome(
                 error=journal.answer_text(answer, exc),
                 unanswered=held is not None,
+                repeatable=held is not None and not held.unanswered,
             )
         else:
             if isinstance(success, TelegramSent):

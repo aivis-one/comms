@@ -21,9 +21,11 @@
 # an edit went first and replaced the buttons this change was owed for -- or
 # it is of another bot: its number in the same chat is somebody else's message.
 #
-# NOT TAKEN YET (_take): the last call of the message ended without an answer
-# and the job of its last edit is open -- the edit may be on the screen, and
-# tries again (app/telegram/messages.py, AN EDIT WITHOUT AN ANSWER).
+# NOT TAKEN YET (_take): the last edit of the message was sent and had no
+# answer, and its job is open -- the edit may be on the screen, and tries again
+# (app/telegram/messages.py, AN EDIT WITHOUT AN ANSWER; there too how long that
+# is at most). A lease a removal left by dying is not that: its busy_until
+# EQUALS next_try_at of its row here, and it is taken again when both are over.
 #
 # WHAT AN ANSWER DOES:
 #   taken, or "message is not modified" -- done;
@@ -70,6 +72,7 @@ from app.core import liveness
 from app.core.config import settings
 from app.core.database import get_session_factory
 from app.core.sanitize import pipeline_error_of
+from app.telegram.messages import of_dead_removal
 from app.telegram.models import TelegramMessage, TelegramMessageChange
 
 logger = structlog.get_logger()
@@ -121,9 +124,14 @@ async def _take(bot_id: int) -> _Due | bool:
                         TelegramMessage.busy_until.is_(None),
                         and_(
                             TelegramMessage.busy_until <= func.now(),
-                            ~exists().where(
-                                _jobs.c.id == TelegramMessage.last_edit,
-                                _jobs.c.status.in_(_OPEN),
+                            or_(
+                                # busy_until EQUALS next_try_at, as written
+                                # below: a removal died, no edit is behind it.
+                                of_dead_removal(),
+                                ~exists().where(
+                                    _jobs.c.id == TelegramMessage.last_edit,
+                                    _jobs.c.status.in_(_OPEN),
+                                ),
                             ),
                         ),
                     ),
@@ -146,13 +154,18 @@ async def _take(bot_id: int) -> _Due | bool:
                 select(func.clock_timestamp() + timedelta(seconds=LEASE_SECONDS)),
             )
         ).scalar_one()
+        # ONE VALUE IN BOTH, here and in next_try_at below: their equality is
+        # how a removal that died is told from an edit without an answer
+        # (app/telegram/messages.py of_dead_removal). Never move one alone.
         message.busy_until = lease
         attempts = (
             await session.execute(
                 update(TelegramMessageChange)
                 .where(TelegramMessageChange.id == change)
                 .values(
-                    attempts=TelegramMessageChange.attempts + 1, next_try_at=lease,
+                    attempts=TelegramMessageChange.attempts + 1,
+                    # EQUAL to the message's busy_until, see above.
+                    next_try_at=lease,
                 )
                 .returning(TelegramMessageChange.attempts)
                 .execution_options(synchronize_session=False)
