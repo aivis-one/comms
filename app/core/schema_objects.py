@@ -721,6 +721,26 @@ MIGRATION_OWNED_TRIGGERS: dict[str, TriggerShape] = {
         function="login_attempts_erase",
         source="BEGIN NEW.code_verifier := NULL; RETURN NEW; END",
     ),
+    # A job of a sign-in's letter is committed with its row of
+    # login_letters, an address in it (app/engine/login_letter.py,
+    # migration 0068): without one every attempt of the job failed.
+    "login_letter_there": TriggerShape(
+        definition=(
+            "CREATE CONSTRAINT TRIGGER login_letter_there AFTER INSERT ON "
+            "public.notifications DEFERRABLE INITIALLY DEFERRED FOR EACH ROW "
+            "WHEN (((new.type)::text = 'login.email_code'::text)) "
+            "EXECUTE FUNCTION login_letter_there()"
+        ),
+        function="login_letter_there",
+        source=(
+            "BEGIN IF NOT EXISTS (SELECT 1 FROM public.login_letters l "
+            "WHERE l.notification_id = NEW.id AND l.address IS NOT NULL) "
+            "THEN RAISE EXCEPTION 'the job of a sign-in''s letter without "
+            "its row of login_letters' USING ERRCODE = 'integrity_constraint_"
+            "violation', CONSTRAINT = 'login_letter_there'; END IF; "
+            "RETURN NULL; END"
+        ),
+    ),
 }
 
 # Everything the schema must carry although the metadata never mentions

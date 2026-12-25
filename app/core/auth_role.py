@@ -7,15 +7,16 @@
 # as ROLE, which may do what the door does and nothing else -- no letter's
 # text, no journal, no code of another's letter, no DDL.
 #
-# WHAT THE DATABASE ITSELF BOUNDS (migrations 0059, 0060, 0066, 0067): of
+# WHAT THE DATABASE ITSELF BOUNDS (migrations 0059, 0060, 0066 -- 0068): of
 # the engine's tables ROLE writes the job of the door's letter of a code, as
-# the door's code writes it, and nothing else -- row security on
-# notifications, notification_transitions and login_letters; of the attempts
-# of a sign-in (login_codes, login_attempts) it meets the door's alone,
-# never the product's, inserts a fresh one, and changes only a row's count
-# and its end; the address book it never reads -- it finds a person and asks whether
-# one is active through the functions of FUNCTION rows of RIGHTS, which give
-# an id, a locale and the address that was asked.
+# the door's code writes it, with its row of login_letters -- to one address
+# by the strict rule (app/core/email_address.py) -- and nothing else -- row
+# security on notifications, notification_transitions and login_letters; of
+# the attempts of a sign-in (login_codes, login_attempts) it meets the door's
+# alone, never the product's, inserts a fresh one, and changes only a row's
+# count and its end; the address book it never reads -- it finds a person and
+# asks whether one is active through the functions of FUNCTION rows of
+# RIGHTS, which give an id, a locale and the address that was asked.
 #
 # ITS RIGHTS ARE ONE TABLE, RIGHTS below, and every run of the machine's
 # step `migrate` gives exactly them (converge): a table or a function of
@@ -75,6 +76,19 @@
 # KNOWN CEILING: the advisory locks of Postgres are any role's (PUBLIC): a
 # door broken into may hold the one of the product's key of an address, and
 # the product's starts of it wait (app/login/codes.py).
+#
+# KNOWN CEILING: the address of the letter's row is held to the strict rule
+# but for the characters Unicode has not assigned or leaves to private use:
+# app/core/email_address.py refuses them, the policy takes them. None makes
+# a second addressee or a header.
+#
+# KNOWN CEILING: LOCK TABLE. A right to write a table is a right to lock it:
+# a door broken into may hold any table it inserts into in ROW EXCLUSIVE --
+# the next `migrate` that changes it ends at its lock_timeout -- and in
+# ACCESS EXCLUSIVE those it may UPDATE or DELETE as a whole, which are the
+# door's own (oauth_sessions, oauth_authorization_requests,
+# oauth_authorization_codes, oauth_client_documents and the rest of RIGHTS):
+# their purges wait to lock_timeout, too.
 #
 # KNOWN CEILING: the policies of 0059, 0066 and 0067 are TO PUBLIC -- a role
 # of another process, when there is one, meets them as ROLE does, until it

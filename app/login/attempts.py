@@ -225,13 +225,16 @@ async def take_attempt(state: str, *, surface: Surface) -> TakenAttempt | NotTak
 
 
 _PURGE = text(
-    "DELETE FROM login_attempts WHERE created_at < now() - :keep"
+    "DELETE FROM login_attempts WHERE state_hash IN ("
+    " SELECT state_hash FROM login_attempts WHERE created_at < now() - :keep"
+    " FOR UPDATE SKIP LOCKED)"
 ).bindparams(bindparam("keep", ATTEMPT_KEEP, type_=Interval()))
 
 
 async def purge_login_attempts() -> int:
-    """Delete every attempt older than ATTEMPT_KEEP; how many. One
-    statement over ix_login_attempts_created_at, committed."""
+    """Delete every attempt older than ATTEMPT_KEEP that nobody holds; how
+    many. One statement over ix_login_attempts_created_at, committed. A row
+    held is passed by, as app/login/codes.py purge_login_codes does."""
     async with get_session_factory()() as session:
         result = await session.execute(_PURGE)
         await session.commit()

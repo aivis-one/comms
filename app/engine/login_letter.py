@@ -25,7 +25,11 @@
 # with the start's session, before its commit: the attempt and its
 # letter are both kept or neither. A locked address runs no hook -- no
 # job (app/login/codes.py). The lane is woken at that commit
-# (app/engine/wake.py signal_lane).
+# (app/engine/wake.py signal_lane). The database asks it too: a job of the
+# type whose transaction ends without its row of login_letters, or with one
+# of no address, is refused at the commit, whoever writes it (the trigger
+# login_letter_there, migration 0068) -- the job is inserted first, its row
+# points at it.
 #
 # WHAT THE JOB KEEPS, AND FOR HOW LONG.
 #   notifications: the type, the target "address" with the address's

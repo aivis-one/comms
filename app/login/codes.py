@@ -120,8 +120,8 @@
 # purge never want the same row (a row the check writes is younger than
 # CODE_LIFETIME); the one foreign key pointing at the table is the mark's,
 # whose KEY SHARE a check's FOR NO KEY UPDATE does not wait for; the
-# start's advisory locks are no row's. No cycle
-# to build.
+# start's advisory locks are no row's. The purge waits for no row: it takes
+# those nobody holds (SKIP LOCKED). No cycle to build.
 #
 # THE CHECK compares HMACs with hmac.compare_digest -- in Python, so
 # between the read and the write; the row is held from the read to the
@@ -618,13 +618,18 @@ async def check_code(
 
 
 _PURGE = text(
-    "DELETE FROM login_codes WHERE created_at < now() - :keep"
+    "DELETE FROM login_codes WHERE attempt_hash IN ("
+    " SELECT attempt_hash FROM login_codes WHERE created_at < now() - :keep"
+    " FOR UPDATE SKIP LOCKED)"
 ).bindparams(bindparam("keep", CODE_KEEP, type_=Interval()))
 
 
 async def purge_login_codes() -> int:
-    """Delete every attempt older than CODE_KEEP; how many. One statement
-    over ix_login_codes_created_at, committed."""
+    """Delete every attempt older than CODE_KEEP that nobody holds; how
+    many. One statement over ix_login_codes_created_at, committed. A row
+    held -- comms-auth's role may hold its own as long as it likes, and by
+    a mark one of the product's -- is passed by, not waited for: it goes
+    with a later purge, the others now."""
     async with get_session_factory()() as session:
         result = await session.execute(_PURGE)
         await session.commit()

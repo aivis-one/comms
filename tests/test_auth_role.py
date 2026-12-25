@@ -20,13 +20,14 @@ Mutations (one run, each red here):
                                           Mr6  the option off, the role LOGIN
 """
 
+import asyncio
 import base64
 import hashlib
 import os
 import re
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -39,7 +40,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 import app.auth as auth
 from app.core.auth_role import (
@@ -53,12 +54,14 @@ from app.core.auth_role import (
 )
 from app.core.config import settings
 from app.core.database import POOLS, ProcessRole, get_session_factory
+from app.core.email_address import EmailFlaw, email_address
 from app.core.sanitize import sanitize_text
 from app.core.schema import refuse_foreign_schema
 from app.engine.login_letter import start_code_with_letter
 from app.login.attempts import (
     NotTaken,
     TakenAttempt,
+    purge_login_attempts,
     start_attempt,
     take_attempt,
 )
@@ -73,6 +76,7 @@ from app.login.codes import (
     _code_hash,
     _ip_key,
     check_code,
+    purge_login_codes,
     start_code,
 )
 from app.oauth.cimd import Client
@@ -1118,6 +1122,8 @@ async def test_an_attempt_taken_is_never_untaken() -> None:
 async def _job_of_another_transaction(**changed: str) -> Any:
     async with owner_session_factory()() as owner:
         job = await owner.scalar(text(_job(**changed)))
+        if "type" not in changed:  # a sign-in's letter, whole
+            await owner.execute(text(_LETTER_ROW), {"id": job, "label": None})
         await owner.commit()
     return job
 
@@ -1140,6 +1146,184 @@ async def test_no_row_to_another_job(statement: str, whose: str) -> None:
             await session.execute(text(statement), {"id": job, "label": None})
         await session.rollback()
     _refused_by_policy(refused)
+
+
+_ROW_OF = (
+    "INSERT INTO login_letters (notification_id, address, code, language)"
+    " VALUES (:id, :address, :code, 'en')"
+)
+
+
+async def _committed(session: AsyncSession, letter: dict[str, Any] | None) -> None:
+    """The job of a code's letter and, given, its row; committed."""
+    job = await session.scalar(text(_job()))
+    if letter is not None:
+        await session.execute(text(_ROW_OF), {"id": job, **letter})
+    await session.commit()
+
+
+async def _jobs_kept() -> int:
+    return int((await _rows("SELECT count(*) FROM notifications"))[0][0])
+
+
+@pytest.mark.parametrize("deferred", [False, True], ids=["plain", "deferred"])
+async def test_no_letter_without_its_row(deferred: bool) -> None:
+    """FIX-D1. As the role: the job alone is refused at the commit, and
+    putting the constraint off does not get past it. Before, it was kept
+    and every attempt of it raised, ahead of honest letters."""
+    async with get_session_factory()() as session:
+        if deferred:
+            await session.execute(text("SET CONSTRAINTS ALL DEFERRED"))
+        with pytest.raises(DBAPIError) as refused:
+            await _committed(session, None)
+    assert "login_letters" in str(refused.value.orig), refused.value
+    assert await _jobs_kept() == 0
+
+
+@pytest.mark.parametrize("letter", [
+    None, {"address": None, "code": None},
+], ids=["no-row", "no-address"])
+async def test_the_owner_writes_a_letter_whole(letter: dict[str, Any] | None) -> None:
+    """The owner meets no policy, and the constraint all the same; a job of
+    another type has no such row and needs none."""
+    async with owner_session_factory()() as owner:
+        with pytest.raises(DBAPIError) as refused:
+            await _committed(owner, letter)
+        await owner.rollback()
+        cause: Any = refused.value.orig.__cause__  # type: ignore[union-attr]
+        assert cause.constraint_name == "login_letter_there"
+        assert await _jobs_kept() == 0
+    await _job_of_another_transaction(
+        type="'promo'", title="'t'", body="'b'", target_type="'all'",
+        target_value="'*'", idempotency_key="'d1-promo'", action_data="NULL",
+    )
+    assert await _jobs_kept() == 1
+
+
+@pytest.mark.usefixtures("box")
+@pytest.mark.parametrize("purpose", list(Purpose))
+async def test_the_products_letter_as_before(purpose: Purpose) -> None:
+    """The product's start (comms-app, the owner) by its own way
+    (enqueue_login_letter): job and row, committed."""
+    link = (
+        {"link_label": "a label", "link_key": "k"} if purpose is Purpose.LINK else {}
+    )
+    async with as_the_owner():
+        started = await start_code_with_letter(
+            surface=Surface.PRODUCT, purpose=purpose, address=_VICTIM, **link,
+        )
+    assert isinstance(started, CodeStarted) and started.code is not None
+    assert [tuple(row) for row in await _rows(
+        "SELECT l.address, l.link_label FROM login_letters l"
+        " JOIN notifications n ON n.id = l.notification_id",
+    )] == [(_VICTIM, link.get("link_label"))]
+
+
+_NO_ONE_ADDRESS = {
+    "null": None, "empty": "", "list": "a@b.example, d@e.example",
+    "list-tight": "a@b.example,d@e.example", "semicolon": "a@b.example;d@e.example",
+    "name": "A <a@b.example>", "header": "a@b.example\r\nBcc: v@e.example",
+    "line": "a@b.example\n", "space": "a b@c.example", "two-ats": "a@b@c.example",
+    "no-at": "a.b.example", "no-name": "@b.example", "no-domain": "a@",
+    "empty-label": "a@b..example", "last-dot": "a@b.example.",
+    "quoted": '"a"@b.example', "literal": "a@[192.0.2.1]", "backslash": "a\\@b.example",
+    "no-break-space": "a\u00a0@b.example", "zero-width": "a\u200b@b.example",
+    "ideographic-space": "a@b\u3000.example", "tag": "a\U000e0041@b.example",
+}
+
+
+@pytest.mark.parametrize(
+    "address", list(_NO_ONE_ADDRESS.values()), ids=list(_NO_ONE_ADDRESS),
+)
+async def test_the_role_writes_one_address(address: str | None) -> None:
+    """What the form of the sign-in refuses (app/core/email_address.py), the
+    database refuses in the role's row, and NULL, the address of an outcome."""
+    assert isinstance(email_address(address), EmailFlaw)  # the code's own word
+    async with get_session_factory()() as session:
+        with pytest.raises(DBAPIError) as refused:
+            await _committed(session, {
+                "address": address, "code": None if address is None else "123456",
+            })
+    _refused_by_policy(refused)
+
+
+@pytest.mark.parametrize("address", [
+    "someone@unit.example", "a+b.c'd@b-c.example", "a@localhost",
+    "\u0438\u043c\u044f@\u043f\u043e\u0447\u0442\u0430.\u0440\u0444",
+    "a" * (320 - len("@b.example")) + "@b.example",
+], ids=["plain", "marks", "one-label", "cyrillic", "longest"])
+async def test_the_role_writes_an_address_as_the_code_takes_it(address: str) -> None:
+    """The pair: what the form takes, the database does."""
+    assert not isinstance(email_address(address), EmailFlaw)
+    async with get_session_factory()() as session:
+        await _committed(session, {"address": address, "code": "123456"})
+    assert await _jobs_kept() == 1
+
+
+# ---------------------------------------------------------------------------
+# the purge of the attempts passes a row held by the role (FIX-D1)
+# ---------------------------------------------------------------------------
+
+
+_OLD_ROWS = {
+    "login_codes": (
+        "INSERT INTO login_codes (attempt_hash, surface, purpose, address,"
+        " address_key, code_hash, failures, created_at, expires_at)"
+        " SELECT repeat(i::text, 64), 'product', 'sign_in', 'x@y',"
+        " repeat('a', 64), repeat('a', 64), 0, now() - interval '2 days',"
+        " now() - interval '2 days' FROM generate_series(1, 9) i"
+    ),
+    "login_attempts": (
+        "INSERT INTO login_attempts (state_hash, surface, provider,"
+        " redirect_uri, code_verifier, bot_access, created_at, expires_at)"
+        " SELECT repeat(i::text, 64), 'product', 'telegram', 'https://p/',"
+        " repeat('v', 64), false, now() - interval '2 days',"
+        " now() - interval '2 days' FROM generate_series(1, 9) i"
+    ),
+}
+_HOLD_OWN = "SELECT 1 FROM {table} FOR UPDATE"
+_MARK_ANOTHERS = "INSERT INTO login_code_locked_starts VALUES (repeat('5', 64))"
+
+
+@pytest.mark.parametrize(("table", "fresh", "purge", "hold", "left"), [
+    ("login_codes", _FRESH_CODE, purge_login_codes, _HOLD_OWN, "b"),
+    ("login_codes", _FRESH_CODE, purge_login_codes, _MARK_ANOTHERS, "5"),
+    ("login_attempts", _FRESH_ATTEMPT, purge_login_attempts, _HOLD_OWN, "b"),
+], ids=["codes", "codes-by-a-mark", "attempts"])
+async def test_the_role_stops_no_purge(
+    table: str, fresh: dict[str, str], purge: Callable[[], Awaitable[int]],
+    hold: str, left: str,
+) -> None:
+    """A second session of the role holds an old row -- its own FOR UPDATE,
+    or one of the product's by its mark's foreign key -- in a transaction
+    it does not end: the purge takes the others at once and leaves that
+    one, which goes when it is let go. Before, the purge waited to its
+    lock_timeout and every old row stayed, addresses and verifiers."""
+    key = "attempt_hash" if table == "login_codes" else "state_hash"
+    await _as_the_role(_insert(table, fresh))
+    async with owner_session_factory()() as owner:
+        await owner.execute(text(_OLD_ROWS[table]))
+        await owner.execute(text(
+            f"UPDATE {table} SET created_at = now() - interval '2 days'"
+            " WHERE surface = 'door'"
+        ))
+        await owner.commit()
+    engine = create_async_engine(settings.database_url)
+    try:
+        async with engine.connect() as holder:
+            assert await holder.scalar(text("SELECT current_user")) == ROLE
+            await holder.execute(text(hold.format(table=table)))
+            async with as_the_owner():
+                assert await asyncio.wait_for(purge(), 20) == 9
+            kept = await _rows(f"SELECT {key} FROM {table}")
+            assert [row[0] for row in kept] == [left * 64]
+            async with as_the_owner():  # nothing but a row held: none, no wait
+                assert await asyncio.wait_for(purge(), 20) == 0
+            await holder.rollback()
+        async with as_the_owner():
+            assert await purge() == 1
+    finally:
+        await engine.dispose()
 
 
 async def test_no_label_of_a_link() -> None:
