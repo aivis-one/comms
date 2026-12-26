@@ -5,6 +5,8 @@ Telegram and the storage are servers on this host: Telegram's gives a file
 by getFile and its address, as the Bot API does; the storage takes a PUT off
 the bare socket, so what the wire carries is what the tests see -- and
 refuses as a real one does, with the body unread and the connection closed.
+_Apart is a storage in a thread of its own: on the loop of the test the answer
+is read before the write fails, and what is lost elsewhere is not seen.
 
 Mutations (each red here): the caption not passed (M1); a caption /start a
 `start` (M2); the link's host not checked (M3); the body gathered in memory
@@ -13,16 +15,19 @@ of one key (M7); a copy lost with its worker (M8); an early 403 taken for a
 network's failure (M9); a short body stored (M10); the guest's type sent as
 it is (M11); the link in a log or kept past the end (M12); the forgetting
 blind to the copies (M13); another link under the key taken (M14); Host
-built by the client (M16). Not
-killed: the numbers of tries, pauses and lease -- a choice; their order is
-held.
+built by the client (M16); an answer lost to a write that failed (M17); a
+connection cut with no answer taken for a refusal (M18); a second PUT in one
+try (M19); a 2xx to a body cut off taken for stored (M20). Not killed: the
+second handle of a socket left open -- it is closed when collected; the
+numbers of tries, pauses and lease -- a choice; their order is held.
 """
 
 import asyncio
 import hashlib
 import socket
+import threading
 import tracemalloc
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from typing import Any
 from uuid import uuid4
 
@@ -41,7 +46,7 @@ from structlog.testing import capture_logs
 from app.core.config import settings
 from app.core.database import get_session_factory
 from app.inbound import copies, events, transfer
-from app.inbound.copies import CopyFailure
+from app.inbound.copies import Claim, CopyFailure
 from app.inbound.models import InboundCopy, InboundEvent
 from app.telegram.models import InboundFile
 from tests.conftest import _SUITE_AUTHORIZATION
@@ -114,6 +119,47 @@ class _Storage:
         self.objects.append((size, digest.hexdigest()))
 
 
+def _says(status: int) -> bytes:
+    return (
+        f"HTTP/1.1 {status} X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    ).encode()
+
+
+class _Apart:
+    """A storage in a thread of its own: it reads the head of a PUT, says
+    `said` with the body unread, and closes."""
+
+    def __init__(self) -> None:
+        self.said = b""
+        self.heads: list[bytes] = []
+        self._over = threading.Event()
+        self._socket = socket.create_server(("127.0.0.1", 0))
+        self._socket.settimeout(0.1)
+        self.port = self._socket.getsockname()[1]
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def _serve(self) -> None:
+        while not self._over.is_set():
+            try:
+                taken, _ = self._socket.accept()
+            except TimeoutError:
+                continue
+            with taken:
+                taken.settimeout(5)
+                head = b""
+                while b"\r\n\r\n" not in head and (more := taken.recv(4096)):
+                    head += more
+                self.heads.append(head)
+                if self.said:
+                    taken.sendall(self.said)
+
+    def close(self) -> None:
+        self._over.set()
+        self._thread.join(5)
+        self._socket.close()
+
+
 class _Files:
     """Telegram's getFile and the file at its address."""
 
@@ -178,6 +224,18 @@ async def storage(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Storage]:
     monkeypatch.setattr(settings, "inbound_storage_address", f"127.0.0.1:{port}")
     yield served
     server.close()
+
+
+@pytest.fixture
+def apart(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Apart]:
+    """That one at INBOUND_STORAGE_ADDRESS, the inbound on."""
+    served = _Apart()
+    _switch(monkeypatch)
+    monkeypatch.setattr(
+        settings, "inbound_storage_address", f"127.0.0.1:{served.port}",
+    )
+    yield served
+    served.close()
 
 
 @pytest.fixture
@@ -433,8 +491,8 @@ class TestTheCopy:
                     "family": socket.AF_INET, "proto": 0, "flags": 0,
                 }]
 
-        def client() -> aiohttp.ClientSession:
-            http = made()
+        def client(*given: Any) -> aiohttp.ClientSession:
+            http = made(*given)
             assert isinstance(http.connector, aiohttp.TCPConnector)
             http.connector._resolver = _Here()
             return http
@@ -555,6 +613,44 @@ class TestTheFailures:
         storage.status, storage.reads = status, reads
         await _ask(api, await _file())
         await self._ended(api, storage, "storage_refused", [])
+
+    @pytest.mark.parametrize(("said", "result"), [
+        (_says(403), transfer.Refused(CopyFailure.STORAGE_REFUSED)),
+        (_says(301), transfer.Refused(CopyFailure.STORAGE_REFUSED)),
+        (_says(503), transfer.Again(CopyFailure.UNAVAILABLE)),
+        (_says(200), transfer.Again(CopyFailure.UNAVAILABLE)),
+        (b"", transfer.Again(CopyFailure.UNAVAILABLE)),
+        # TLS on the port of an http link: an alert, and no status in it.
+        (b"\x15\x03\x01\x00\x02\x02\x46", transfer.Again(CopyFailure.UNAVAILABLE)),
+    ], ids=["403", "301", "503", "200", "cut", "tls"])
+    async def test_a_storage_elsewhere_leaves_the_body_unread(
+        self, apart: _Apart, files: _Files, said: bytes, result: transfer.Result,
+    ) -> None:
+        """M17, M18, M19, M20: the same end every time, by one PUT a try. To
+        a 200 -- only what the sockets cannot take whole: a body that is all
+        gone and answered so is stored."""
+        apart.said = said
+        sizes = [20 * MB] * 10
+        if said != _says(200):
+            sizes = [MB] * 20 + [20 * MB] * 3 + [1000] * 3
+        claim = Claim(
+            idempotency_key="k", attempts=1, file_id="tg-1", mime_type=None,
+            declared_size=None, put_url=_link(),
+        )
+        ends = []
+        bot, http = transfer._own_bot(), transfer.new_client()
+        try:
+            for size in sizes:
+                files.size = size
+                end = await transfer.transfer(http, bot, claim)
+                if isinstance(end, transfer.Again):
+                    end = transfer.Again(end.failure, end.after)
+                ends.append(end)
+        finally:
+            await http.close()
+            await bot.session.close()
+        assert ends == [result] * len(sizes)
+        assert len(apart.heads) == len(sizes)
 
     @pytest.mark.parametrize("status", [500, 503, 408, 429])
     async def test_the_storage_is_not_well(

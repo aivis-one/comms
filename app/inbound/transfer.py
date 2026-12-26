@@ -15,11 +15,19 @@
 # of another length is cut off before its last chunk, so the storage never
 # has a whole object of the wrong bytes, and the try is made again.
 #
-# THE CLIENT IS aiohttp, for one reason: it reads the answer WHILE it sends.
-# A storage refuses a link with the body unread and closes; httpx is still
-# writing then and gives ReadError, a network's failure (measured on 20 MB) --
-# the product would wait for a file its own link does not allow. It sends
-# three headers and no other: Host, Content-Length, Content-Type.
+# A STORAGE REFUSES A LINK WITH THE BODY UNREAD, and closes. The answer comes
+# while the body is still being sent, and the next write fails. aiohttp reads
+# while it sends, but not always first: the write fails, the socket is closed
+# with the answer in it, and what is left is a network's failure (measured, a
+# storage in a process of its own: 269 refusals of 300 lost on 20 MB). So the
+# PUT has a client of its own and a second handle of its socket (_put); when
+# the connection fails, the status line is read off that handle. Read -- it is
+# the storage's answer; not read -- the network's failure, tried again.
+#
+# ONE PUT A TRY: by itself aiohttp repeats a PUT whose connection failed, and
+# the body goes on from its middle. _put does not let it.
+#
+# It sends three headers and no other: Host, Content-Length, Content-Type.
 #
 # HOST IS THE LINK'S OWN, to the letter (_host): the link's signature covers
 # it, and a client that builds it leaves out a port that is the scheme's
@@ -44,11 +52,25 @@
 #   3. Promotion trigger: a product whose storage signs links for one use.
 #   4. Agreed fix: none.
 #   5. Rejected: a mark "the PUT began" -- it cannot tell done from cut off.
+#
+# KNOWN CEILING (a refusal that cannot be read is tried again):
+#   1. Mechanics: a reset that overtakes the answer on a lossy network, or a
+#      status line aiohttp took the beginning of, leaves no status to read.
+#      Over TLS the handle holds ciphertext: no status either, never a wrong
+#      one. A link is http:// alone (Settings.inbound_link_prefix), so TLS is
+#      met only on the port of an http link.
+#   2. Status: acknowledged (the gate of TF1): the copy ends as `unavailable`
+#      if all six tries are lost so.
+#   3. Promotion trigger: links by https allowed.
+#   4. Agreed fix: none.
+#   5. Rejected: Expect: 100-continue -- a fourth header, and a storage that
+#      does not know it hangs the try.
 # =============================================================================
 
 import asyncio
 import re
-from collections.abc import AsyncIterator
+import socket
+from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
@@ -97,6 +119,9 @@ IDLE_SECONDS = 1.0
 
 _TYPE = re.compile(r"[!-~]+/[!-~]+(?:; ?[ -~]+)?")
 _NO_TYPE = "application/octet-stream"
+_STATUS = re.compile(rb"HTTP/1\.[01] ([2-5][0-9]{2})[ \r]")
+_STATUS_BYTES = 4096
+"""The most that is read for a status line."""
 
 
 @dataclass(frozen=True)
@@ -127,10 +152,22 @@ class _LengthError(Exception):
     """The body is not of the length that was said."""
 
 
-def new_client() -> aiohttp.ClientSession:
+class _CutError(Exception):
+    """The connection of a PUT failed; `status` -- the storage's answer, if
+    it had given one."""
+
+    def __init__(self, status: int | None) -> None:
+        super().__init__(status)
+        self.status = status
+
+
+def new_client(
+    connector: aiohttp.BaseConnector | None = None,
+) -> aiohttp.ClientSession:
     """The client of both sides (the header): no header of its own, no proxy
     of the environment, no cookie, the bytes as they come."""
     return aiohttp.ClientSession(
+        connector=connector,
         skip_auto_headers=("User-Agent", "Accept", "Accept-Encoding"),
         auto_decompress=False,
         cookie_jar=aiohttp.DummyCookieJar(),
@@ -191,6 +228,64 @@ def _host(link: str) -> str:
     return urlsplit(link).netloc
 
 
+def _said(handles: list[socket.socket]) -> int | None:
+    """The status a storage gave before its connection failed: what is in the
+    socket now, nothing waited for."""
+    for handle in handles:
+        line = b""
+        try:
+            while b"\r\n" not in line and len(line) < _STATUS_BYTES:
+                more = handle.recv(_STATUS_BYTES)
+                if not more:
+                    break
+                line += more
+        except OSError:
+            pass  # nothing more, or never connected
+        found = _STATUS.match(line)
+        if found is not None:
+            return int(found[1])
+    return None
+
+
+async def _put(
+    link: str, headers: Mapping[str, str], body: AsyncIterator[bytes],
+) -> int:
+    """One PUT, never a second; the status of its answer. _CutError -- the
+    connection failed before the body was through."""
+    handles: list[socket.socket] = []
+
+    def opened(info: aiohttp.AddrInfoType) -> socket.socket:
+        family, kind, protocol = info[:3]
+        made = socket.socket(family, kind, protocol)
+        made.setblocking(False)
+        handles.append(made.dup())
+        return made
+
+    async def once(
+        request: aiohttp.ClientRequest, handler: aiohttp.ClientHandlerType,
+    ) -> aiohttp.ClientResponse:
+        try:
+            return await handler(request)
+        except aiohttp.ClientConnectionError as exc:
+            # Not aiohttp's own error any more: it repeats a PUT on that.
+            raise _CutError(_said(handles)) from exc
+
+    try:
+        async with (
+            new_client(aiohttp.TCPConnector(socket_factory=opened)) as http,
+            http.put(
+                # As it was signed: not a character quoted anew.
+                URL(link, encoded=True),
+                data=body, headers=headers, allow_redirects=False,
+                middlewares=(once,),
+            ) as answer,
+        ):
+            return answer.status
+    finally:
+        for handle in handles:
+            handle.close()
+
+
 async def _copy(http: aiohttp.ClientSession, bot: Bot, claim: Claim) -> Result:
     if not body_link_allowed(claim.put_url, settings.inbound_link_prefix):
         # Taken before the storage's address changed (a restart).
@@ -223,18 +318,19 @@ async def _copy(http: aiohttp.ClientSession, bot: Bot, claim: Claim) -> Result:
             whole = True
 
         kind = claim.mime_type or ""
-        async with http.put(
-            # As it was signed: not a character quoted anew.
-            URL(claim.put_url, encoded=True),
-            data=body(),
-            headers={
-                "Host": _host(claim.put_url),
-                "Content-Length": str(size),
-                "Content-Type": kind if _TYPE.fullmatch(kind) else _NO_TYPE,
-            },
-            allow_redirects=False,
-        ) as answer:
-            result = _stored(answer.status, size)
+        headers = {
+            "Host": _host(claim.put_url),
+            "Content-Length": str(size),
+            "Content-Type": kind if _TYPE.fullmatch(kind) else _NO_TYPE,
+        }
+        try:
+            result = _stored(await _put(claim.put_url, headers, body()), size)
+        except _CutError as cut:
+            if cut.status is None:
+                error = pipeline_error_of(cut.__cause__ or cut)
+                return Again(CopyFailure.UNAVAILABLE, error=error)
+            # A 2xx to a body cut off is no object.
+            whole, result = False, _stored(cut.status, size)
     if isinstance(result, Stored) and not whole:
         return Again(CopyFailure.UNAVAILABLE, error="answered before the end")
     return result
