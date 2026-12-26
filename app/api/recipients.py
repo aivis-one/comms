@@ -298,6 +298,9 @@ async def upsert_recipient(
     "stays a tombstone with the id alone (their threads and messages stay; "
     "deleting a thread is the product's call). Forgetting twice is "
     "forgetting once; an id comms never heard of becomes a tombstone too. "
+    "503 `unavailable` also when another transaction holds what the "
+    "forgetting deletes -- nothing was changed then; repeat the request after "
+    "`Retry-After`. "
     + _SNAPSHOT_RULES
 ))
 async def delete_recipient(

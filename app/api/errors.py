@@ -36,6 +36,9 @@
 #     (is_transient_db_error: a deadlock, a lost or refused connection,
 #     a restart, an overload), Retry-After: 1 -- and on a write the
 #     outcome is unknown: the commit may have landed (TX-1)
+#   LockHeldError                        -> 503  unavailable
+#     (a lock not had in the brief wait for it: the forgetting,
+#     app/forgetting.py), Retry-After: 1 -- nothing was written
 #   anything else no handler takes       -> 500  internal
 #     (UnhandledErrorMiddleware: the class and the place to the log,
 #     nothing of the exception to the caller)
@@ -73,6 +76,7 @@ from app.core.exceptions import (
     AuthorizationError,
     ConflictError,
     CursorExpiredError,
+    LockHeldError,
     NotFoundError,
     ValidationError,
     conflict_class,
@@ -307,6 +311,18 @@ def register_error_handlers(app: FastAPI) -> None:
         request: Request, exc: CursorExpiredError
     ) -> JSONResponse:
         return refusal(ErrorClass.CURSOR_EXPIRED, str(exc))
+
+    @app.exception_handler(LockHeldError)
+    async def _lock_held(request: Request, exc: LockHeldError) -> JSONResponse:
+        """Another transaction's moment, not our defect: a warning, and the
+        answer that says to repeat."""
+        logger.warning(
+            "lock_held_at_api_edge",
+            path=request.url.path,
+            method=request.method,
+            error=pipeline_error_of(exc),
+        )
+        return unavailable_response()
 
     @app.exception_handler(RequestValidationError)
     async def _request_validation(

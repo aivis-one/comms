@@ -92,13 +92,26 @@
 # a second each: one maintenance pass an hour is three seconds longer, the
 # others are not (app/worker.py _isolated); the purges catch up within an
 # hour of the locks' end. The forgetting of a person (app/forgetting.py), by
-# the consumer or by DELETE /recipients/{id}, waits longer for a lock of such
-# a table, or of the person's row held by door_person_held: the longest an
+# the consumer or by DELETE /recipients/{id}, gives up after half a second,
+# too, for a lock of such a table or for the advisory lock of what the person
+# sent the bot (app/inbound/feed.py erase_of). The consumer's event is held:
+# tried again at every pass over the pending list, until the locks end
+# (app/transport/consumer.py); the request is answered 503, the product's to
+# repeat.
+#
+# KNOWN CEILING: the person's row. A door broken into may hold it FOR SHARE
+# (door_person_held), or FOR KEY SHARE, by the foreign key of a row it inserts
+# for the person (a session, a code, a connection) and does not commit. The
+# tombstone waits there for an attempt in flight, which holds the row as such
+# an insert does, so the forgetting waits for the door as long: the longest an
 # attempt may hold its row, which the product's profile decides, and 30 s
 # (app/core/database.py wait_seconds) -- 150 s where the hold is 120. Then it
-# fails. The consumer's is held: tried again at every pass over the pending
-# list, the stream waiting each time, until the locks end (app/transport/
-# consumer.py); the request's is the product's to repeat.
+# fails: the event is held and tried again, the stream waiting each time; the
+# request is answered 500. To mend when it is seen: ask who holds the row
+# (pg_blocking_pids, the role's name) while waiting. Rejected: the row taken
+# FOR NO KEY UPDATE first, briefly -- it tells FOR SHARE from an attempt, not
+# the insert, and a snapshot, the settings and the exchange of a code of that
+# person would wait while the forgetting waits for an attempt.
 #
 # KNOWN CEILING: rows past their time. A door broken into may insert as many
 # as it likes into its own tables and the sign-in's. The purges take them in

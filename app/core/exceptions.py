@@ -25,6 +25,13 @@ class CursorExpiredError(CommsError):
     could hide a change. 410 `cursor_expired` (app/api/errors.py)."""
 
 
+class LockHeldError(CommsError):
+    """A lock another transaction holds, not had in the brief wait for it
+    (app/core/database.py waiting_briefly): nothing was written, and the same
+    request may succeed when repeated. 503 `unavailable`
+    (app/api/errors.py); the consumer holds the event."""
+
+
 class NotFoundError(CommsError):
     """Requested entity does not exist (or belongs to someone else)."""
 

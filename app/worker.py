@@ -129,6 +129,7 @@ from app.engine.service import (
 from app.engine.wake import listen_for_wakes
 from app.engine.worker import run_engine_maintenance
 from app.inbound.feed import PURGE_INTERVAL_SECONDS as INBOUND_PURGE_SECONDS
+from app.inbound.feed import PURGED_TABLES as INBOUND_TABLES
 from app.inbound.feed import purge_inbound
 from app.inbound.poll import run_inbound
 from app.inbound.transfer import PLACES as COPY_PLACES
@@ -179,10 +180,10 @@ _last_inbound_purge_at: float | None = None
 # The purges of the door's tables refused by their brief limits, by name:
 # how many times in a row (_isolated).
 _door_refusals: dict[str, int] = {}
-# The purges behind (door_purge_behind, _isolated), by name: when the last
-# line was logged, and the rows deleted since.
+# The purges behind (door_purge_behind, purge_behind; _isolated), by name: when
+# the last line was logged, and the rows deleted since.
 BEHIND_LINE_SECONDS = 3600
-_door_behind: dict[str, tuple[float, int]] = {}
+_behind: dict[str, tuple[float, int]] = {}
 
 
 def reset_retention_gate() -> None:
@@ -459,13 +460,17 @@ async def run_maintenance_pass() -> int:
         _last_connection_purge_at = now
 
     # What people sent the bot, past its 7 days, their files' references and
-    # copies past 30 (TI-2, TI-3), alike and on its own, whatever `telegram_inbound`.
+    # copies past 30 (TI-2, TI-3), in batches and on its own, whatever
+    # `telegram_inbound`. Not of_the_door: the role has no right on these
+    # tables, and a refusal by a limit is a defect.
     now = time.monotonic()
     due = (
         _last_inbound_purge_at is None
         or now - _last_inbound_purge_at >= INBOUND_PURGE_SECONDS
     )
-    if due and await _isolated("inbound_purge", purge_inbound) is not None:
+    if due and await _isolated(
+        "inbound_purge", purge_inbound, tables=INBOUND_TABLES,
+    ) is not None:
         _last_inbound_purge_at = now
 
     return done
@@ -498,7 +503,7 @@ async def _auto_close_pass() -> int | None:
 
 async def _isolated(
     name: str, run: Callable[[], Awaitable[int]], *,
-    of_the_door: tuple[str, ...] = (),
+    of_the_door: tuple[str, ...] = (), tables: tuple[str, ...] = (),
 ) -> int | None:
     """Run one maintenance pass on its own: its result, or None when it
     raised -- logged here with its class and place (TX-3). Each starts
@@ -521,13 +526,17 @@ async def _isolated(
     mark stays, the next cycle goes on. door_purge_behind says it, at the
     first such pass and once an hour while they go on: the tables, and the
     rows deleted since the line before -- a tail that does not end is a table
-    written faster than it is purged."""
+    written faster than it is purged. The line of a purge of other tables,
+    named by `tables`, is purge_behind."""
     liveness.step()
     try:
         done = await run()
     except PurgeBehindError as tail:
         _door_refusals.pop(name, None)
-        _say_behind(name, of_the_door, tail.rows)
+        if of_the_door:
+            _say_behind("door_purge_behind", name, of_the_door, tail.rows)
+        else:
+            _say_behind("purge_behind", name, tables, tail.rows)
         return None
     except Exception as exc:
         sqlstate = refused_by_limit(exc) if of_the_door else None
@@ -549,29 +558,31 @@ async def _isolated(
         )
         return None
     _door_refusals.pop(name, None)
-    if name in _door_behind:
-        said_at, rows = _door_behind[name]
+    if name in _behind:
+        said_at, rows = _behind[name]
         if time.monotonic() - said_at < BEHIND_LINE_SECONDS:
-            _door_behind[name] = (said_at, rows + done)
+            _behind[name] = (said_at, rows + done)
         else:
-            del _door_behind[name]
+            del _behind[name]
     return done
 
 
-def _say_behind(name: str, tables: tuple[str, ...], rows: int) -> None:
-    """door_purge_behind, once an hour for a purge (_isolated)."""
+def _say_behind(
+    event: str, name: str, tables: tuple[str, ...], rows: int,
+) -> None:
+    """The line `event`, once an hour for a purge (_isolated)."""
     now = time.monotonic()
-    said_at, before = _door_behind.get(name, (None, 0))
+    said_at, before = _behind.get(name, (None, 0))
     if said_at is not None and now - said_at < BEHIND_LINE_SECONDS:
-        _door_behind[name] = (said_at, before + rows)
+        _behind[name] = (said_at, before + rows)
         return
     logger.warning(
-        "door_purge_behind",
+        event,
         maintenance_pass=name,
         tables=list(tables),
         deleted=before + rows,
     )
-    _door_behind[name] = (now, 0)
+    _behind[name] = (now, 0)
 
 
 def lane_step_bound(lane: Lane) -> float:

@@ -26,7 +26,12 @@
 #
 # WHAT IS KEPT, HOW LONG (purge_inbound, the worker's, once an hour whatever
 # the option): an event 7 days, a file's reference 30, how its copy ended 30
-# from the request. erase_of forgets a person's all at once
+# from the request. In batches, a transaction each, of one table and by the
+# rows somebody holds (SKIP LOCKED): it waits for no row of the three, so it
+# is in no cycle with the forgetting, which takes them in its own order. An
+# event takes along the entry of the stream still owed for it (the foreign
+# key's cascade), which the relay holds only for its own short DELETE.
+# erase_of forgets a person's all at once
 # (app/forgetting.py) -- unless the address book has another person with the
 # same telegram_id, active or not: what came from it is theirs as well.
 #
@@ -58,11 +63,20 @@ from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import delete, func, insert, select, text
+from sqlalchemy import (
+    Interval,
+    TextClause,
+    bindparam,
+    delete,
+    func,
+    insert,
+    select,
+    text,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audience.models import Recipient
-from app.core.database import get_session_factory
+from app.core.database import PurgeBehindError, purge_rows
 from app.core.exceptions import CursorExpiredError, ValidationError
 from app.inbound.models import InboundCopy, InboundEvent, InboundOutbox
 from app.telegram.models import InboundFile
@@ -215,22 +229,38 @@ async def erase_of(session: AsyncSession, telegram_id: int) -> None:
     )
 
 
+def _past(table: str, key: str, column: str, kept: timedelta) -> TextClause:
+    """The purge of a table: a batch of the rows whose `column` is older than
+    `kept`. = ANY(ARRAY(...)), not IN: app/core/database.py PURGES AND THEIR
+    PLAN."""
+    return text(
+        f"DELETE FROM {table} WHERE {key} = ANY(ARRAY("
+        f" SELECT {key} FROM {table} WHERE {column} < now() - :kept"
+        " LIMIT :batch FOR UPDATE SKIP LOCKED))"
+    ).bindparams(bindparam("kept", kept, type_=Interval()))
+
+
+_PURGES = (
+    _past("inbound_events", "id", "received_at", EVENT_KEPT),
+    _past("inbound_files", "ref", "received_at", FILE_KEPT),
+    _past("inbound_copies", "idempotency_key", "created_at", COPY_KEPT),
+)
+PURGED_TABLES = ("inbound_events", "inbound_files", "inbound_copies")
+
+
 async def purge_inbound() -> int:
-    """Delete the events, the files and the copies past their time; how
-    many."""
-    async with get_session_factory()() as session, session.begin():
-        gone = 0
-        for statement in (
-            delete(InboundEvent).where(
-                InboundEvent.received_at < func.now() - EVENT_KEPT,
-            ),
-            delete(InboundFile).where(
-                InboundFile.received_at < func.now() - FILE_KEPT,
-            ),
-            delete(InboundCopy).where(
-                InboundCopy.created_at < func.now() - COPY_KEPT,
-            ),
-        ):
-            result = await session.execute(statement)
-            gone += result.rowcount  # type: ignore[attr-defined]
+    """Delete the events, the files and the copies past their time (the
+    header), each table in a budget of its own: a tail of one does not keep
+    the others from going (app/core/database.py purge_in_batches); how many.
+    PurgeBehindError when any has more."""
+    gone = 0
+    behind = False
+    for statement in _PURGES:
+        try:
+            gone += await purge_rows(statement)
+        except PurgeBehindError as tail:
+            gone += tail.rows
+            behind = True
+    if behind:
+        raise PurgeBehindError(gone)
     return gone

@@ -107,6 +107,16 @@
 #     the attempt would wait for it -- a cycle across two connections
 #     Postgres does not see. A foreign key there reopens this.
 #
+# HOW LONG IT WAITS FOR A LOCK. For an attempt in flight -- the tombstone, the
+# jobs of withdraw_recipient --, as long as an attempt may hold its row
+# (app/core/database.py wait_for_attempts): 150 s where the hold is 120. For
+# what comms-auth's role may lock (app/core/auth_role.py KNOWN CEILING: LOCK
+# TABLE) -- the advisory lock of erase_of, the door's tables --, half a second
+# (waiting_briefly), then LockHeldError with nothing written: the consumer
+# holds the event and tries again at its next pass over the pending list, the
+# API answers 503. The two do not overlap: withdraw_recipient lifts the wait
+# again after erase_of, and nothing waits for an attempt after it.
+#
 # A NEUTRAL MODULE, like app/notifier.py: it may import audience,
 # messaging and engine, which never import each other in this direction.
 # Callers commit.
@@ -126,6 +136,7 @@ from app.audience.models import (
     RecipientRole,
 )
 from app.audience.sync import apply_snapshot, tombstone
+from app.core.database import waiting_briefly
 from app.engine.service import withdraw_recipient
 from app.inbound.feed import erase_of
 from app.messaging.models import SectionMember, ThreadReadState
@@ -144,7 +155,9 @@ async def forget_recipient(
 
     A repeated deletion returns False and changes nothing. A deletion
     older than the stored snapshot raises StaleSnapshotError, one at the
-    stored version SnapshotConflictError (sync.tombstone).
+    stored version SnapshotConflictError (sync.tombstone). LockHeldError
+    when a lock it waits for briefly is held (the header): the caller rolls
+    back, and repeats later.
     """
     _, forgotten, telegram_id = await tombstone(
         session, recipient_id=recipient_id, version=version,
@@ -165,12 +178,14 @@ async def forget_recipient(
     ):
         await session.execute(statement)
     if telegram_id is not None:
-        await erase_of(session, telegram_id)
+        async with waiting_briefly(session):
+            await erase_of(session, telegram_id)
     closed = await withdraw_recipient(session, recipient_id)
     await erase_messages_of(session, recipient_id)
-    await erase_codes_of(session, recipient_id)
-    await erase_sessions_of(session, recipient_id)
-    await erase_of_person(session, recipient_id)
+    async with waiting_briefly(session):
+        await erase_codes_of(session, recipient_id)
+        await erase_sessions_of(session, recipient_id)
+        await erase_of_person(session, recipient_id)
     await session.flush()
     logger.info(
         "recipient_forgotten",

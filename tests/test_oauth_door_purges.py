@@ -142,7 +142,7 @@ def _reset() -> None:
     ):
         reset()
     worker._door_refusals.clear()
-    worker._door_behind.clear()
+    worker._behind.clear()
 
 
 @pytest.fixture(autouse=True)
@@ -793,8 +793,8 @@ async def test_a_tail_goes_on_at_the_next_pass(
         assert await one_pass("1") == [{**line, "deleted": 2}]
         assert await one_pass("2") == []
         assert await one_pass("3") == []
-        said_at, rows = worker._door_behind[name]
-        worker._door_behind[name] = (said_at - 3601, rows)  # an hour passed
+        said_at, rows = worker._behind[name]
+        worker._behind[name] = (said_at - 3601, rows)  # an hour passed
         assert await one_pass("4") == [{**line, "deleted": 6}]
         assert await _count(table) == 3
         assert await one_pass("5") == []

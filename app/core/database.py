@@ -23,7 +23,8 @@ import asyncio
 import errno
 import socket
 import time
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, NamedTuple
@@ -49,6 +50,7 @@ from sqlalchemy.pool import NullPool
 
 from app.core import liveness
 from app.core.config import settings
+from app.core.exceptions import LockHeldError
 
 logger = structlog.get_logger()
 
@@ -327,8 +329,9 @@ def _role_set() -> ProcessRole:
 # empty table: analyzed after a big purge, or while a big insert was not yet
 # committed. 20 000 rows then took more than 40 s, not 0.04.
 
-# A purge of the sign-in's and the door's tables: how long it waits for one
-# lock, and how long one of its statements may take in all.
+# A purge in batches: how long it waits for one lock, and how long one of its
+# statements may take in all. The first is the forgetting's, too, where it
+# waits for no attempt (waiting_briefly).
 BRIEF_LOCK_WAIT_MS = 500
 BRIEF_STATEMENT_MS = 2000
 
@@ -344,17 +347,43 @@ PURGE_BUDGET_SECONDS = 0.5
 async def wait_briefly_for_locks(session: AsyncSession) -> None:
     """Let this transaction's statements wait for a lock BRIEF_LOCK_WAIT_MS
     and no longer, 55P03 past it, and take BRIEF_STATEMENT_MS in all, 57014
-    past it (refused_by_limit). For the worker's purges of the tables
-    comms-auth's role writes (app/core/auth_role.py): they run one after
-    another in the maintenance pass, before the next pass's expiry and
-    retention. The first limit is one lock's, begun anew with each, so
-    their statements wait for no ROW (SKIP LOCKED); the second bounds what
-    is left -- locks of the table let go and taken again, a plan gone
-    wrong. SET LOCAL: the transaction's, gone at its end."""
+    past it (refused_by_limit). For the worker's purges -- of the tables
+    comms-auth's role writes (app/core/auth_role.py) and of the inbound's
+    (app/inbound/feed.py): they run one after another in the maintenance
+    pass, before the next pass's expiry and retention. The first limit is one
+    lock's, begun anew with each, so their statements wait for no ROW (SKIP
+    LOCKED); the second bounds what is left -- locks of the table let go and
+    taken again, a plan gone wrong. SET LOCAL: the transaction's, gone at its end."""
     await session.execute(text(f"SET LOCAL lock_timeout = {BRIEF_LOCK_WAIT_MS}"))
     await session.execute(
         text(f"SET LOCAL statement_timeout = {BRIEF_STATEMENT_MS}"),
     )
+
+
+@asynccontextmanager
+async def waiting_briefly(session: AsyncSession) -> AsyncIterator[None]:
+    """The statements inside wait for a lock BRIEF_LOCK_WAIT_MS and no longer;
+    past it LockHeldError, the transaction to be rolled back. For the steps
+    of a forgetting whose locks comms-auth's role may hold (app/forgetting.py):
+    they wait for no attempt, and a door broken into must not hold the
+    consumer for as long as an attempt may.
+
+    A statement has the process's own limit (LIMITS), not a purge's: what a
+    forgetting deletes is not in batches, and under two seconds a person of
+    very many connections would never be forgotten. It also ends a wait for
+    rows let go one after another (57014, raised as it is).
+
+    SET LOCAL: both stay to the end of the transaction, or to its next
+    wait_for_attempts."""
+    statement = _ms(LIMITS[_role_set()].statement)
+    await session.execute(text(f"SET LOCAL lock_timeout = {BRIEF_LOCK_WAIT_MS}"))
+    await session.execute(text(f"SET LOCAL statement_timeout = '{statement}'"))
+    try:
+        yield
+    except DBAPIError as exc:
+        if refused_by_limit(exc) == LOCK_NOT_HAD:
+            raise LockHeldError("a lock is held by another transaction") from exc
+        raise
 
 
 class Purged(NamedTuple):
@@ -680,7 +709,8 @@ async def once_more_on_insert_race[T](
 UNIQUE_VIOLATION = "23505"
 # What the limits of a transaction end a statement with: lock_timeout,
 # statement_timeout.
-_BY_A_LIMIT = frozenset({"55P03", "57014"})
+LOCK_NOT_HAD = "55P03"
+_BY_A_LIMIT = frozenset({LOCK_NOT_HAD, "57014"})
 
 
 # -----------------------------------------------------------------------------
