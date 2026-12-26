@@ -34,6 +34,9 @@ Mutations (one run, each red here):
       tokens                                of_the_door
   M17 NOT EXISTS, or `= c.id LIMIT 1`,
       in the deletion; `= ANY(ids)`
+  G4  no purge_caught_up                G6  its sum without the last pass
+  G5  purge_caught_up at every pass     G7  its sum begun anew by an hour's
+      after                                 line; G8 said at a refusal
 """
 
 import asyncio
@@ -132,7 +135,7 @@ _NAMES = {
 }
 
 
-def _reset() -> None:
+def _reset_gates() -> None:
     for reset in (
         worker.reset_retention_gate, worker.reset_auto_close_gate,
         worker.reset_document_purge_gate, worker.reset_request_purge_gate,
@@ -141,6 +144,10 @@ def _reset() -> None:
         worker.reset_login_purge_gate, worker.reset_login_code_purge_gate,
     ):
         reset()
+
+
+def _reset() -> None:
+    _reset_gates()
     worker._door_refusals.clear()
     worker._behind.clear()
 
@@ -771,7 +778,9 @@ async def test_a_tail_goes_on_at_the_next_pass(
 ) -> None:
     """The mark stays while rows are left: the next pass goes on, and what is
     overdue expires in each. One line an hour, with what was deleted since the
-    one before; the tail gone, the purge waits for its hour, and says nothing."""
+    one before; the tail gone, the purge says so once, with all it deleted
+    since the tail was seen (G0: until then it said nothing), and waits for
+    its hour."""
     _batches(monkeypatch, 0)
     await _rows_past(table, 11)
     name = {"oauth_sessions": "session_purge", "login_codes": "login_code_purge"}[table]
@@ -783,7 +792,11 @@ async def test_a_tail_goes_on_at_the_next_pass(
         assert await _own(
             "SELECT status FROM notifications WHERE idempotency_key = :key", key=key,
         ) == [("expired",)]
-        return [entry for entry in logs if entry["log_level"] in ("warning", "error")]
+        return [
+            entry for entry in logs
+            if entry["log_level"] in ("warning", "error")
+            or entry["event"] == "purge_caught_up"
+        ]
 
     line = {
         "event": "door_purge_behind", "log_level": "warning",
@@ -793,14 +806,53 @@ async def test_a_tail_goes_on_at_the_next_pass(
         assert await one_pass("1") == [{**line, "deleted": 2}]
         assert await one_pass("2") == []
         assert await one_pass("3") == []
-        said_at, rows = worker._behind[name]
-        worker._behind[name] = (said_at - 3601, rows)  # an hour passed
+        lag = worker._behind[name]
+        worker._behind[name] = lag._replace(said_at=lag.said_at - 3601)  # an hour
         assert await one_pass("4") == [{**line, "deleted": 6}]
         assert await _count(table) == 3
         assert await one_pass("5") == []
         assert await _count(table) == 1
-        assert await one_pass("6") == []
+        assert await one_pass("6") == [{
+            "event": "purge_caught_up", "log_level": "info",
+            "maintenance_pass": name, "tables": [table], "deleted": 11,
+        }]
         assert await _count(table) == 0
         await _rows_past(table, 1)
         assert await one_pass("7") == []
         assert await _count(table) == 1
+        _reset_gates()  # the hour passed
+        assert await one_pass("8") == [], "nothing was behind"
+        assert await _count(table) == 0
+
+
+async def test_a_refusal_in_a_tail_is_not_its_end(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pass the brief limits ended counts as one of nothing, but the tail is
+    there: caught up is said when it is gone, with the rows before the
+    refusal; a tail that ends with no row left says it too."""
+    _batches(monkeypatch, 0)
+    await _rows_past("oauth_sessions", 4)
+
+    async def one_pass() -> list[tuple[str, int | None]]:
+        with capture_logs() as logs:
+            await worker.run_maintenance_pass()
+        return [
+            (entry["event"], entry.get("deleted")) for entry in logs
+            if "purge" in entry["event"]
+        ]
+
+    async with _the_worker():
+        assert await one_pass() == [("door_purge_behind", 2)]
+    async with _the_role() as holder:
+        await holder.execute(
+            text("LOCK TABLE oauth_sessions IN ACCESS EXCLUSIVE MODE"),
+        )
+        async with _the_worker():
+            assert await one_pass() == [("door_purge_refused", None)]
+    _reset_gates()  # the hour passed
+    async with _the_worker():
+        assert await one_pass() == []
+        assert await _count("oauth_sessions") == 0
+        assert await one_pass() == [("purge_caught_up", 4)]
+        assert await one_pass() == []

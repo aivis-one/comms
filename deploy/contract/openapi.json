@@ -4997,7 +4997,7 @@
     },
     "/api/v1/oauth/connections/revoke": {
       "post": {
-        "description": "Disconnect: every connection of the person to the client named, or to every client without one, revoked -- its refresh token refused from now on; an access token it was given lives out its 10 minutes. Answered with how many this call revoked: a repeat revokes 0, so it is safe to repeat. A person comms does not know has none: 0. A snapshot of the person with `active: false` and their deletion revoke them too. Only with the option `oauth` on.",
+        "description": "Disconnect: every connection of the person to the client named, or to every client without one, revoked -- its refresh token refused from now on; an access token it was given lives out its 10 minutes. Answered with how many this call revoked: a repeat revokes 0, so it is safe to repeat. A person comms does not know has none: 0. A snapshot of the person with `active: false` and their deletion revoke them too. 503 `unavailable` also when another transaction holds the connections -- nothing was revoked then; repeat the request after `Retry-After`. Only with the option `oauth` on.",
         "operationId": "revoke_connections_api_v1_oauth_connections_revoke_post",
         "requestBody": {
           "content": {
@@ -5199,7 +5199,7 @@
         ]
       },
       "put": {
-        "description": "Create or update one recipient synchronously -- before the first message to a new user, so that it has somewhere to land. A snapshot with `active: false` revokes every connection of an AI client to the person in the same transaction. Both write paths of the address book -- this route and the event user_upserted / user_deleted -- follow one rule (the event contract, deploy/contract/events.schema.json): a snapshot or a deletion is applied only when its version is higher than the stored one -- older is 409 `stale_snapshot`, the stored version with other content 409 `conflict`, so a repeat is safe and needs no key; a person deleted is 409 `recipient_deleted` to every later snapshot -- a person who returns gets a new id. Answered after the commit.",
+        "description": "Create or update one recipient synchronously -- before the first message to a new user, so that it has somewhere to land. A snapshot with `active: false` revokes every connection of an AI client to the person in the same transaction; 503 `unavailable` also when another transaction holds those connections -- nothing was changed then, the snapshot neither; repeat the request after `Retry-After`. Both write paths of the address book -- this route and the event user_upserted / user_deleted -- follow one rule (the event contract, deploy/contract/events.schema.json): a snapshot or a deletion is applied only when its version is higher than the stored one -- older is 409 `stale_snapshot`, the stored version with other content 409 `conflict`, so a repeat is safe and needs no key; a person deleted is 409 `recipient_deleted` to every later snapshot -- a person who returns gets a new id. Answered after the commit.",
         "operationId": "upsert_recipient_api_v1_recipients__recipient_id__put",
         "parameters": [
           {

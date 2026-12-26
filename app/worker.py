@@ -97,6 +97,7 @@ import contextlib
 import signal
 import time
 from collections.abc import Awaitable, Callable
+from typing import NamedTuple
 
 import structlog
 
@@ -180,10 +181,23 @@ _last_inbound_purge_at: float | None = None
 # The purges of the door's tables refused by their brief limits, by name:
 # how many times in a row (_isolated).
 _door_refusals: dict[str, int] = {}
-# The purges behind (door_purge_behind, purge_behind; _isolated), by name: when
-# the last line was logged, and the rows deleted since.
 BEHIND_LINE_SECONDS = 3600
-_behind: dict[str, tuple[float, int]] = {}
+
+
+class _Lag(NamedTuple):
+    """A purge behind: when its last line was logged, the rows deleted since
+    that line, and all of them since the first."""
+
+    said_at: float
+    since_line: int
+    total: int
+
+
+# The purges behind (door_purge_behind, purge_behind; _isolated), by name,
+# until they catch up (purge_caught_up). In memory alone: after a restart a
+# tail still there is a new one, its line and its total begun anew, and one
+# that ends at the first pass is not said at all.
+_behind: dict[str, _Lag] = {}
 
 
 def reset_retention_gate() -> None:
@@ -527,7 +541,9 @@ async def _isolated(
     first such pass and once an hour while they go on: the tables, and the
     rows deleted since the line before -- a tail that does not end is a table
     written faster than it is purged. The line of a purge of other tables,
-    named by `tables`, is purge_behind."""
+    named by `tables`, is purge_behind. The first pass that leaves no row says
+    purge_caught_up, once, for either: the rows deleted since the tail was
+    first seen, its own among them. A pass the limits ended is not one."""
     liveness.step()
     try:
         done = await run()
@@ -558,12 +574,14 @@ async def _isolated(
         )
         return None
     _door_refusals.pop(name, None)
-    if name in _behind:
-        said_at, rows = _behind[name]
-        if time.monotonic() - said_at < BEHIND_LINE_SECONDS:
-            _behind[name] = (said_at, rows + done)
-        else:
-            del _behind[name]
+    lag = _behind.pop(name, None)
+    if lag is not None:
+        logger.info(
+            "purge_caught_up",
+            maintenance_pass=name,
+            tables=list(of_the_door or tables),
+            deleted=lag.total + done,
+        )
     return done
 
 
@@ -572,17 +590,19 @@ def _say_behind(
 ) -> None:
     """The line `event`, once an hour for a purge (_isolated)."""
     now = time.monotonic()
-    said_at, before = _behind.get(name, (None, 0))
-    if said_at is not None and now - said_at < BEHIND_LINE_SECONDS:
-        _behind[name] = (said_at, before + rows)
+    lag = _behind.get(name)
+    since_line = rows + (0 if lag is None else lag.since_line)
+    total = rows + (0 if lag is None else lag.total)
+    if lag is not None and now - lag.said_at < BEHIND_LINE_SECONDS:
+        _behind[name] = _Lag(lag.said_at, since_line, total)
         return
     logger.warning(
         event,
         maintenance_pass=name,
         tables=list(tables),
-        deleted=before + rows,
+        deleted=since_line,
     )
-    _behind[name] = (now, 0)
+    _behind[name] = _Lag(now, 0, total)
 
 
 def lane_step_bound(lane: Lane) -> float:

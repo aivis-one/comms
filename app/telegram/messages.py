@@ -66,12 +66,16 @@
 #
 # HOW LONG A REMOVAL WAITS for an edit without an answer (H1): to the end of
 # the edit's job at most -- one second, the pauses of its type, and the calls,
-# one more than its attempts, each up to its lane's timeout:
+# one more than its attempts, each up to its lane's timeout; and after each
+# pause of the type the lane's poll, which finds the edit (the second alone is
+# woken for): an idle lane looks 5, 15, 35, 75, 135 s after the pass that began
+# the last call, then every NOTIFICATION_MAX_BACKOFF_SECONDS (60):
 #   by default (3 attempts, pauses of 30 and 60 s, a timeout of 30 s) --
-#     1 + 30 + 60 + 4 * 30 = 211 s, about 3.5 minutes; 91 s of them when
-#     Telegram answers 5xx at once;
+#     1 + 30 + 60 + 4 * 30 = 211 s and the polls: 271 s, about four and a half
+#     minutes, on an idle lane; at most 211 + 2 * 60 = 331 s, five and a half.
+#     When Telegram answers 5xx at once -- 111 s on an idle lane (measured);
 #   with retry_max_attempts 100, the most there is, and the pauses capped at
-#     600 s -- 60361 s, about 17 hours.
+#     600 s -- 60361 + 99 * 60 = 66301 s, up to 18.5 hours.
 # On top of that: each 429 puts the edit off by Telegram's wait, up to 1.5 *
 # NOTIFICATION_MAX_RETRY_AFTER_SECONDS (1.5 hours), at most
 # NOTIFICATION_MAX_RATE_LIMIT_DEFERRALS times (10) -- 15 hours; and the

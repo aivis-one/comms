@@ -10,6 +10,7 @@ Mutations (one run, each red here):
   M8  SKIP LOCKED off
   M9  a tail of the first table ends the purge of the others
   M12 the line of a tail the door's, or without its tables
+  G4  no purge_caught_up when the tail is gone (G0)
 """
 
 import time
@@ -142,21 +143,29 @@ async def test_a_row_held_is_passed_by(table: str) -> None:
 @pytest.mark.usefixtures("no_time")
 async def test_a_tail_goes_on_at_the_next_pass() -> None:
     """M12. The worker's pass: the mark stays while rows are left, one line an
-    hour with the tables; the tail gone, the purge waits for its hour."""
+    hour with the tables; the tail gone, one line with the whole of it, and
+    the purge waits for its hour."""
     await _rows("inbound_files", 5)
     lines = []
     left = []
     for _ in range(3):
         with capture_logs() as logs:
             await worker.run_maintenance_pass()
-        lines.append([e for e in logs if e["log_level"] in ("warning", "error")])
+        lines.append([
+            e for e in logs if e["log_level"] in ("warning", "error")
+            or e["event"] == "purge_caught_up"
+        ])
         left.append((await _left())[1])
     assert left == [3, 1, 0]
     assert lines == [[{
         "event": "purge_behind", "log_level": "warning",
         "maintenance_pass": "inbound_purge", "tables": list(_TABLES),
         "deleted": _BATCH,
-    }], [], []]
+    }], [], [{
+        "event": "purge_caught_up", "log_level": "info",
+        "maintenance_pass": "inbound_purge", "tables": list(_TABLES),
+        "deleted": 5,
+    }]]
     await _rows("inbound_files", 1)
     await worker.run_maintenance_pass()
     assert (await _left())[1] == 1

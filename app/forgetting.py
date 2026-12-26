@@ -63,7 +63,11 @@
 # -- whatever the option `oauth`: off, there is none, and on again none of
 # a person who left meanwhile is alive. By the recipient AS STORED, so a
 # replay of an inactive snapshot revokes too (nothing, by then), and a
-# snapshot refused rolls the revocation back with it. Here and not in
+# snapshot refused rolls the revocation back with it. A lock of the door's
+# tables is waited for half a second there, too (HOW LONG IT WAITS below), and
+# a revocation that did not get it takes the snapshot back with it: the two
+# are written together or not at all. A person who stays active asks nothing
+# of those tables. Here and not in
 # app/audience: the address book does not import the door (app/__init__.py,
 # the package graph).
 #
@@ -210,7 +214,9 @@ async def take_snapshot(
 ) -> Recipient:
     """Apply one snapshot (app/audience/sync.py apply_snapshot) and, the
     recipient as stored not active, revoke their connections (the
-    header). Raises as apply_snapshot does; the caller commits."""
+    header). Raises as apply_snapshot does, and LockHeldError when a table of
+    the connections is held: the caller rolls back, and repeats later. The
+    caller commits."""
     recipient = await apply_snapshot(
         session,
         recipient_id=recipient_id,
@@ -223,7 +229,8 @@ async def take_snapshot(
         roles=roles,
     )
     if not recipient.active:
-        revoked = await revoke_of_person(session, recipient_id)
+        async with waiting_briefly(session):
+            revoked = await revoke_of_person(session, recipient_id)
         if revoked:
             logger.info("oauth_connections_revoked", reason="inactive", count=revoked)
     return recipient

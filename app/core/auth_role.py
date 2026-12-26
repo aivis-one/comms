@@ -97,7 +97,13 @@
 # sent the bot (app/inbound/feed.py erase_of). The consumer's event is held:
 # tried again at every pass over the pending list, until the locks end
 # (app/transport/consumer.py); the request is answered 503, the product's to
-# repeat.
+# repeat. So does the revocation of a person's connections: by a snapshot of
+# `active: false` (app/forgetting.py take_snapshot) -- its event held, or PUT
+# /recipients/{id} answered 503, the snapshot not written either --, and by
+# POST /oauth/connections/revoke (app/api/oauth.py), 503. Each such event is
+# half a second of the stream at every pass over the pending list. The
+# listing of a person's connections only reads, and waits the process's own
+# limit.
 #
 # KNOWN CEILING: the person's row. A door broken into may hold it FOR SHARE
 # (door_person_held), or FOR KEY SHARE, by the foreign key of a row it inserts

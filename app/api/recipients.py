@@ -251,7 +251,10 @@ async def list_recipients(
     "Create or update one recipient synchronously -- before the first "
     "message to a new user, so that it has somewhere to land. A snapshot "
     "with `active: false` revokes every connection of an AI client to the "
-    "person in the same transaction. " + _SNAPSHOT_RULES
+    "person in the same transaction; 503 `unavailable` also when another "
+    "transaction holds those connections -- nothing was changed then, the "
+    "snapshot neither; repeat the request after `Retry-After`. "
+    + _SNAPSHOT_RULES
 ))
 async def upsert_recipient(
     session: DbSession,

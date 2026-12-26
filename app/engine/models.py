@@ -455,9 +455,12 @@ class NotificationDelivery(UUIDMixin, Base):
 
     # Review 1.1: earliest moment the next attempt may run. NULL = no
     # gate: waiting for its turn, or finished. Set by the service on a
-    # transient failure (now + base * 2**(attempts-1), capped), by the
-    # recipient's schedule (next allowed period), by a 429 (provider's
-    # retry_after + jitter) -- each with its wait_reason below.
+    # transient failure (now + base * 2**(attempts-1), capped; the first
+    # time an edit of a Telegram message has no answer -- in one second,
+    # EDIT_AGAIN_SECONDS, no attempt spent), by the recipient's schedule
+    # (next allowed period), by a 429 (provider's retry_after + jitter), by
+    # an edit whose message is in another call (a quarter of a second, then
+    # a second) -- each with its wait_reason below.
     next_retry_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
         nullable=True,

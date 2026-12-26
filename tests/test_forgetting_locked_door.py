@@ -6,6 +6,11 @@ The door's steps ran under the wait of an attempt in flight -- its hold and
 the margin, 150 s on the stand --, and the consumer stood that long at every
 try. Now they wait half a second, and the wait for an attempt is as it was.
 
+G0: the revocation of the connections -- by a snapshot of `active: false` and
+by the product's POST /oauth/connections/revoke -- waited the process's own
+limit there, 10 s of the consumer at every try, 5 s of the API and a 500. It
+waits half a second too.
+
 Mutations (one run, each red here):
   M1  the brief wait before the door's steps not set
   M2  withdraw_recipient does not lift the wait again after the inbound's step
@@ -13,6 +18,9 @@ Mutations (one run, each red here):
   M6  the refusal answered 500
   M10 the brief wait before the inbound's lock not set
   M11 the statement's limit of a wait for an attempt left to the door's steps
+  G1  the brief wait before a snapshot's revocation not set
+  G2  the revocation for a person who stays active
+  G3  the brief wait before the product's revocation not set
 """
 
 import asyncio
@@ -32,6 +40,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 from structlog.testing import capture_logs
 
 import app.core.database as database
+from app.api import oauth as oauth_api
 from app.core.auth_role import ROLE
 from app.core.config import settings
 from app.core.database import (
@@ -42,6 +51,7 @@ from app.core.database import (
 from app.core.exceptions import LockHeldError
 from app.engine.constants import DeliveryStatus
 from app.forgetting import forget_recipient
+from app.main import app
 from app.transport import consumer as consumer_module
 from app.transport.consumer import StreamConsumer
 from tests.helpers import create_recipient
@@ -346,3 +356,145 @@ async def test_rows_let_go_one_by_one_do_not_hold_it_longer_than_a_statement(
         await engine.dispose()
     assert refused_by_limit(refused.value) == "57014"
     assert (await _state(rid))[0] is False
+
+
+# ---------------------------------------------------------------------------
+# The revocation (G0)
+# ---------------------------------------------------------------------------
+
+_REVOKED_FROM = ("oauth_connections", "oauth_refresh_tokens")
+
+
+def _snapshot(version: int, *, active: bool, locale: str = "en") -> dict[str, Any]:
+    return {
+        "version": version, "telegram_id": None, "email": None,
+        "locale": locale, "timezone": None, "active": active,
+    }
+
+
+async def _connections(rid: UUID) -> tuple[bool, int, int]:
+    """Whether the person is active; their live connections; the tokens."""
+    async with get_session_factory()() as session:
+        return tuple((await session.execute(text(
+            "SELECT active, (SELECT count(*) FROM oauth_connections"
+            " WHERE recipient_id = r.id AND revoked_at IS NULL),"
+            " (SELECT count(*) FROM oauth_refresh_tokens)"
+            " FROM recipients r WHERE id = :id"
+        ), {"id": rid})).one())
+
+
+@pytest.mark.parametrize("route", ["snapshot", "revoke"])
+@pytest.mark.parametrize("held", _REVOKED_FROM)
+async def test_the_api_revokes_nothing_in_a_moment_and_all_when_let_go(
+    client: AsyncClient, bounded: Callable[..., Awaitable[None]],  # noqa: F811
+    held: str, route: str,
+) -> None:
+    """G1, G3. 503 `unavailable` with Retry-After, twice alike, nothing
+    written -- the snapshot neither; let go, the same request revokes."""
+    rid = await _person(connections=2)
+    version = await _version(rid) + 1
+    routes = app.router.routes
+    before = list(routes)
+    app.include_router(oauth_api.router)
+
+    async def ask() -> Any:
+        if route == "snapshot":
+            return await client.put(
+                f"/api/v1/recipients/{rid}", json=_snapshot(version, active=False),
+            )
+        return await client.post(
+            "/api/v1/oauth/connections/revoke", json={"recipient_id": str(rid)},
+        )
+
+    await _as(bounded, ProcessRole.API)
+    try:
+        async with _the_role() as holder:
+            await _lock(holder, held)
+            for _ in range(2):
+                begun = time.monotonic()
+                answer = await ask()
+                assert time.monotonic() - begun < _BRIEF
+                assert answer.status_code == 503, answer.text
+                assert answer.json()["error"]["class"] == "unavailable"
+                assert answer.headers["retry-after"] == "1"
+        assert await _connections(rid) == (True, 2, 2)
+        assert await _version(rid) == version - 1
+        answer = await ask()
+        assert answer.status_code == 200, answer.text
+        assert await _connections(rid) == (route == "revoke", 0, 0)
+    finally:
+        routes[:] = before
+
+
+async def test_a_snapshot_of_an_active_person_asks_the_door_nothing(
+    client: AsyncClient, bounded: Callable[..., Awaitable[None]],  # noqa: F811
+) -> None:
+    """G2. Every table of the revocation held: the snapshot goes at once."""
+    rid = await _person()
+    version = await _version(rid) + 1
+    await _as(bounded, ProcessRole.API)
+    async with _the_role() as holder:
+        for table in _REVOKED_FROM:
+            await _lock(holder, table)
+        answer = await client.put(
+            f"/api/v1/recipients/{rid}",
+            json=_snapshot(version, active=True, locale="ru"),
+        )
+        assert answer.status_code == 200, answer.text
+    assert await _version(rid) == version
+    assert await _connections(rid) == (True, 1, 1)
+
+
+async def test_the_consumer_holds_the_snapshot_and_revokes_when_let_go(
+    monkeypatch: pytest.MonkeyPatch,
+    bounded: Callable[..., Awaitable[None]],  # noqa: F811
+) -> None:
+    """G1. A try is a moment, one a pass over the pending list; somebody
+    else's event behind it goes; let go, the person's connections are
+    revoked."""
+    stream = f"comms:test:{uuid4().hex[:8]}"
+    monkeypatch.setattr(settings, "comms_events_stream", stream)
+    monkeypatch.setattr(settings, "consumer_block_ms", 20)
+    monkeypatch.setattr(consumer_module, "_PENDING_REDRAIN_SECONDS", 0.1)
+    rid, other = await _person(), uuid4()
+    tries: list[float] = []
+    handle = consumer_module.handle_event
+
+    async def timed(session: Any, event: Any) -> Any:
+        begun = time.monotonic()
+        try:
+            return await handle(session, event)
+        finally:
+            if event.recipient_id == rid:
+                tries.append(time.monotonic() - begun)
+
+    monkeypatch.setattr(consumer_module, "handle_event", timed)
+    version = await _version(rid) + 1
+    await _as(bounded, ProcessRole.CONSUMER)
+    redis = fakeaioredis.FakeRedis()
+    for who, active, number in ((rid, False, version), (other, True, 1)):
+        await _xadd(redis, stream, "user_upserted", {
+            "v": 1, "recipient_id": str(who), **_snapshot(number, active=active),
+        })
+    consumer = StreamConsumer(redis)
+    with capture_logs() as logs:
+        async with _the_role() as holder:
+            await _lock(holder, "oauth_connections")
+
+            async def thrice() -> bool:
+                return len(tries) >= 3
+
+            await _run_until(consumer, thrice)
+            assert await _version(other) == 1, "the other's went"
+        assert all(spent < _BRIEF for spent in tries), tries
+        assert await _connections(rid) == (True, 1, 1)
+        assert await _version(rid) == version - 1
+
+        async def processed() -> bool:
+            return sum(entry["event"] == "event_processed" for entry in logs) == 2
+
+        await _run_until(consumer, processed)
+    assert await _connections(rid) == (False, 0, 0)
+    (line,) = [entry for entry in logs if entry["event"] == "event_held"]
+    assert line["attempts"] == 1
+    assert "55P03" in json.dumps(line, default=str)

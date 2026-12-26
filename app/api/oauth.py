@@ -16,7 +16,10 @@
 # button -- the person's connections of the client, or all of them,
 # revoked by the one revocation of the door (app/oauth/tokens.py
 # revoke_of_person); how many, 0 for a repeat. A person comms does not
-# know has none: [] and 0, as the inbox of one is empty.
+# know has none: [] and 0, as the inbox of one is empty. A lock of those
+# tables is waited for half a second (app/core/database.py waiting_briefly),
+# then 503: comms-auth's role may hold them (app/core/auth_role.py KNOWN
+# CEILING: LOCK TABLE).
 #
 # Behind the service token like the whole API (app/api/service_auth.py).
 # The routes exist only with the option `oauth` on (app/main.py,
@@ -36,7 +39,7 @@ from app.api.contract import ContractRoute
 from app.api.deps import DbSession
 from app.api.jobs import read_only_snapshot
 from app.api.paging import Page, decode_cursor, page, page_limit_query
-from app.core.database import get_db_reader
+from app.core.database import get_db_reader, waiting_briefly
 from app.oauth.connections import live_connections
 from app.oauth.keys import public_jwks
 from app.oauth.tokens import revoke_of_person
@@ -175,12 +178,17 @@ async def list_connections(
     "Answered with how many this call revoked: a repeat revokes 0, so it "
     "is safe to repeat. A person comms does not know has none: 0. A "
     "snapshot of the person with `active: false` and their deletion revoke "
-    "them too. Only with the option `oauth` on."
+    "them too. 503 `unavailable` also when another transaction holds the "
+    "connections -- nothing was revoked then; repeat the request after "
+    "`Retry-After`. Only with the option `oauth` on."
 ))
 async def revoke_connections(
     session: DbSession,
     asked: ConnectionsRevoke = Body(...),
 ) -> dict[str, Any]:
     """Revoke the person's connections; how many."""
-    revoked = await revoke_of_person(session, asked.recipient_id, asked.client_id)
+    async with waiting_briefly(session):
+        revoked = await revoke_of_person(
+            session, asked.recipient_id, asked.client_id,
+        )
     return {"revoked": revoked}

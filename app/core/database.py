@@ -330,8 +330,8 @@ def _role_set() -> ProcessRole:
 # committed. 20 000 rows then took more than 40 s, not 0.04.
 
 # A purge in batches: how long it waits for one lock, and how long one of its
-# statements may take in all. The first is the forgetting's, too, where it
-# waits for no attempt (waiting_briefly).
+# statements may take in all. The first is the forgetting's and the
+# revocation's, too, where they wait for no attempt (waiting_briefly).
 BRIEF_LOCK_WAIT_MS = 500
 BRIEF_STATEMENT_MS = 2000
 
@@ -364,9 +364,11 @@ async def wait_briefly_for_locks(session: AsyncSession) -> None:
 async def waiting_briefly(session: AsyncSession) -> AsyncIterator[None]:
     """The statements inside wait for a lock BRIEF_LOCK_WAIT_MS and no longer;
     past it LockHeldError, the transaction to be rolled back. For the steps
-    of a forgetting whose locks comms-auth's role may hold (app/forgetting.py):
-    they wait for no attempt, and a door broken into must not hold the
-    consumer for as long as an attempt may.
+    whose locks comms-auth's role may hold -- of a forgetting and of a snapshot
+    of `active: false` (app/forgetting.py), and the product's revocation
+    (app/api/oauth.py): they wait for no attempt, and a door broken into must
+    not hold the consumer for as long as an attempt, or the process's own
+    limit, may.
 
     A statement has the process's own limit (LIMITS), not a purge's: what a
     forgetting deletes is not in batches, and under two seconds a person of
