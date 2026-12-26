@@ -80,6 +80,7 @@ from app.engine.service import (
     resolve_notification,
 )
 from app.engine.wake import wake_engine
+from app.profile.loader import MAX_LANE_SESSIONS
 from app.profile.registry import Decided, Layer, TypeRecord, registry
 from tests.helpers import (
     create_recipient,
@@ -625,6 +626,12 @@ class TestTheBudgets:
             + worker.CHANGES_SESSIONS
         )
         assert held == 40
+        # RS1: what the lanes have of it is what a profile may share out
+        # between them (app/profile/loader.py _check_lane_bounds).
+        assert held == MAX_LANE_SESSIONS + (
+            worker.MAINTENANCE_SESSIONS + worker.INBOUND_SESSIONS
+            + worker.COPY_SESSIONS + worker.CHANGES_SESSIONS
+        )
         assert held <= POOLS[ProcessRole.WORKER].capacity
         assert get_engine().pool.size() == POOLS[ProcessRole.WORKER].size
         assert worker.MAINTENANCE_SESSIONS >= 1

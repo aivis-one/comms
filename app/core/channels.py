@@ -565,7 +565,7 @@ CHANNEL_SPECS: tuple[ChannelSpec, ...] = (
         # 10 and pool 5 (35 in all, above the 30 s deliver timeout --
         # the relation R-1 meant to keep had already broken): a form
         # of a few KB is not written for 5 s, and with every lane's
-        # slots together (app/engine/service.py LANE_CONCURRENCY, 25)
+        # slots together (app/profile/loader.py MAX_LANE_SESSIONS, 34)
         # below httpx's 100 pooled connections a call never waits for
         # one. 29 in all, below the 30 s every lane defaults to.
         client_timeouts={"connect": 5.0, "read": 15.0, "write": 5.0, "pool": 4.0},

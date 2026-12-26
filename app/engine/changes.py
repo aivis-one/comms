@@ -118,7 +118,8 @@ async def list_changes(
       1. Mechanics: rows are handed out only below the reading
          snapshot's xmin, so one running transaction holds back every
          row written after it began -- in comms an attempt that is
-         calling a channel, up to that call's timeout; anywhere in the
+         calling a person's channel, up to that call's timeout (one in
+         its call to a model has no transaction open, RS1); anywhere in the
          cluster, any open transaction. The feed is late by the longest
          of them; nothing is lost.
       2. Status: acknowledged by design.
@@ -127,10 +128,10 @@ async def list_changes(
          timeouts: an attempt delivers one portion, one round of its
          lane's slots (app/engine/service.py delivery_portion, H7),
          whose calls may wait for the slots of the lane's other jobs in
-         work -- a round for each of its places (LANE_JOBS, P5-L); each
+         work -- a round for each of its places (lane_jobs, P5-L); each
          call is bounded by the lane's deliver timeout (app/core/config.py
-         lane_deliver_timeout), an llm call by its own
-         (app/engine/service.py _deliver_single).
+         lane_deliver_timeout) -- or, where the lane has types of a model
+         too, by a model's, whose slot a letter's call may wait for.
       4. Promotion trigger (observable): a feed read that returns
          `items: []` while pg_stat_activity shows a backend_xid older
          than the lanes' own bound -- the places of a lane times its

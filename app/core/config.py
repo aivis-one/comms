@@ -610,7 +610,7 @@ class Settings(BaseSettings):
     # time; bulk is many jobs that may wait, bounded so that one pass
     # of it stays short. Their delivery concurrency is a constant next
     # to the pool it is counted against (app/engine/service.py
-    # LANE_CONCURRENCY).
+    # lane_concurrency).
     notification_lane_interactive_batch_size: int = 10
     notification_lane_critical_batch_size: int = 10
     notification_lane_normal_batch_size: int = 50

@@ -7,7 +7,7 @@
   "x-maxExpandedNodes": 100000,
   "$defs": {
     "typesFile": {
-      "description": "`types.yaml`: the schema version, the types, and the section `oauth` (optional). Read as YAML: `version` is the integer 2 (not `2.0`), and a type key is a string (`5:` is no key). A key of the reserved x- namespace is tolerated and dropped; any other key refuses the start, named. comms' own types: every profile declares the chat types comms emits -- `msg.participant_message`, `msg.support_message`, `msg.thread_closed` -- each with a category, or chat notifications could not be muted; with the option `login_email` on, the type `login.email_code` -- the letter of a sign-in code -- is declared with `channels: [email]`, `lane: interactive`, no `address_target`, and an email `subject` and `body` in every language of the instance's LANGUAGES -- of a set of texts, in the default language at least, or the start logs an error and a sign-in by e-mail in a language whose texts have neither is refused as with the option off (404). No value of the profile and no template text holds a domain literal (`http://`, `https://`, `t.me`, `telegram.org`, `telegram.me`): addresses come from the deploy and are assembled at the send; the HTML of a letter's frame and its strings carry their own `https:` and `mailto:` addresses.",
+      "description": "`types.yaml`: the schema version, the types, and the sections `oauth` and `lanes` (both optional). Read as YAML: `version` is the integer 2 (not `2.0`), and a type key is a string (`5:` is no key). A key of the reserved x- namespace is tolerated and dropped; any other key refuses the start, named. comms' own types: every profile declares the chat types comms emits -- `msg.participant_message`, `msg.support_message`, `msg.thread_closed` -- each with a category, or chat notifications could not be muted; with the option `login_email` on, the type `login.email_code` -- the letter of a sign-in code -- is declared with `channels: [email]`, `lane: interactive`, no `address_target`, and an email `subject` and `body` in every language of the instance's LANGUAGES -- of a set of texts, in the default language at least, or the start logs an error and a sign-in by e-mail in a language whose texts have neither is refused as with the option off (404). No value of the profile and no template text holds a domain literal (`http://`, `https://`, `t.me`, `telegram.org`, `telegram.me`): addresses come from the deploy and are assembled at the send; the HTML of a letter's frame and its strings carry their own `https:` and `mailto:` addresses.",
       "x-fileName": "types.yaml",
       "type": "object",
       "required": ["version", "types"],
@@ -25,7 +25,8 @@
           "description": "The one schema version this comms reads. A profile of another version is refused alone: older -- rewrite it to this one; newer -- a comms that reads it is needed.",
           "const": 2
         },
-        "oauth": {"$ref": "#/$defs/oauthSection"}
+        "oauth": {"$ref": "#/$defs/oauthSection"},
+        "lanes": {"$ref": "#/$defs/lanesSection"}
       },
       "patternProperties": {"^x-.": {}},
       "additionalProperties": false
@@ -59,7 +60,7 @@
           "default": "every"
         },
         "lane": {
-          "description": "The lane its jobs travel in: `interactive` -- someone waits for the answer right now (a sign-in code); `critical` -- a failure costs money, capacity no other lane can take; `normal` -- notifications; `bulk` -- large sends, one place, so a mass send never holds anyone else's. A lane of one place takes its jobs strictly one after another. A job keeps the lane it was accepted with.",
+          "description": "The lane its jobs travel in: `interactive` -- someone waits for the answer right now (a sign-in code); `critical` -- a failure costs money, capacity no other lane can take; `normal` -- notifications; `bulk` -- large sends, one place, so a mass send never holds anyone else's. How many jobs a lane attempts at once -- the section `lanes`. A lane of one place takes its jobs strictly one after another. A job keeps the lane it was accepted with.",
           "enum": ["interactive", "critical", "normal", "bulk"],
           "default": "normal"
         },
@@ -149,6 +150,35 @@
           "then": {"properties": {"channels": {"const": ["email"]}}, "required": ["channels"]}
         }
       ]
+    },
+    "lanesSection": {
+      "description": "The section `lanes` of `types.yaml` (optional): how many jobs a lane attempts at once in a worker process, by lane. A lane not named keeps comms' own numbers -- jobs / calls: `interactive` 2 / 2, `critical` 2 / 2, `normal` 4 / 20, `bulk` 1 / 1. What a lane may have depends on its types. A lane of `channels: [llm]` types alone: a call to a model holds no connection of comms' database, so all such lanes together have up to `x-maxModelJobs` jobs, the ones not named counted by comms' own numbers. A lane with a type for people, or with no type: each of its jobs and each of its calls holds a connection, so `jobs` and `concurrency` of every lane together -- a lane of models alone by comms' own numbers -- are up to `x-maxSessions`, which comms' own numbers already use: such a lane grows only by what another one gives. The audio bodies of the named lanes are held in memory: `jobs` times the largest `max_audio_bytes` of the lane's llm types, over the named lanes together, is up to `x-maxAudioBytes`. Past any of them the profile is refused, naming the lane, the number, the bound and the types in the way; nothing is cut down.",
+      "type": ["object", "null"],
+      "x-maxModelJobs": 64,
+      "x-maxSessions": 34,
+      "x-maxAudioBytes": 134217728,
+      "propertyNames": {"$ref": "#/$defs/typeRecord/properties/lane"},
+      "additionalProperties": {"$ref": "#/$defs/lanePlaces"}
+    },
+    "lanePlaces": {
+      "description": "What one lane has in a worker process.",
+      "type": "object",
+      "required": ["jobs"],
+      "properties": {
+        "jobs": {
+          "description": "The jobs attempted at once; for llm types, the calls to a model at once.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64
+        },
+        "concurrency": {
+          "description": "The channel calls at once over all the jobs of the lane, and the letters one job sends in one go; not less than `jobs`. Not declared: the greater of `jobs` and comms' own number for the lane.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64
+        }
+      },
+      "additionalProperties": false
     },
     "channel": {
       "description": "A channel comms implements. A channel is an option of the instance: its passport switches it on or off; `in_app` -- the inbox -- is always on.",

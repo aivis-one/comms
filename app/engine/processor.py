@@ -31,7 +31,7 @@
 # (notifications.lane, snapshotted at intake). Each lane is selected by
 # its own query with its own batch size, its jobs are attempted in its
 # own places and deliver in its own slots (app/engine/service.py
-# LANE_JOBS, LANE_CONCURRENCY) -- a backlog or a slow channel in one
+# lane_jobs, lane_concurrency) -- a backlog or a slow channel in one
 # lane takes nothing from another.
 #
 # JOBS OF A LANE SIDE BY SIDE (P5-L): a lane attempts up to its places
@@ -55,6 +55,46 @@
 #   of one lane run side by side, each on its own job row, as the
 #   attempts of two lanes or of two worker processes already did: the
 #   pair they form is the one those formed.
+#
+# THE CALL OF A MODEL (RS1). A model writes for seconds and for minutes, and
+# a lane may have forty of them at once: an attempt of an llm job holds
+# neither a transaction nor a connection while it asks. Three steps
+# (_attempt_model_job), its slot of the lane taken before the first:
+#   1 take   -- the job's row by the lock rule, the resolve, and the LEASE
+#              (notifications.attempt_until: the call's bound and a margin, by
+#              the database's clock), committed;
+#   2 ask    -- the model, no session open; its answer committed the moment
+#              it comes (journal.record_channel_answer), as any channel's;
+#   3 settle -- the row again, while the lease is still this attempt's: the
+#              outcome, the fold, the lease given back.
+# What the row lock holds through a letter's call the lease holds here:
+#   one attempt at a time -- a job under a live lease is not ready (ready_now),
+#     to no worker;
+#   an answer is not asked for twice -- step 1 finds it in the journal;
+#   a late attempt writes nothing over another's -- step 3 asks for its own
+#     lease, by its value;
+#   expiry passes such a job by, and closes it at a later pass; cancellation
+#     waits for the lease (app/engine/service.py close_notifications);
+#     forgetting never meets one: a model's delivery has no recipient;
+#   a stop of the worker gives the lease back; so does a failure of comms' own,
+#     in the record it writes.
+# The connections: the steps go through LaneJobs.sessions, the answers
+# through LaneJobs.answers -- as many at once as comms' own places and slots
+# of the lane, whatever the profile gives it.
+#
+# KNOWN CEILING (a process that dies in the call):
+#   1. Mechanics: a worker killed (kill -9, OOM) between steps 1 and 3 leaves
+#      the lease; the job is ready again only when it runs out -- with
+#      LLM_DELIVER_TIMEOUT_SECONDS 120 after up to 150 s with one key set,
+#      185 s with an audio body, 120 s more for each further set. If the
+#      model had answered, the job is SENT then, the model not asked again.
+#      So with a database that does not answer at step 3, or at a stop.
+#   2. Status: acknowledged by design (the dispatcher's gate of RS1).
+#   3. Promotion trigger: a restart of the worker, and llm jobs `processing`
+#      for minutes with nobody asking.
+#   4. Agreed fix: a short lease the attempt renews while it asks.
+#   5. Rejected: that lease now -- one renewal late, a database slow for
+#      half a minute, and two attempts ask the model at once.
 #
 # RETRY:
 #   Selects both PENDING and PROCESSING notifications. PROCESSING
@@ -116,6 +156,7 @@
 # =============================================================================
 
 import asyncio
+import contextlib
 import enum
 import time
 from collections.abc import Callable, Sequence
@@ -134,7 +175,7 @@ from app.core.database import (
     get_session_factory,
     is_transient_db_error,
 )
-from app.core.lanes import Lane
+from app.core.lanes import LANE_CONCURRENCY, LANE_JOBS, Lane
 from app.core.sanitize import pipeline_error_of, sanitized_traceback
 from app.engine import journal
 from app.engine.constants import (
@@ -147,8 +188,7 @@ from app.engine.constants import (
 from app.engine.models import Notification, NotificationDelivery
 from app.engine.service import (
     EDIT_ASKS_AGAIN_AT,
-    LANE_CONCURRENCY,
-    LANE_JOBS,
+    ask_model,
     close_notifications,
     close_waiting_deliveries,
     delete_intake_outcomes_before,
@@ -156,10 +196,19 @@ from app.engine.service import (
     deliver_notification,
     first_waiting_delivery,
     forget_letters,
+    give_back_model_call,
+    in_no_call,
+    lane_batch,
+    lane_concurrency,
+    lane_jobs,
     purge_llm_answers,
     resolve_notification,
     rollup_notification,
+    settle_model_call,
+    take_model_call,
+    widened,
 )
+from app.profile.loader import is_llm_route
 
 logger = structlog.get_logger()
 
@@ -237,6 +286,8 @@ async def expire_overdue_notifications(lanes: Sequence[Lane]) -> int:
     attempt's channel answers are journaled in their own sessions -- a
     KEY SHARE on the job row that does not queue behind the waiting
     FOR UPDATE (tests/test_lanes.py, the race of attempt and expiry).
+    A job in its call to a model is not waited for: it is left to the pass
+    after its lease (THE CALL OF A MODEL).
     """
     factory = get_session_factory()
     now = datetime.now(UTC)
@@ -244,6 +295,7 @@ async def expire_overdue_notifications(lanes: Sequence[Lane]) -> int:
         Notification.lane.in_([lane.value for lane in lanes]),
         Notification.expiry_at.isnot(None),
         Notification.expiry_at < now,
+        in_no_call(),
     )
     expired_count = 0
     async with factory() as session:
@@ -251,7 +303,7 @@ async def expire_overdue_notifications(lanes: Sequence[Lane]) -> int:
             while True:
                 portion = await close_notifications(
                     session, overdue, NotificationStatus.EXPIRED,
-                    limit=_EXPIRY_PORTION,
+                    limit=_EXPIRY_PORTION, after_calls=False,
                 )
                 await session.commit()
                 liveness.step()
@@ -287,7 +339,8 @@ def ready_now(now: datetime) -> ColumnElement[bool]:
     "ready" is exactly what the next pass would select, its batch limit
     aside: pending, or
     processing with a delivery due; scheduled; past its pipeline gate
-    (T12); not expired; not stuck at the ceiling (not_stuck, TX-3)."""
+    (T12); not expired; in no attempt's call to a model (in_no_call, RS1);
+    not stuck at the ceiling (not_stuck, TX-3)."""
     # The job's first due waiting delivery, correlated to the job row:
     # a scalar subquery of first_waiting_delivery, never an EXISTS -- an
     # EXISTS under an OR is planned as a hashed subplan that reads every
@@ -314,6 +367,7 @@ def ready_now(now: datetime) -> ColumnElement[bool]:
             Notification.pipeline_retry_at <= now,
         ),
         not_expired(now),
+        in_no_call(),
         not_stuck(),
     )
 
@@ -330,7 +384,7 @@ def not_stuck() -> ColumnElement[bool]:
 
 class LaneJobs:
     """The jobs one lane has in work in this process (P5-L): its places
-    (app/engine/service.py LANE_JOBS), its slots (LANE_CONCURRENCY), the
+    (app/engine/service.py lane_jobs), its slots (lane_concurrency), the
     ids of its jobs in work, and the task group their attempts run in.
 
     Whoever owns `attempts` owns this: the worker's lane loop keeps one
@@ -342,8 +396,20 @@ class LaneJobs:
     def __init__(self, lane: Lane, attempts: asyncio.TaskGroup) -> None:
         self.lane = lane
         self.attempts = attempts
-        self.places = asyncio.Semaphore(LANE_JOBS[lane])
-        self.slots = asyncio.Semaphore(LANE_CONCURRENCY[lane])
+        self.places = asyncio.Semaphore(lane_jobs(lane))
+        self.slots = asyncio.Semaphore(lane_concurrency(lane))
+        # The connections of the calls to models (THE CALL OF A MODEL): the
+        # short transactions around them, and the answers' own.
+        self.sessions = asyncio.Semaphore(min(LANE_JOBS[lane], lane_jobs(lane)))
+        self.answers = asyncio.Semaphore(
+            min(LANE_CONCURRENCY[lane], lane_concurrency(lane)),
+        )
+        # In a widened lane the letters of a former profile, one at a time:
+        # each holds a connection through its call, and the places and the
+        # slots are counted for models (app/engine/service.py widened).
+        apart = widened(lane)
+        self.letters = asyncio.Semaphore(1 if apart else lane_jobs(lane))
+        self.letter_slots = asyncio.Semaphore(1) if apart else self.slots
         self.in_work: set[UUID] = set()
         # THE REST IN THE PROCESS (TX-3): a job whose failure was not
         # written onto it -- the database silent on the step or on the
@@ -499,7 +565,7 @@ async def process_lane(
     THE LANE'S BUDGET (P4-1, spec §8.2): the selection names the lane,
     so another lane's backlog never takes its places; the attempts run
     in the lane's places and their deliveries in the lane's slots
-    (app/engine/service.py LANE_JOBS, LANE_CONCURRENCY), so one lane
+    (app/engine/service.py lane_jobs, lane_concurrency), so one lane
     never holds more than its own. Isolation, not priority: no lane is
     picked before another -- each has its own loop.
 
@@ -523,7 +589,7 @@ async def _pass(
     process_lane."""
     factory = get_session_factory()
     started = time.monotonic()
-    batch = settings.lane_batch_size(lane)
+    batch = lane_batch(lane)
 
     # -- Step 1: Collect IDs of the lane's notifications to process --
     # Review 1.2: PENDING rows are always ready (not yet resolved).
@@ -547,9 +613,9 @@ async def _pass(
         in_work = set(jobs.in_work) | set(jobs.resting)
         others, jobs.others_next = jobs.others_next, False
         now = datetime.now(UTC)
-        async with factory() as session:
+        async with jobs.sessions, factory() as session:
             stmt = (
-                select(Notification.id)
+                select(Notification.id, Notification.channels)
                 .where(Notification.lane == lane.value, ready_now(now))
                 # Oldest due first within the lane. Priority left the
                 # ordering with the column (F1.4); isolation is the lane's.
@@ -565,7 +631,9 @@ async def _pass(
                     not_(Notification.telegram.has_key("edit_of")),
                 ))
             result = await session.execute(stmt)
-            selected = [row[0] for row in result.all()]
+            selected = {
+                nid: is_llm_route(channels) for nid, channels in result.all()
+            }
     except BaseException:
         jobs.places.release()
         raise
@@ -589,7 +657,9 @@ async def _pass(
             # loop's promise in memory, nothing else.
             liveness.step()
         jobs.in_work.add(notif_id)
-        jobs.attempts.create_task(_attempt(notif_id, jobs, tally, on_more))
+        jobs.attempts.create_task(
+            _attempt(notif_id, jobs, tally, on_more, model=selected[notif_id]),
+        )
     return tally
 
 
@@ -598,8 +668,11 @@ async def _attempt(
     jobs: LaneJobs,
     tally: _PassTally,
     on_more: Callable[[], None] | None,
+    *,
+    model: bool = False,
 ) -> None:
-    """One job's attempt in its place: the place and the job's mark of
+    """One job's attempt in its place -- a letter's (_attempt_job) or, with
+    `model`, a model's (_attempt_model_job): the place and the job's mark of
     work are given back when it ends, however it ends; then the pass is
     told, and a full portion wakes the lane (process_lane)."""
     unrecorded: _Recorded | None = None
@@ -617,9 +690,13 @@ async def _attempt(
 
     processed = portion_full = False
     try:
-        processed, portion_full = await _attempt_job(
-            notif_id, jobs.slots, rest=rest, took_edit=took_edit,
-        )
+        if model:
+            processed = await _attempt_model_job(notif_id, jobs, rest)
+        else:
+            async with jobs.letters:
+                processed, portion_full = await _attempt_job(
+                    notif_id, jobs.letter_slots, rest=rest, took_edit=took_edit,
+                )
     except Exception as exc:
         # THE LAST LINE (TX-3): nothing an attempt raises reaches the
         # lane's task group -- an Exception there cancels the group,
@@ -667,7 +744,8 @@ async def _attempt_job(
     took_edit: Callable[[datetime | None], None] | None = None,
 ) -> tuple[bool, bool]:
     """Lock, resolve, deliver one portion in the lane's `slots`, roll up
-    and commit one job. Returns (processed, portion full).
+    and commit one LETTER's job (a model's: _attempt_model_job). Returns
+    (processed, portion full).
 
     A FAILURE OF THE ATTEMPT is recorded by _record_failure: a TRANSIENT
     failure of the database (app/core/database.py is_transient_db_error)
@@ -758,10 +836,7 @@ async def _attempt_job(
             # the next takes the same due deliveries in id order
             # (deliver_notification), so it fails again, in a row, up to
             # the ceiling -- at worst after the other deliveries are done.
-            if notification.pipeline_attempts > 0:
-                notification.pipeline_attempts = 0
-                notification.pipeline_step = None
-                notification.pipeline_error = None
+            _end_the_run_of_failures(notification)
 
             step = PipelineStep.COMMIT
             edit = "edit_of" in (notification.telegram or {})
@@ -782,6 +857,118 @@ async def _attempt_job(
             if recorded is not _Recorded.YES and rest is not None:
                 rest(recorded)
             return False, False
+
+
+def _end_the_run_of_failures(notification: Notification) -> None:
+    """The attempt went through (_attempt_job, A SUCCESS ENDS THE RUN OF
+    FAILURES)."""
+    if notification.pipeline_attempts > 0:
+        notification.pipeline_attempts = 0
+        notification.pipeline_step = None
+        notification.pipeline_error = None
+
+
+async def _attempt_model_job(
+    notif_id: UUID, jobs: LaneJobs, rest: Callable[["_Recorded"], None],
+) -> bool:
+    """One attempt of a model's job in its three steps (THE CALL OF A MODEL).
+    Returns whether it went through. A failure of comms' own is recorded as a
+    letter's is (_attempt_job), the lease given back with it."""
+    factory = get_session_factory()
+    step = PipelineStep.LOCK
+    lease: datetime | None = None
+    # The slot first: the lease is the call's alone, not a wait for a slot.
+    async with jobs.slots:
+        try:
+            async with jobs.sessions, factory() as session:
+                notification = (await session.execute(
+                    _lock_of(notif_id, datetime.now(UTC)),
+                )).scalar_one_or_none()
+                if notification is None:
+                    return False
+                notification.pipeline_retry_at = None
+                step = PipelineStep.RESOLVE
+                await resolve_notification(session, notification)
+                step = PipelineStep.DELIVER
+                taken = await take_model_call(session, notification)
+                if taken is None:
+                    step = PipelineStep.ROLLUP
+                    await rollup_notification(session, notification)
+                    _end_the_run_of_failures(notification)
+                else:
+                    # Known before the commit: one that lands unheard of is
+                    # given back all the same.
+                    lease = taken.lease
+                step = PipelineStep.COMMIT
+                await session.commit()
+            if taken is None:
+                return True
+
+            step = PipelineStep.DELIVER
+            outcome = await ask_model(taken, jobs.answers)
+
+            async with jobs.sessions, factory() as session:
+                settled = await settle_model_call(session, taken, outcome)
+                if settled is None:
+                    return False
+                step = PipelineStep.ROLLUP
+                await rollup_notification(session, settled)
+                _end_the_run_of_failures(settled)
+                step = PipelineStep.COMMIT
+                await session.commit()
+            return True
+        except asyncio.CancelledError:
+            if lease is not None:
+                await _give_back_through_a_stop(notif_id, lease, jobs.sessions)
+            raise
+        except Exception as exc:
+            logger.error(
+                "notification_pipeline_error",
+                notification_id=str(notif_id),
+                step=step.value,
+                exception=sanitized_traceback(exc),
+            )
+            recorded = await _record_failure(notif_id, step, exc, lease)
+            if recorded is not _Recorded.YES:
+                rest(recorded)
+            return False
+
+
+# How long a stop of the worker waits for a lease to be given back: after the
+# answer's write (journal.py _RECORD_ON_STOP_SECONDS), under the same
+# stop_grace_period. Past it the lease runs out by itself.
+_GIVE_BACK_ON_STOP_SECONDS = 2.0
+
+
+async def _give_back_through_a_stop(
+    notif_id: UUID, lease: datetime, turn: asyncio.Semaphore,
+) -> None:
+    """The attempt was cancelled in its call: the job is ready again at once,
+    not when the lease runs out. In a task of its own, which this waits for: a
+    task group cancels an attempt once (journal.record_channel_answer)."""
+
+    async def give_back() -> None:
+        async with turn, get_session_factory()() as session:
+            await give_back_model_call(session, notif_id, lease)
+            await session.commit()
+
+    giving = asyncio.ensure_future(give_back())
+    await asyncio.wait({giving}, timeout=_GIVE_BACK_ON_STOP_SECONDS)
+    failure: BaseException | None = None
+    if not giving.done():
+        giving.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await giving
+        failure = TimeoutError()
+    elif not giving.cancelled():
+        failure = giving.exception()
+    if failure is not None:
+        logger.error(
+            "model_call_not_given_back",
+            notification_id=str(notif_id),
+            until=lease.isoformat(),
+            error=pipeline_error_of(failure),
+        )
 
 
 def _lock_of(notif_id: UUID, now: datetime) -> Select[tuple[Notification]]:
@@ -813,6 +1000,7 @@ class _Recorded(enum.Enum):
 
 async def _record_failure(
     notif_id: UUID, step: PipelineStep, exc: BaseException,
+    lease: datetime | None = None,
 ) -> "_Recorded":
     """Record a failure of an attempt -- THE CONSUMER'S RULE (WK-2, spec
     16.3): a transient failure of the database while the database does
@@ -830,7 +1018,7 @@ async def _record_failure(
             error=pipeline_error_of(exc),
         )
         return _Recorded.TRANSIENT
-    return await _record_pipeline_failure(notif_id, step, exc)
+    return await _record_pipeline_failure(notif_id, step, exc, lease)
 
 
 async def _database_silent(exc: BaseException) -> bool:
@@ -879,6 +1067,7 @@ def _pipeline_backoff(attempts: int) -> timedelta:
 
 async def _record_pipeline_failure(
     notif_id: UUID, step: PipelineStep, exc: BaseException,
+    lease: datetime | None = None,
 ) -> "_Recorded":
     """Write one pipeline failure onto the job, in its own transaction
     (the attempt's own was rolled back). Below the ceiling: gate the
@@ -892,6 +1081,10 @@ async def _record_pipeline_failure(
     attempt tore is closed SENT here at the ceiling, and SENT without
     a second send by the next attempt below it.
 
+    `lease`: the one the failed attempt took for its call to a model, given
+    back here. A job in the call of ANOTHER attempt is left to it, like one
+    another worker holds.
+
     Returns whether the failure was written (_Recorded); its own
     rollback is guarded (TX-3), so a database down for the record too is
     an answer, not an exception into the lane's task group.
@@ -902,7 +1095,9 @@ async def _record_pipeline_failure(
             notification = (
                 await session.execute(
                     select(Notification)
-                    .where(Notification.id == notif_id)
+                    .where(Notification.id == notif_id, or_(
+                        in_no_call(), Notification.attempt_until == lease,
+                    ))
                     .with_for_update(skip_locked=True)
                 )
             ).scalar_one_or_none()
@@ -913,6 +1108,7 @@ async def _record_pipeline_failure(
                 # Taken by another worker, or closed meanwhile (expiry,
                 # cancellation): nothing to record on.
                 return _Recorded.YES
+            notification.attempt_until = None
             notification.pipeline_attempts += 1
             notification.pipeline_step = step.value
             notification.pipeline_error = pipeline_error_of(exc)
@@ -964,7 +1160,7 @@ async def _record_pipeline_failure(
                 await _guarded_rollback(session, notif_id)
                 if await _database_silent(close_exc):
                     return _Recorded.TRANSIENT
-                return await _record_stuck(notif_id, close_exc)
+                return await _record_stuck(notif_id, close_exc, lease)
             logger.error(
                 "notification_pipeline_failed",
                 notification_id=str(notif_id),
@@ -984,7 +1180,9 @@ async def _record_pipeline_failure(
             return await _kind_of(record_exc)
 
 
-async def _record_stuck(notif_id: UUID, exc: BaseException) -> "_Recorded":
+async def _record_stuck(
+    notif_id: UUID, exc: BaseException, lease: datetime | None = None,
+) -> "_Recorded":
     """A job comms could not close at the ceiling (TX-3): its count set
     to the ceiling, its last failure the close's (class and place), no
     gate; a journal row under the ceiling. The lane's
@@ -998,7 +1196,9 @@ async def _record_stuck(notif_id: UUID, exc: BaseException) -> "_Recorded":
             notification = (
                 await session.execute(
                     select(Notification)
-                    .where(Notification.id == notif_id)
+                    .where(Notification.id == notif_id, or_(
+                        in_no_call(), Notification.attempt_until == lease,
+                    ))
                     .with_for_update(skip_locked=True)
                 )
             ).scalar_one_or_none()
@@ -1008,6 +1208,7 @@ async def _record_stuck(notif_id: UUID, exc: BaseException) -> "_Recorded":
             ):
                 return _Recorded.YES
             error = pipeline_error_of(exc)
+            notification.attempt_until = None
             notification.pipeline_attempts = settings.notification_max_pipeline_attempts
             notification.pipeline_step = PipelineStep.ROLLUP.value
             notification.pipeline_error = error

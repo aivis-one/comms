@@ -22,6 +22,8 @@
 #   create_notification()   -- create a Notification record (validated)
 #   resolve_notification()  -- expand targets into NotificationDelivery rows
 #   deliver_notification()  -- call formatters for pending deliveries
+#   take_model_call(), ask_model(), settle_model_call() -- the same for a
+#                              model's job, no session open while it is asked
 #   rollup_notification()   -- update Notification.status from deliveries
 #
 # FUNCTIONS (in-app inbox, cbshome Sprint 8.3 -- service level only;
@@ -46,7 +48,9 @@ import asyncio
 import hashlib
 import json
 import random
+import time
 from collections.abc import Mapping, Sequence
+from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -57,6 +61,7 @@ import structlog
 from sqlalchemy import (
     ColumnElement,
     Select,
+    and_,
     any_,
     bindparam,
     case,
@@ -80,6 +85,7 @@ from sqlalchemy.types import Uuid
 from app.audience.models import Recipient
 from app.audience.prefs import muted_recipient_ids, switched_off_channels
 from app.audience.schedule import recipient_deferred_until
+from app.core import liveness
 from app.core.channels import (
     LLM_BODY_DOWNLOAD_TIMEOUT,
     ChannelState,
@@ -88,8 +94,8 @@ from app.core.channels import (
 from app.core.config import settings
 from app.core.constants import LOGIN_LETTER_TYPE, MAX_LLM_LETTER_CHARS
 from app.core.database import is_unique_violation_of, wait_for_attempts
-from app.core.exceptions import NotFoundError, ValidationError
-from app.core.lanes import Lane
+from app.core.exceptions import LockHeldError, NotFoundError, ValidationError
+from app.core.lanes import LANE_CONCURRENCY, LANE_JOBS, Lane
 from app.core.languages import is_instance_language
 from app.core.sanitize import exception_text, sanitize_text, sanitized_traceback
 from app.engine import journal
@@ -145,7 +151,12 @@ from app.engine.models import (
 from app.engine.resolver import resolve_targets
 from app.engine.wake import signal_lane
 from app.login.codes import unmask_code
-from app.profile.loader import MAX_DURATION_DAYS, is_llm_route, longest_llm_list
+from app.profile.loader import (
+    MAX_DURATION_DAYS,
+    is_llm_route,
+    longest_llm_list,
+    models_alone,
+)
 from app.profile.registry import (
     Decided,
     Delivery,
@@ -178,58 +189,38 @@ IDEMPOTENCY_INDEX_NAME = "uq_notifications_idempotency_key"
 # enough to decorrelate, still the same order as the server's ask.
 _RATE_LIMIT_JITTER_MAX_FRACTION = 0.5
 
-# THE LANE'S BUDGET IN A PROCESS (P4-1, P5-L; spec §8.2): two numbers
-# per lane, each the lane's own, which no other lane can take.
-#
-# LANE_CONCURRENCY -- the lane's SLOTS: concurrent channel calls
-# (formatter.deliver(), the model's ask) over ALL the lane's jobs in
-# work -- one semaphore per lane in a process (app/engine/processor.py
-# LaneJobs.slots), handed to every attempt of the lane
-# (deliver_notification). A job's portion is one round of them
-# (delivery_portion).
-#   normal 20 -- the number every job had before lanes: the default lane
-#                behaves as the one queue did;
-#   interactive, critical 2 -- a person or a payment is one recipient,
-#                rarely more; two slots keep a second one from queueing;
-#   bulk 1 -- a send that may wait; the slot it cannot exceed is what
-#                keeps it off everyone else's.
-#
-# LANE_JOBS -- the lane's PLACES: jobs attempted at once
-# (app/engine/processor.py process_lane). A job holds one place for its
-# whole attempt, so a long call -- a model writing for a minute -- holds
-# one place and one slot, not the lane; the lane's other jobs go on in
-# the rest. Never above the lane's slots: a place beyond them is a job
-# holding a connection while it waits for a slot.
-#   interactive, critical 2 -- one long call leaves the other place;
-#   normal 4 -- the lane every type without a declared lane goes to;
-#   bulk 1 -- its one slot takes one call at a time whatever the
-#                places, so a second place would only hold a connection
-#                waiting: bulk attempts its jobs one after another.
-#
-# Constants, not settings, because both are counted against the
-# worker's connection pool: an attempt holds one connection for its
-# whole transaction (a pass's selection takes a place first, so it is
-# one of them), and every call writes the channel's answer in its own
-# session while it holds its slot (journal.record_channel_answer). The
-# slots and the places of every lane, plus the maintenance loop's
-# session, must fit the pool (app/core/database.py POOLS, the worker's)
-# -- a call that waits for a connection widens the accepted window of
-# record_channel_answer. tests/test_lanes.py holds the sum. The wake
-# listener's connection is not in it: it has its own engine, outside
-# the pool (app/engine/wake.py).
-LANE_CONCURRENCY: dict[Lane, int] = {
-    Lane.INTERACTIVE: 2,
-    Lane.CRITICAL: 2,
-    Lane.NORMAL: 20,
-    Lane.BULK: 1,
-}
+# What a lane has in a worker process: comms' own numbers (app/core/lanes.py
+# LANE_JOBS, LANE_CONCURRENCY) or the profile's (RS1, types.yaml `lanes`).
 
-LANE_JOBS: dict[Lane, int] = {
-    Lane.INTERACTIVE: 2,
-    Lane.CRITICAL: 2,
-    Lane.NORMAL: 4,
-    Lane.BULK: 1,
-}
+
+def lane_jobs(lane: Lane) -> int:
+    """The lane's PLACES in effect: jobs attempted at once."""
+    given = registry.places_of(lane)
+    return LANE_JOBS[lane] if given is None else given.jobs
+
+
+def lane_concurrency(lane: Lane) -> int:
+    """The lane's SLOTS in effect: channel calls at once."""
+    given = registry.places_of(lane)
+    return LANE_CONCURRENCY[lane] if given is None else given.concurrency
+
+
+def lane_batch(lane: Lane) -> int:
+    """The jobs one pass of the lane selects: the deploy's number -- and not
+    less than the places a profile gives the lane, or a pass would fill a
+    part of them and the rest stand empty for the poll's interval."""
+    batch = settings.lane_batch_size(lane)
+    given = registry.places_of(lane)
+    return batch if given is None else max(batch, given.jobs)
+
+
+def widened(lane: Lane) -> bool:
+    """Whether the profile gives the lane more places than comms' connections
+    do: a lane of models alone, whose calls hold none (app/profile/loader.py
+    _check_lane_bounds). A LETTER met in such a lane -- accepted under a
+    former profile -- goes apart from them, one at a time, one call at a time
+    (app/engine/processor.py LaneJobs): it holds a connection."""
+    return lane_jobs(lane) > LANE_JOBS[lane] and models_alone(lane.value)
 
 
 def delivery_portion(lane: Lane) -> int:
@@ -245,38 +236,62 @@ def delivery_portion(lane: Lane) -> int:
     round it is one round of calls -- but the slots are the lane's, not
     the job's (P5-L): the lane's other jobs in work call in the same
     slots, so a portion's calls may wait for theirs, at most a round for
-    each of the lane's places (LANE_JOBS). The rest of the job goes in
+    each of the lane's places (lane_jobs). The rest of the job goes in
     the lane's next passes, each its own attempt; an attempt whose
     portion was full wakes its own loop (app/worker.py), so there is no
     sleep between portions. The number is the slots, not one of its
     own: a round fills them once, and a larger portion would only
-    lengthen the transaction again.
+    lengthen the transaction again. In a widened lane -- comms' own number:
+    its slots are the models' (widened).
     """
-    return LANE_CONCURRENCY[lane]
+    return LANE_CONCURRENCY[lane] if widened(lane) else lane_concurrency(lane)
+
+
+def model_call_seconds(sets: int, audio: bool) -> float:
+    """The bound of one call to a model: LLM_DELIVER_TIMEOUT_SECONDS for each
+    set of its list, and the body's download once, before the first (P5-2)."""
+    seconds = float(settings.llm_deliver_timeout_seconds * sets)
+    return seconds + LLM_BODY_DOWNLOAD_TIMEOUT if audio else seconds
+
+
+def _longest_call(lane: Lane) -> float:
+    """The longest call of a `lane` job: the lane's deliver timeout, or a
+    model's of the longest list an llm type of the lane names -- taken
+    whether the llm channel is on or off, which only makes it longer. Read
+    off the installed profile: called after it."""
+    call = float(settings.lane_deliver_timeout(lane))
+    sets = longest_llm_list(lane.value)
+    return max(call, model_call_seconds(sets, audio=True)) if sets else call
 
 
 def attempt_hold(lane: Lane) -> float:
-    """The longest an attempt of a `lane` job holds its row: one round of
-    the lane's slots, whose calls may wait for those of the lane's other
-    jobs -- a round for each of its places (delivery_portion). One call
-    is the lane's deliver timeout, or a model's: LLM_DELIVER_TIMEOUT_SECONDS
-    for each set of the longest list an llm type of the lane names, and
-    the body's download once (_deliver_single) -- taken whether the llm
-    channel is on or off, which only makes it longer. Read off the
-    installed profile: called after it.
+    """The longest an attempt of a `lane` job holds its row: a letter's, whose
+    transaction is open through one round of the lane's slots, and whose
+    calls may wait for those of the lane's other jobs -- a round for each of
+    its places (delivery_portion). An attempt of a model's job holds its row
+    for no call (app/engine/processor.py THE CALL OF A MODEL), but where a
+    lane has both kinds a letter waits for a slot behind a model.
 
-    The worker's liveness bound is this and the database's part
-    (app/worker.py lane_step_bound); the database's limits are derived
-    from the longest of the lanes (longest_attempt_hold)."""
-    call = float(settings.lane_deliver_timeout(lane))
-    sets = longest_llm_list(lane.value)
-    if sets:
-        call = max(
-            call,
-            settings.llm_deliver_timeout_seconds * sets
-            + LLM_BODY_DOWNLOAD_TIMEOUT,
-        )
-    return LANE_JOBS[lane] * call
+    A lane of models alone has letters only of a former profile: their own
+    calls are counted, one round for each of comms' own places. One that
+    waits longer, behind the models of a lane not widened, outlasts whoever
+    waits for its row: 55P03, and the consumer's event is tried again.
+
+    The database's limits are derived from the longest of the lanes
+    (longest_attempt_hold)."""
+    if models_alone(lane.value):
+        return LANE_JOBS[lane] * float(settings.lane_deliver_timeout(lane))
+    return lane_jobs(lane) * _longest_call(lane)
+
+
+def longest_place(lane: Lane) -> float:
+    """The longest a place of `lane` may be taken -- what a pass waits for one
+    (app/worker.py lane_step_bound). A round of the slots for each place; in
+    a widened lane the longest call alone, the letters' round if that is
+    longer: no model waits there for a slot, there is one for each place."""
+    if widened(lane):
+        return max(_longest_call(lane), attempt_hold(lane))
+    return lane_jobs(lane) * _longest_call(lane)
 
 
 def longest_attempt_hold() -> float:
@@ -1637,7 +1652,8 @@ async def deliver_notification(
     notification: Notification,
     slots: asyncio.Semaphore | None = None,
 ) -> bool:
-    """Deliver pending deliveries for a notification via formatters --
+    """Deliver pending deliveries of a LETTER via formatters (a model's job:
+    take_model_call, ask_model, settle_model_call) --
     ONE PORTION of them (H7, delivery_portion): the due ones, in id
     order, at most one round of the lane's slots. Returns True when the
     portion was full, i.e. more of the job may be due: the caller wakes
@@ -1700,7 +1716,7 @@ async def deliver_notification(
     - Concurrent delivery via asyncio.gather in the lane's slots: the
       semaphore the lane's jobs in work share (`slots`, P5-L) -- or,
       for a caller attempting one job outside a lane's run, slots of its
-      own, of the lane's size (LANE_CONCURRENCY).
+      own, a portion's.
     - asyncio.wait_for with timeout per formatter call: the job's
       lane's (P4-3), around the call and not around the wait for a slot.
     - PermanentDeliveryError -> immediate FAILED with its FailureClass,
@@ -1753,8 +1769,7 @@ async def deliver_notification(
     if not deliveries:
         return False
 
-    # -- Batch load recipients for all pending deliveries. The llm
-    # delivery has none (P5-1): its job's call is loaded instead. --
+    # -- Batch load recipients for all pending deliveries --
     recipient_ids: set[UUID | None] = {d.recipient_id for d in deliveries}
     people: set[UUID] = {r for r in recipient_ids if r is not None}
     recipients_by_id: dict[UUID, Recipient] = {}
@@ -1763,15 +1778,11 @@ async def deliver_notification(
             select(Recipient).where(Recipient.id.in_(people)),
         )
         recipients_by_id = {r.id: r for r in recipient_result.scalars().all()}
-    # Without a recipient: the llm delivery, with its job's call, or the
-    # email of a job of the target "address" (A-3), with its letter.
-    call: LLMCall | None = None
+    # Without a recipient: the email of a job of the target "address" (A-3),
+    # with its letter. (A model's delivery has none either: take_model_call.)
     letter: AddressLetter | None = None
     if None in recipient_ids:
-        if is_llm_route(notification.channels):
-            call = await session.get(LLMCall, notification.id)
-        else:
-            letter = await _address_letter(session, notification)
+        letter = await _address_letter(session, notification)
     # The HTML of the letter's content (M-3): read once per pass, when the
     # pass has an email for a person -- the only delivery that sends it
     # (the target "address" never carries it).
@@ -1816,9 +1827,7 @@ async def deliver_notification(
         switched_now = await switched_off_channels(session, list(people))
 
     # -- Concurrent delivery via gather + the lane's slots (P4-1, P5-L) --
-    semaphore = slots or asyncio.Semaphore(
-        LANE_CONCURRENCY[Lane(notification.lane)],
-    )
+    semaphore = slots or asyncio.Semaphore(portion)
     tasks = []
 
     # The edits that come back from a wait for their message (TI-5): the
@@ -1863,19 +1872,6 @@ async def deliver_notification(
             )
             continue
 
-        # -- The llm delivery (P5-1): no recipient, so none of the gates
-        # below, which ask about a person. Its job's call carries the
-        # letter and the sets (ck_deliveries_recipient_by_channel: the
-        # llm delivery and the recipient-less one are the same). --
-        if delivery.recipient_id is None and call is not None:
-            assert call.letter is not None
-            tasks.append(
-                _deliver_single(
-                    semaphore, get_model_channel(), notification, delivery,
-                    None, call,
-                )
-            )
-            continue
         # -- The email of a job of the target "address" (A-3): no
         # recipient, so none of the gates below either -- the code of a
         # sign-in goes at any hour, to the address it was asked for. --
@@ -2022,133 +2018,150 @@ async def deliver_notification(
 
         # Apply results to delivery objects (sequential, session-safe).
         for delivery, outcome in results:
-            if outcome.superseded:
-                # An edit overtaken by a later one (TI-5): not a send.
-                delivery.status = DeliveryStatus.SUPERSEDED
-            elif outcome.busy:
-                # Another call is changing the edit's message (TI-5): no
-                # attempt spent. ONE wait, one row and one push, however
-                # many attempts find the message busy.
-                delivery.next_retry_at = datetime.now(UTC) + timedelta(
-                    seconds=(
-                        _EDIT_NEXT_WAIT_SECONDS if delivery.id in waited
-                        else _EDIT_FIRST_WAIT_SECONDS
-                    ),
-                )
-                delivery.wait_reason = WaitReason.MESSAGE_QUEUE
-                session.info[EDIT_ASKS_AGAIN_AT] = delivery.next_retry_at
-                if delivery.id in waited:
-                    continue
-            elif outcome.failure_class is not None:
-                delivery.status = DeliveryStatus.FAILED
-                delivery.failure_class = outcome.failure_class
-                delivery.error_message = outcome.error
-            elif outcome.retry_after is not None:
-                # -- Channel rate limit (429): defer, don't burn --
-                budget = settings.notification_max_rate_limit_deferrals
-                if delivery.rate_limit_deferrals < budget:
-                    delivery.rate_limit_deferrals += 1
-                    # CAP the honored server wait (Phase 2.3):
-                    # retry_after is UNTRUSTED channel output steering
-                    # our scheduler -- a pathological value (ms-vs-s
-                    # mixup, buggy server) must not park the delivery
-                    # for hours. The ceiling is a dedicated TRUST knob
-                    # (max_retry_after), deliberately generous so that
-                    # capping stays EXCEPTIONAL: capped=true below
-                    # means "the channel asked to wait longer than we
-                    # are willing to honor" -- overriding the very
-                    # server that rate-limits us is the road to bot
-                    # bans if it ever becomes routine. Pairs with
-                    # rate_limit_deferrals as a promotion signal for
-                    # the broadcast-hardening backlog. A LEGITIMATE
-                    # wait beyond the cap burns the deferral budget in
-                    # cap-sized bites and ends in an explicit FAILED
-                    # with full history -- better observability than
-                    # silently parking on a value we cannot verify.
-                    honored = min(
-                        outcome.retry_after,
-                        float(settings.notification_max_retry_after_seconds),
-                    )
-                    capped = outcome.retry_after > honored
-                    # Jitter on top (added AFTER the cap -- the jitter
-                    # is ours, not the server's): every delivery
-                    # deferred by one burst must NOT wake in the same
-                    # tick and 429 again (thundering herd).
-                    # PROPORTIONAL (Phase 3a item 7): a fixed 1-2s
-                    # spreads a 3s wait fine and a 3000s flood wait not
-                    # at all -- the spread must scale with the wait.
-                    # ONE-SIDED (fix D): uniform(0, max) never wakes a
-                    # delivery EARLIER than the server asked; the
-                    # effective ceiling is cap x (1 + max fraction) =
-                    # cap x 1.5 (documented on the cap knob in
-                    # app/core/config.py).
-                    delay = honored * (
-                        1.0 + random.uniform(
-                            0.0, _RATE_LIMIT_JITTER_MAX_FRACTION,
-                        )
-                    )
-                    next_retry_at = datetime.now(UTC) + timedelta(
-                        seconds=delay,
-                    )
-                    delivery.next_retry_at = next_retry_at
-                    delivery.wait_reason = WaitReason.PROVIDER_RATE_LIMIT
-                    # The provider's words go into the record on EVERY
-                    # deferral (F1.3), not only when the budget runs out:
-                    # "where did it tear" is answered by the row.
-                    delivery.error_message = outcome.error
-                    # Same causality flag as the quiet-hours gate: the
-                    # deferral pushes the delivery past expiry -> the
-                    # step-0 sweep will EXPIRE it, deliberately.
-                    beyond_expiry = (
-                        notification.expiry_at is not None
-                        and next_retry_at > notification.expiry_at
-                    )
-                    logger.info(
-                        "delivery_rate_limit_deferred",
-                        delivery_id=str(delivery.id),
-                        retry_after=outcome.retry_after,
-                        capped=capped,
-                        deferrals=delivery.rate_limit_deferrals,
-                        budget=budget,
-                        beyond_expiry=beyond_expiry,
-                    )
-                else:
-                    # Budget exhausted: this 429 degrades to a regular
-                    # transient failure -- the attempts budget takes
-                    # over, which is finite (no infinite deferral).
-                    logger.warning(
-                        "delivery_rate_limit_budget_exhausted",
-                        delivery_id=str(delivery.id),
-                        deferrals=delivery.rate_limit_deferrals,
-                        budget=budget,
-                    )
-                    _apply_transient_failure(notification, delivery, outcome.error)
-            elif outcome.success:
-                delivery.attempts += 1
-                delivery.status = DeliveryStatus.SENT
-                delivery.sent_at = datetime.now(UTC)
-                if outcome.in_app is not None:
-                    _keep_in_app_text(session, delivery, outcome.in_app)
-            elif outcome.repeatable and delivery.attempts == 0:
-                # An edit without an answer: its buttons may be on the
-                # screen, and their presses are dropped until it is answered
-                # (app/telegram/messages.py). No attempt spent (H1): the call
-                # and its repeat are one, and the budget of the type and its
-                # pauses begin after it.
-                delivery.error_message = outcome.error
-                delivery.next_retry_at = datetime.now(UTC) + timedelta(
-                    seconds=EDIT_AGAIN_SECONDS,
-                )
-                delivery.wait_reason = WaitReason.TRANSIENT_BACKOFF
-                session.info[EDIT_ASKS_AGAIN_AT] = delivery.next_retry_at
-            else:
-                _apply_transient_failure(notification, delivery, outcome.error)
-            journal.record_delivery(
-                session, notification, delivery, JournalStep.DELIVER,
+            _apply_outcome(
+                session, notification, delivery, outcome,
+                waited=delivery.id in waited,
             )
 
     await session.flush()
     return len(deliveries) == portion
+
+
+def _apply_outcome(
+    session: AsyncSession,
+    notification: Notification,
+    delivery: NotificationDelivery,
+    outcome: "_DeliveryOutcome",
+    *,
+    waited: bool = False,
+) -> None:
+    """Apply what a call came to to its delivery, with its journal row:
+    a letter's (deliver_notification) and a model's (settle_model_call).
+    `waited` -- an edit that came back from a wait for its message."""
+    if outcome.superseded:
+        # An edit overtaken by a later one (TI-5): not a send.
+        delivery.status = DeliveryStatus.SUPERSEDED
+    elif outcome.busy:
+        # Another call is changing the edit's message (TI-5): no
+        # attempt spent. ONE wait, one row and one push, however
+        # many attempts find the message busy.
+        delivery.next_retry_at = datetime.now(UTC) + timedelta(
+            seconds=(
+                _EDIT_NEXT_WAIT_SECONDS if waited
+                else _EDIT_FIRST_WAIT_SECONDS
+            ),
+        )
+        delivery.wait_reason = WaitReason.MESSAGE_QUEUE
+        session.info[EDIT_ASKS_AGAIN_AT] = delivery.next_retry_at
+        if waited:
+            return
+    elif outcome.failure_class is not None:
+        delivery.status = DeliveryStatus.FAILED
+        delivery.failure_class = outcome.failure_class
+        delivery.error_message = outcome.error
+    elif outcome.retry_after is not None:
+        # -- Channel rate limit (429): defer, don't burn --
+        budget = settings.notification_max_rate_limit_deferrals
+        if delivery.rate_limit_deferrals < budget:
+            delivery.rate_limit_deferrals += 1
+            # CAP the honored server wait (Phase 2.3):
+            # retry_after is UNTRUSTED channel output steering
+            # our scheduler -- a pathological value (ms-vs-s
+            # mixup, buggy server) must not park the delivery
+            # for hours. The ceiling is a dedicated TRUST knob
+            # (max_retry_after), deliberately generous so that
+            # capping stays EXCEPTIONAL: capped=true below
+            # means "the channel asked to wait longer than we
+            # are willing to honor" -- overriding the very
+            # server that rate-limits us is the road to bot
+            # bans if it ever becomes routine. Pairs with
+            # rate_limit_deferrals as a promotion signal for
+            # the broadcast-hardening backlog. A LEGITIMATE
+            # wait beyond the cap burns the deferral budget in
+            # cap-sized bites and ends in an explicit FAILED
+            # with full history -- better observability than
+            # silently parking on a value we cannot verify.
+            honored = min(
+                outcome.retry_after,
+                float(settings.notification_max_retry_after_seconds),
+            )
+            capped = outcome.retry_after > honored
+            # Jitter on top (added AFTER the cap -- the jitter
+            # is ours, not the server's): every delivery
+            # deferred by one burst must NOT wake in the same
+            # tick and 429 again (thundering herd).
+            # PROPORTIONAL (Phase 3a item 7): a fixed 1-2s
+            # spreads a 3s wait fine and a 3000s flood wait not
+            # at all -- the spread must scale with the wait.
+            # ONE-SIDED (fix D): uniform(0, max) never wakes a
+            # delivery EARLIER than the server asked; the
+            # effective ceiling is cap x (1 + max fraction) =
+            # cap x 1.5 (documented on the cap knob in
+            # app/core/config.py).
+            delay = honored * (
+                1.0 + random.uniform(
+                    0.0, _RATE_LIMIT_JITTER_MAX_FRACTION,
+                )
+            )
+            next_retry_at = datetime.now(UTC) + timedelta(
+                seconds=delay,
+            )
+            delivery.next_retry_at = next_retry_at
+            delivery.wait_reason = WaitReason.PROVIDER_RATE_LIMIT
+            # The provider's words go into the record on EVERY
+            # deferral (F1.3), not only when the budget runs out:
+            # "where did it tear" is answered by the row.
+            delivery.error_message = outcome.error
+            # Same causality flag as the quiet-hours gate: the
+            # deferral pushes the delivery past expiry -> the
+            # step-0 sweep will EXPIRE it, deliberately.
+            beyond_expiry = (
+                notification.expiry_at is not None
+                and next_retry_at > notification.expiry_at
+            )
+            logger.info(
+                "delivery_rate_limit_deferred",
+                delivery_id=str(delivery.id),
+                retry_after=outcome.retry_after,
+                capped=capped,
+                deferrals=delivery.rate_limit_deferrals,
+                budget=budget,
+                beyond_expiry=beyond_expiry,
+            )
+        else:
+            # Budget exhausted: this 429 degrades to a regular
+            # transient failure -- the attempts budget takes
+            # over, which is finite (no infinite deferral).
+            logger.warning(
+                "delivery_rate_limit_budget_exhausted",
+                delivery_id=str(delivery.id),
+                deferrals=delivery.rate_limit_deferrals,
+                budget=budget,
+            )
+            _apply_transient_failure(notification, delivery, outcome.error)
+    elif outcome.success:
+        delivery.attempts += 1
+        delivery.status = DeliveryStatus.SENT
+        delivery.sent_at = datetime.now(UTC)
+        if outcome.in_app is not None:
+            _keep_in_app_text(session, delivery, outcome.in_app)
+    elif outcome.repeatable and delivery.attempts == 0:
+        # An edit without an answer: its buttons may be on the
+        # screen, and their presses are dropped until it is answered
+        # (app/telegram/messages.py). No attempt spent (H1): the call
+        # and its repeat are one, and the budget of the type and its
+        # pauses begin after it.
+        delivery.error_message = outcome.error
+        delivery.next_retry_at = datetime.now(UTC) + timedelta(
+            seconds=EDIT_AGAIN_SECONDS,
+        )
+        delivery.wait_reason = WaitReason.TRANSIENT_BACKOFF
+        session.info[EDIT_ASKS_AGAIN_AT] = delivery.next_retry_at
+    else:
+        _apply_transient_failure(notification, delivery, outcome.error)
+    journal.record_delivery(
+        session, notification, delivery, JournalStep.DELIVER,
+    )
 
 
 def _keep_in_app_text(
@@ -2324,7 +2337,7 @@ _NO_EDIT = {
 
 
 async def _deliver_single(
-    semaphore: asyncio.Semaphore,
+    semaphore: AbstractAsyncContextManager[Any],
     formatter: ChannelFormatter | ModelChannel,
     notification: Notification,
     delivery: NotificationDelivery,
@@ -2333,6 +2346,7 @@ async def _deliver_single(
     *,
     content_html: str | None = None,
     file: InboundFile | None = None,
+    answers: AbstractAsyncContextManager[Any] | None = None,
 ) -> tuple[NotificationDelivery, _DeliveryOutcome]:
     """Deliver a single notification with concurrency control.
 
@@ -2343,12 +2357,14 @@ async def _deliver_single(
     -- a delivery is SENT only with its answer stored. Its bound is the
     channel's own, LLM_DELIVER_TIMEOUT_SECONDS for each set of the job's
     list: the lanes' 30 is email's and telegram's, and a model writes for
-    longer (app/core/channels.py own_deliver_timeout).
+    longer (app/core/channels.py own_deliver_timeout). It is called with no
+    session open and its slot already taken (ask_model); `answers` bounds how
+    many answers are written at once.
 
     KNOWN CEILING (acknowledged by design -- P5-1, P5-L, the places of a
     lane):
       1. Mechanics: an llm call holds one of its lane's places
-         (LANE_JOBS) and one of its slots for up to
+         (lane_jobs) and one of its slots for up to
          LLM_DELIVER_TIMEOUT_SECONDS for each set of its list. The
          lane's other jobs go on in the rest -- until as many model
          calls as the lane has places are in work at once: then every
@@ -2364,8 +2380,8 @@ async def _deliver_single(
          `oldest_ready_seconds` of that lane (GET /api/v1/lanes/depth)
          above its poll interval.
       5. Agreed fix: the product moves its llm types to a lane without
-         types for people and with more than one place
-         (deploy/INTEGRATION.md).
+         types for people and with more than one place, and gives that
+         lane the places it needs (RS1, types.yaml `lanes`).
       6. Rejected: refusing a lane that mixes the two at startup (a red
          start on a valid profile; the choice of lane is the product's);
          raising the lanes' timeouts to the model's (the interactive
@@ -2374,7 +2390,7 @@ async def _deliver_single(
          lane kept apart for llm calls (a decision by the job's kind
          inside a lane's run -- the lane is the product's one word on
          that, spec §8.3); more places than slots (a place beyond the
-         slots holds a connection waiting for one).
+         slots only waits for one).
 
     Runs formatter.deliver() under semaphore with the timeout of the
     job's lane (P4-3, spec §8.5) -- inside the slot, so a call waiting
@@ -2417,11 +2433,7 @@ async def _deliver_single(
     if call is None:
         timeout = settings.lane_deliver_timeout(Lane(notification.lane))
     else:
-        timeout = float(settings.llm_deliver_timeout_seconds * len(call.sets))
-        if call.audio is not None:
-            # The body is fetched once per attempt, before the first set
-            # (P5-2): its own bound, added once.
-            timeout += LLM_BODY_DOWNLOAD_TIMEOUT
+        timeout = model_call_seconds(len(call.sets), call.audio is not None)
     async with semaphore:
         if "edit_of" in telegram:
             assert isinstance(recipient, Recipient)
@@ -2600,6 +2612,7 @@ async def _deliver_single(
                 taken=notification.telegram if outcome.success else None,
                 unanswered=outcome.unanswered,
             ),
+            turn=answers,
         )
         if llm_answer is not None and not stored:
             # The model answered and the answer could not be kept: not a
@@ -2609,6 +2622,136 @@ async def _deliver_single(
                 "stored (journal_channel_answer_error in the log)",
             )
         return delivery, outcome
+
+
+# -----------------------------------------------------------------------------
+# A model's job in its three steps (RS1) -- app/engine/processor.py THE CALL
+# OF A MODEL runs them
+# -----------------------------------------------------------------------------
+
+# How much longer than the call's own bound its lease is: the answer's write,
+# and the wait for a turn before it and before the outcome's. A call never
+# outlives its lease -- it is cut at its bound.
+MODEL_LEASE_MARGIN_SECONDS = 30.0
+
+
+@dataclass(frozen=True)
+class ModelCall:
+    """A model's job taken: what is asked, and the lease it is held by --
+    notifications.attempt_until as this attempt wrote it."""
+
+    notification: Notification
+    delivery: NotificationDelivery
+    call: LLMCall
+    lease: datetime
+
+
+async def take_model_call(
+    session: AsyncSession, notification: Notification,
+) -> ModelCall | None:
+    """Take a resolved model's job into its call: the lease is written, the
+    caller commits. None -- a model answered already, in an attempt that did
+    not get to its outcome: the delivery is closed SENT from the journal and
+    nobody is asked. The caller holds the job's row, ready."""
+    delivery = (await session.execute(
+        select(NotificationDelivery).where(
+            NotificationDelivery.notification_id == notification.id,
+        )
+    )).scalar_one()
+    accepted = await journal.accepted_answers(session, [notification.id])
+    accepted_at = accepted.get((notification.id, None, delivery.channel))
+    if accepted_at is not None:
+        _close_accepted(delivery, accepted_at)
+        journal.record_delivery(
+            session, notification, delivery, JournalStep.DELIVER,
+        )
+        logger.info(
+            "delivery_closed_from_journal",
+            delivery_id=str(delivery.id),
+            accepted_at=accepted_at.isoformat(),
+        )
+        return None
+    delivery.next_retry_at = None
+    delivery.wait_reason = None
+    call = await session.get_one(LLMCall, notification.id)
+    lease = await session.scalar(
+        update(Notification)
+        .where(Notification.id == notification.id)
+        .values(attempt_until=func.clock_timestamp() + timedelta(
+            seconds=model_call_seconds(len(call.sets), call.audio is not None)
+            + MODEL_LEASE_MARGIN_SECONDS,
+        ))
+        .returning(Notification.attempt_until)
+        .execution_options(synchronize_session=False)
+    )
+    assert lease is not None
+    return ModelCall(notification, delivery, call, lease)
+
+
+async def ask_model(
+    taken: ModelCall, answers: AbstractAsyncContextManager[Any],
+) -> _DeliveryOutcome:
+    """The call, with no session open: the caller holds a slot of the lane.
+    What the model answered is committed on its own before this returns
+    (journal.record_channel_answer), in a turn of `answers`."""
+    _, outcome = await _deliver_single(
+        nullcontext(), get_model_channel(), taken.notification, taken.delivery,
+        None, taken.call, answers=answers,
+    )
+    return outcome
+
+
+async def settle_model_call(
+    session: AsyncSession, taken: ModelCall, outcome: _DeliveryOutcome,
+) -> Notification | None:
+    """The outcome of the call onto its delivery, the lease given back; the
+    caller folds the job and commits. None -- the lease is no longer this
+    attempt's: it ran out, and another attempt or a close has the job.
+    Nothing is written then; what the model answered is in the journal."""
+    notification = (await session.execute(
+        select(Notification)
+        .where(
+            Notification.id == taken.notification.id,
+            Notification.attempt_until == taken.lease,
+        )
+        .with_for_update(key_share=True)
+    )).scalar_one_or_none()
+    if notification is None:
+        logger.warning(
+            "model_call_settled_late",
+            notification_id=str(taken.notification.id),
+        )
+        return None
+    notification.attempt_until = None
+    delivery = await session.get_one(NotificationDelivery, taken.delivery.id)
+    _apply_outcome(session, notification, delivery, outcome)
+    await session.flush()
+    return notification
+
+
+async def give_back_model_call(
+    session: AsyncSession, notification_id: UUID, lease: datetime,
+) -> None:
+    """The call was cut short: the job is ready again at once -- unless the
+    lease is no longer this one's. The caller commits."""
+    await session.execute(
+        update(Notification)
+        .where(
+            Notification.id == notification_id,
+            Notification.attempt_until == lease,
+        )
+        .values(attempt_until=None)
+        .execution_options(synchronize_session=False)
+    )
+
+
+def in_no_call() -> ColumnElement[bool]:
+    """A job no attempt has in its call to a model: no lease, or one that ran
+    out -- its attempt died. By the clock of the database, which wrote it."""
+    return or_(
+        Notification.attempt_until.is_(None),
+        Notification.attempt_until <= func.now(),
+    )
 
 
 def _answer_row(call: LLMCall, reply: LLMReply) -> LLMAnswer:
@@ -2666,7 +2809,10 @@ def _answer_row(call: LLMCall, reply: LLMReply) -> LLMAnswer:
 # what was sent stays sent, what is still waiting is closed -- and a
 # waiting delivery the channel already accepted is closed SENT, not
 # with the closing outcome (journal.accepted_answers), because the
-# letter went out.
+# letter went out. A MODEL'S JOB (RS1) is held through its call by a
+# lease, not by a row: expiry passes it by, cancellation waits for the
+# lease (close_notifications), and forgetting never meets it -- its
+# delivery has no recipient.
 #
 # THE ORDER OF ROW LOCKS (H7): a path that locks MORE THAN ONE job row
 # locks them in ascending id -- ORDER BY notifications.id under the FOR
@@ -2811,6 +2957,8 @@ async def rollup_notification(
     if verdict is None:
         return
     notification.status = verdict
+    # A lease that ran out: its attempt died in the call (RS1).
+    notification.attempt_until = None
     journal.record_job(session, notification, step)
     await forget_letters(session, notification)
     await session.flush()
@@ -3119,6 +3267,7 @@ async def close_notifications(
     outcome: NotificationStatus,
     *,
     limit: int | None = None,
+    after_calls: bool = True,
 ) -> int:
     """Expire or cancel every ACTIVE job matching `condition` -- or, with
     `limit`, the first `limit` of them in id order: ONE PORTION, for a
@@ -3135,22 +3284,43 @@ async def close_notifications(
     and the lock is WAITED for: an attempt in flight finishes first --
     in ascending id (THE ORDER OF ROW LOCKS).
 
+    AN ATTEMPT IN ITS CALL TO A MODEL holds no row (RS1): it is waited for by
+    its lease, no row locked meanwhile -- the call writes its outcome onto
+    the job --, and the jobs are locked once none of them is in a call. A
+    call that began between the two gives the locks back and is waited for
+    too. `after_calls` False: the caller's `condition` leaves such jobs out
+    (in_no_call), and nothing is waited for -- the expiry sweep, which finds
+    them at its next pass.
+
     Returns the number of jobs closed.
     """
     delivery_outcome = _CLOSING[outcome]
     step = _CLOSING_STEP[outcome]
-    # The lock below waits for an attempt in flight: as long as its hold.
-    await wait_for_attempts(session)
+    active = and_(condition, Notification.status.in_(ACTIVE_STATUSES))
     stmt = (
         select(Notification)
-        .where(condition, Notification.status.in_(ACTIVE_STATUSES))
+        .where(active)
         .order_by(Notification.id)
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if limit is not None:
         stmt = stmt.limit(limit)
-    rows = await session.execute(stmt)
-    notifications = list(rows.scalars().all())
+    while True:
+        if after_calls:
+            await _calls_ended(session, active)
+        # The lock below waits for an attempt in flight: as long as its hold.
+        await wait_for_attempts(session)
+        if not after_calls:
+            notifications = list((await session.execute(stmt)).scalars().all())
+            break
+        # In a SAVEPOINT: rolled back to, it gives the row locks back.
+        locks = await session.begin_nested()
+        notifications = list((await session.execute(stmt)).scalars().all())
+        if await _longest_lease(session, active) is None:
+            await locks.commit()
+            break
+        await locks.rollback()
     for notification in notifications:
         if notification.status == NotificationStatus.PENDING:
             # Not resolved: no deliveries exist to carry the outcome.
@@ -3164,6 +3334,43 @@ async def close_notifications(
         await rollup_notification(session, notification, step)
     await session.flush()
     return len(notifications)
+
+
+# How often a close asks whether a call to a model has ended.
+_CALL_POLL_SECONDS = 0.25
+
+
+async def _longest_lease(
+    session: AsyncSession, condition: ColumnElement[bool],
+) -> float | None:
+    """The seconds left of the longest lease among the jobs of `condition` in
+    a call to a model; None -- none of them is in one."""
+    left: float | None = await session.scalar(select(func.max(
+        func.extract(
+            "epoch", Notification.attempt_until - func.clock_timestamp(),
+        ),
+    )).where(condition, Notification.attempt_until > func.clock_timestamp()))
+    return None if left is None else float(left)
+
+
+async def _calls_ended(
+    session: AsyncSession, condition: ColumnElement[bool],
+) -> None:
+    """Wait until no job of `condition` is in a call to a model, holding no
+    row. A lease ends by itself, so the first look says how long this may
+    take; past it -- the jobs were asked again and again meanwhile --
+    LockHeldError: nothing was closed, and the consumer tries again. Each
+    look is a step of the watched loop (app/core/liveness.py)."""
+    left = await _longest_lease(session, condition)
+    if left is None:
+        return
+    over = time.monotonic() + left + MODEL_LEASE_MARGIN_SECONDS
+    while left is not None:
+        if time.monotonic() > over:
+            raise LockHeldError("the job is asked of a model again and again")
+        liveness.step()
+        await asyncio.sleep(_CALL_POLL_SECONDS)
+        left = await _longest_lease(session, condition)
 
 
 async def close_waiting_deliveries(

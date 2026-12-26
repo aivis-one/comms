@@ -118,15 +118,16 @@ class Pool:
 # tests/test_connection_budget.py holds the sum against the compose
 # file, the uvicorn --workers count included.
 #   worker 10 + 30 -- its lanes' slots each hold a journal session while
-#       they call (app/engine/service.py LANE_CONCURRENCY), each of its
+#       they call (app/core/lanes.py LANE_CONCURRENCY), each of its
 #       lanes' places holds an attempt's session or a pass's selection
 #       (LANE_JOBS, P5-L), the maintenance loop holds one, the poll of the
 #       bot's updates one (TI-1), the copies of people's files three
 #       (TI-3), the changes of sent messages one (TI-4):
 #       25 + 9 + 1 + 1 + 3 + 1, the whole of it at once
-#       (tests/test_lanes.py). Its wake listener holds one more, on its own
-#       engine outside this pool
-#       (app/engine/wake.py).
+#       (tests/test_lanes.py). A profile that gives its lanes other numbers
+#       (RS1) stays within them: app/profile/loader.py _check_lane_bounds.
+#       Its wake listener holds one more, on its own engine outside this
+#       pool (app/engine/wake.py).
 #   api 10 + 10, per uvicorn worker -- one session per request.
 #   consumer 5 + 5 -- one event at a time in one session, and the push
 #       relay beside it, one session at a time (app/transport): two.
@@ -176,7 +177,8 @@ PROBE_CONNECTIONS = 1
 # loudly; the session ended and the client's timeout are.
 #
 # THE ATTEMPT'S HOLD. An attempt holds its job's row through the
-# channel's call (app/engine/processor.py, THE LOCK RULE): its
+# channel's call (app/engine/processor.py, THE LOCK RULE) -- but for a
+# model's, held by a lease (THE CALL OF A MODEL there): its
 # transaction sits idle that long, and whoever waits for the row
 # (wait_for_attempts) waits that long. How long is the attempt's, set by
 # each entry point after its profile (set_attempt_hold,

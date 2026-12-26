@@ -90,7 +90,8 @@
 #
 # HOW MANY WAIT AT ONCE: no more than there are messages in a call -- in each
 # worker process one removal and an edit in each place of its lanes
-# (LANE_JOBS), ten in a process with every lane, and after a crash the same
+# (app/engine/service.py lane_jobs), ten in a process with every lane by
+# comms' own numbers, and after a crash the same
 # number for the rest of their leases. Each asks once a second. Edits that are
 # ready are letters like any other; a letter behind a queue of them waits for
 # one batch, not for all (app/engine/processor.py process_lane, THE LETTERS

@@ -506,6 +506,9 @@ MIGRATION_OWNED_CHECKS = frozenset({
     # or not at all; a gate stands only behind a recorded one (T12).
     "ck_notifications_pipeline",
     "ck_notifications_pipeline_gate",
+    # Only a job being processed is in a call to a model (RS1, migration
+    # 0069): an outcome takes the lease with it.
+    "ck_notifications_attempt_until",
     # The journal (P2-1, migration 0017): a row's shape follows its
     # subject; a wait has both its reason and its time or neither; the
     # provider's words only on a channel row and never blank; no blank

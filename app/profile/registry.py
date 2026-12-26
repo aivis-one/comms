@@ -44,6 +44,7 @@ from typing import Any
 
 import structlog
 
+from app.core.lanes import Lane, LanePlaces
 from app.profile.oauth import OAuthDoor
 
 logger = structlog.get_logger()
@@ -174,6 +175,8 @@ class ProfileRegistry:
         # The door of the AI clients (O-2): the rights and roles, the texts
         # of the page, its frame -- None, no door (app/profile/oauth.py).
         self._oauth: OAuthDoor | None = None
+        # What the profile gives its lanes (RS1): the lanes it names alone.
+        self._lanes: dict[Lane, LanePlaces] = {}
 
     # -- Types --
 
@@ -250,6 +253,16 @@ class ProfileRegistry:
                 f"{', '.join(sorted(record.fields))}"
             )
         return record.fields[field]
+
+    # -- Lanes (RS1) --
+
+    def register_lanes(self, lanes: Mapping[Lane, LanePlaces]) -> None:
+        """What the profile's section `lanes` gives, in place of the last."""
+        self._lanes = dict(lanes)
+
+    def places_of(self, lane: Lane) -> LanePlaces | None:
+        """What the profile gives `lane`; None -- comms' own numbers."""
+        return self._lanes.get(lane)
 
     # -- Templates --
 
@@ -369,6 +382,7 @@ class ProfileRegistry:
         self._frame = None
         self._frame_strings.clear()
         self._oauth = None
+        self._lanes.clear()
         logger.info("profile_registry_reset")
 
 

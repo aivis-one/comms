@@ -42,7 +42,8 @@
 
 import asyncio
 import contextlib
-from collections.abc import Iterable
+from collections.abc import Coroutine, Iterable
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -379,6 +380,7 @@ async def record_channel_answer(
     llm_answer: LLMAnswer | None = None,
     message: TelegramMessage | None = None,
     edit: EditEnd | None = None,
+    turn: AbstractAsyncContextManager[Any] | None = None,
 ) -> bool:
     """Write one channel answer in its OWN transaction, now. Returns
     whether it committed.
@@ -406,7 +408,14 @@ async def record_channel_answer(
     job. The insert's foreign key takes FOR KEY SHARE on that row,
     which FOR NO KEY UPDATE -- the attempt's lock -- does not block
     (app/engine/processor.py, the lock rule); under FOR UPDATE this
-    session would wait for the attempt and the attempt for it.
+    session would wait for the attempt and the attempt for it. An attempt
+    in its call to a model holds no row (RS1): its lease does, and nobody
+    locks a job under a live one.
+
+    `turn`: held while the row is written -- a lane of many models writes a
+    few answers at a time, however many come at once (app/engine/processor.py
+    LaneJobs.answers). Waited for inside the write, so a stop does not cut
+    the wait either.
 
     THE MODEL'S ANSWER GOES IN THE SAME TRANSACTION (P5-1): `llm_answer`
     is inserted beside the `accepted` row, so the two are one fact -- a
@@ -472,13 +481,28 @@ async def record_channel_answer(
         template_unresolved=list(answer.template_unresolved) or None,
     )
     write = asyncio.ensure_future(
-        _write_channel_answer(row, llm_answer, message, edit, names),
+        _in_turn(turn, _write_channel_answer(
+            row, llm_answer, message, edit, names,
+        )),
     )
     try:
         return await asyncio.shield(write)
     except asyncio.CancelledError:
         await _finish_through_a_stop(write, names)
         raise
+
+
+async def _in_turn(
+    turn: AbstractAsyncContextManager[Any] | None,
+    write: Coroutine[Any, Any, bool],
+) -> bool:
+    """The write, in its turn. A stop that cuts the wait closes the write it
+    never began."""
+    try:
+        async with turn or contextlib.nullcontext():
+            return await write
+    finally:
+        write.close()
 
 
 async def _write_channel_answer(

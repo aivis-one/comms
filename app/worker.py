@@ -122,10 +122,11 @@ from app.engine.processor import (
     process_lane,
 )
 from app.engine.service import (
-    LANE_CONCURRENCY,
-    LANE_JOBS,
-    attempt_hold,
+    lane_batch,
+    lane_concurrency,
+    lane_jobs,
     longest_attempt_hold,
+    longest_place,
 )
 from app.engine.wake import listen_for_wakes
 from app.engine.worker import run_engine_maintenance
@@ -279,7 +280,7 @@ def reset_session_purge_gate() -> None:
 # its codes).
 # Counted
 # with the lanes' against the pool (app/engine/service.py
-# LANE_CONCURRENCY, LANE_JOBS; tests/test_lanes.py holds the sum).
+# lane_concurrency, lane_jobs; tests/test_lanes.py holds the sum).
 MAINTENANCE_SESSIONS = 1
 
 # Sessions the poll of the bot's updates holds at once (TI-1): one, while it
@@ -607,12 +608,11 @@ def _say_behind(
 
 def lane_step_bound(lane: Lane) -> float:
     """The longest a loop of `lane` may wait between two steps (LIVENESS,
-    the header): an attempt's hold of its job's row
-    (app/engine/service.py attempt_hold -- its places' attempts, one
-    after another, each its longest call) and the database around it,
+    the header): the longest its places may all be taken
+    (app/engine/service.py longest_place) and the database around it,
     liveness.STEP_MARGIN_SECONDS.
     """
-    return attempt_hold(lane) + liveness.STEP_MARGIN_SECONDS
+    return longest_place(lane) + liveness.STEP_MARGIN_SECONDS
 
 
 def _step_bound(log_fields: dict[str, str]) -> tuple[str, float]:
@@ -724,9 +724,9 @@ async def run_worker_loop() -> None:
         lanes=[lane.value for lane in lanes],
         lane_budgets={
             lane.value: {
-                "batch_size": settings.lane_batch_size(lane),
-                "jobs": LANE_JOBS[lane],
-                "concurrency": LANE_CONCURRENCY[lane],
+                "batch_size": lane_batch(lane),
+                "jobs": lane_jobs(lane),
+                "concurrency": lane_concurrency(lane),
                 "deliver_timeout": settings.lane_deliver_timeout(lane),
             }
             for lane in lanes
@@ -779,7 +779,7 @@ async def run_worker_loop() -> None:
         # types for people of the same lane wait behind them. A lawful
         # profile, so it starts; loud, one line per lane. KNOWN CEILING
         # (the places of a lane) on app/engine/service.py _deliver_single.
-        jobs = LANE_JOBS[Lane(mix.lane)]
+        jobs = lane_jobs(Lane(mix.lane))
         logger.warning(
             "lane_mixes_llm",
             lane=mix.lane,

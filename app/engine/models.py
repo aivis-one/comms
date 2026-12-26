@@ -227,7 +227,7 @@ class Notification(UUIDMixin, Base):
     # (app/engine/processor.py process_lane) -- each lane selects only
     # its own jobs, by ix_notifications_lane_status_scheduled -- and by
     # the delivery concurrency of its lane (app/engine/service.py
-    # LANE_CONCURRENCY). The CHECK ck_notifications_lane is in
+    # lane_concurrency). The CHECK ck_notifications_lane is in
     # migration 0024. Width 16: the longest value, "interactive", is 11.
     lane: Mapped[str] = mapped_column(
         String(16),
@@ -330,6 +330,16 @@ class Notification(UUIDMixin, Base):
     # The gate: until then the row is not selected, so a failing job
     # neither starves the healthy ones nor is starved by them.
     pipeline_retry_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    # Until when an attempt has the job in its call to a model, by the
+    # database's clock (RS1, migration 0069): the lease that keeps a second
+    # attempt off while no transaction is open -- app/engine/processor.py THE
+    # CALL OF A MODEL. NULL -- in no such call. Its value is the attempt's
+    # own: the one whose value stands writes the outcome. Only a `processing`
+    # job has one (CHECK ck_notifications_attempt_until).
+    attempt_until: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
         nullable=True,
     )

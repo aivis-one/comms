@@ -233,7 +233,7 @@ from app.core.constants import (
 )
 from app.core.contract import ContractError
 from app.core.exceptions import ProfileError
-from app.core.lanes import Lane
+from app.core.lanes import LANE_CONCURRENCY, LANE_JOBS, Lane, LanePlaces
 from app.core.languages import chain
 from app.core.profile_contract import (
     LLM_KIND_FIELDS,
@@ -315,10 +315,12 @@ _TYPES_DOC = profile_def("typesFile")
 SCHEMA_VERSION: int = _TYPES_DOC["properties"]["version"]["const"]
 
 # Top-level keys of types.yaml besides the x- namespace, in the file's
-# order: `types`, `version` and `oauth` (O-2, optional: the rights and
-# roles of the AI clients' door).
+# order: `types`, `version`, `oauth` (O-2, optional: the rights and
+# roles of the AI clients' door) and `lanes` (RS1, optional: the places of
+# the lanes).
 _VERSION_KEY = "version"
 _TYPES_KEY = "types"
+_LANES_KEY = "lanes"
 _TOP_LEVEL_KEYS: tuple[str, ...] = tuple(_TYPES_DOC["properties"])
 
 # Reserved extension namespace: tolerated, fenced, dropped.
@@ -366,6 +368,14 @@ TEMPLATE_CHANNELS: tuple[str, ...] = names(
 # (notifications.lane), and the worker selects by it.
 LANES: tuple[str, ...] = names(record_field("lane"), "enum")
 _DEFAULT_LANE: str = record_field("lane")["default"]
+
+# What a lane may have in a worker process (RS1, _parse_lanes): the fields of
+# its record, and the three bounds over the lanes together.
+_LANE_FIELDS: dict[str, Any] = profile_def("lanePlaces")["properties"]
+_LANES_DOC = profile_def("lanesSection")
+MAX_MODEL_JOBS: int = number(_LANES_DOC, "x-maxModelJobs")
+MAX_LANE_SESSIONS: int = number(_LANES_DOC, "x-maxSessions")
+MAX_LANE_AUDIO_BYTES: int = number(_LANES_DOC, "x-maxAudioBytes")
 
 # What to push to the product (spec §7.4): one of three declarations --
 # the outcome only, the outcome and deferrals, or nothing. A closed
@@ -1420,6 +1430,8 @@ class Profile:
     oauth: OAuthGrants | None = None
     oauth_texts: dict[str, OAuthTexts] = field(default_factory=dict)
     oauth_page: str | None = None
+    # The lanes types.yaml `lanes` names, with what they have (RS1).
+    lanes: dict[Lane, LanePlaces] = field(default_factory=dict)
 
 
 def parse_profile(
@@ -1465,6 +1477,9 @@ def _checked(
             _check_llm_set_routes(types, llm_set_names, violations)
 
     declared = types or {}
+    lanes = _parse_lanes(body, violations)
+    if types is not None:
+        _check_lane_bounds(lanes, types, violations)
     if FRAME_KEY in declared:
         violations.append(Violation(
             _TYPES_FILE, FRAME_KEY, "",
@@ -1529,7 +1544,154 @@ def _checked(
         oauth=grants,
         oauth_texts=texts.oauth_texts,
         oauth_page=raw.oauth_page,
+        lanes=lanes,
     ), violations
+
+
+def _parse_lanes(
+    body: dict[Any, Any], violations: list[Violation],
+) -> dict[Lane, LanePlaces]:
+    """The section `lanes` of types.yaml (RS1): the lanes it names with their
+    places and slots, a broken one left out and named. None and an empty
+    section name no lane."""
+    section = body.get(_LANES_KEY)
+    if section is None:
+        return {}
+
+    def wrong(lane: Any, problem: str) -> None:
+        violations.append(Violation(
+            _TYPES_FILE, _LANES_KEY, cut_key(str(lane)), problem,
+        ))
+
+    if not isinstance(section, dict):
+        wrong("", f"`{_LANES_KEY}` must be a mapping {{lane: {{jobs: ...}}}}, "
+                  f"got {_describe(section)}")
+        return {}
+    lanes: dict[Lane, LanePlaces] = {}
+    for key, given in section.items():
+        if key not in LANES:
+            wrong(key, f"{_LANES_KEY}: {cut_key(repr(key))} is not a lane; the lanes: "
+                       f"{', '.join(LANES)}")
+            continue
+        where = f"{_LANES_KEY}.{key}"
+        if not isinstance(given, dict):
+            wrong(key, f"{where} must be a mapping {{jobs: ...}}, got "
+                       f"{_describe(given)}")
+            continue
+        found = len(violations)
+        for name in given:
+            if name not in _LANE_FIELDS:
+                wrong(key, f"{where}: unknown field {cut_key(repr(name))}; expected "
+                           f"only: {', '.join(_LANE_FIELDS)}")
+        if "jobs" not in given:
+            wrong(key, f"{where}: no `jobs` -- how many jobs the lane attempts at once")
+        for name, node in _LANE_FIELDS.items():
+            if name in given:
+                complaint = _int_in_range(node["minimum"], node["maximum"])(given[name])
+                if complaint is not None:
+                    wrong(key, f"{where}.{name}: {complaint}")
+        if len(violations) > found:
+            continue
+        jobs = given["jobs"]
+        concurrency = given.get("concurrency", max(jobs, LANE_CONCURRENCY[Lane(key)]))
+        if concurrency < jobs:
+            wrong(key, f"{where}: concurrency {concurrency} is less than jobs {jobs} "
+                       f"-- a job past the calls at once only waits for one")
+            continue
+        lanes[Lane(key)] = LanePlaces(jobs, concurrency)
+    return lanes
+
+
+def _check_lane_bounds(
+    lanes: Mapping[Lane, LanePlaces],
+    types: Mapping[str, TypeRecord],
+    violations: list[Violation],
+) -> None:
+    """What the named lanes may have (RS1), by their types; refused past it,
+    never cut down.
+
+    A lane of models alone: a call to a model holds no connection
+    (app/engine/processor.py THE CALL OF A MODEL), so its places are bounded
+    by the calls themselves -- MAX_MODEL_JOBS over all such lanes, under the
+    100 connections httpx keeps for a client. Any other lane: a letter's
+    attempt holds one for its place and one for each of its slots, and the
+    lanes together have MAX_LANE_SESSIONS of the worker's pool
+    (app/core/lanes.py); a lane of models alone is counted there by comms'
+    own numbers, which bound its short transactions. And the audio bodies the
+    named lanes may hold in memory at once: about three times their bytes, as
+    they came, encoded and in the request (measured: 40 of 2 MiB -- 250 MB,
+    of 20 MiB -- 2.5 GB)."""
+    if not lanes:
+        return
+    models: dict[Lane, list[TypeRecord]] = {lane: [] for lane in Lane}
+    others: dict[Lane, list[str]] = {lane: [] for lane in Lane}
+    for key in sorted(types):
+        record = types[key]
+        lane = Lane(record.value("lane"))
+        if is_llm_route(record.value("channels")):
+            models[lane].append(record)
+        else:
+            others[lane].append(key)
+    alone = [lane for lane in Lane if models[lane] and not others[lane]]
+
+    def refuse(lane: Lane, problem: str) -> None:
+        violations.append(Violation(
+            _TYPES_FILE, _LANES_KEY, lane.value,
+            f"{_LANES_KEY}.{lane.value}: {problem}",
+        ))
+
+    asked = {
+        lane: lanes.get(lane, LanePlaces(LANE_JOBS[lane], LANE_CONCURRENCY[lane]))
+        for lane in Lane
+    }
+    jobs = sum(asked[lane].jobs for lane in alone)
+    sessions = sum(
+        LANE_JOBS[lane] + LANE_CONCURRENCY[lane] if lane in alone
+        else asked[lane].jobs + asked[lane].concurrency
+        for lane in Lane
+    )
+    audio = {
+        lane: asked[lane].jobs * max(r.value("max_audio_bytes") for r in models[lane])
+        for lane in lanes if models[lane]
+    }
+    for lane, places in lanes.items():
+        if lane in alone:
+            if jobs > MAX_MODEL_JOBS:
+                refuse(lane, (
+                    f"jobs {places.jobs} -- the lanes of models alone "
+                    f"({', '.join(alone)}) come to {jobs} calls at once, and a "
+                    f"worker makes at most {MAX_MODEL_JOBS}"
+                ))
+        elif sessions > MAX_LANE_SESSIONS:
+            people = (
+                f"its types for people ({_a_few(others[lane])}) hold a connection of "
+                f"the database for each job and each call"
+                if others[lane] else
+                "a lane with no type of a model holds a connection of the database "
+                "for each job and each call"
+            )
+            refuse(lane, (
+                f"jobs {places.jobs}, concurrency {places.concurrency} -- {people}, "
+                f"and the lanes come to {sessions} of the {MAX_LANE_SESSIONS} a "
+                f"worker has for them"
+                + (
+                    "; give the types of a model a lane without types for people"
+                    if models[lane] else ""
+                )
+            ))
+        if lane in audio and sum(audio.values()) > MAX_LANE_AUDIO_BYTES:
+            refuse(lane, (
+                f"jobs {places.jobs} -- with the audio bodies its types take "
+                f"(max_audio_bytes) the named lanes hold up to "
+                f"{sum(audio.values())} bytes at once, and a worker holds at most "
+                f"{MAX_LANE_AUDIO_BYTES}"
+            ))
+
+
+def _a_few(keys: list[str]) -> str:
+    """The first type keys of a list, and how many more there are."""
+    shown = ", ".join(cut_key(key) for key in keys[:3])
+    return shown if len(keys) <= 3 else f"{shown} and {len(keys) - 3} more"
 
 
 def _parse_grants(
@@ -2872,7 +3034,7 @@ def lanes_mixing_llm(target: ProfileRegistry = registry) -> list[LaneMix]:
     """Every lane the installed profile gives both llm types and types
     for people, in lane order -- the input of the worker's startup
     warning (app/worker.py). A model writing for a minute holds one of
-    its lane's places (app/engine/service.py LANE_JOBS) all that time,
+    its lane's places (app/engine/service.py lane_jobs) all that time,
     and as many models as the lane has places hold every job of the
     lane behind them: the KNOWN CEILING on app/engine/service.py
     _deliver_single."""
@@ -2890,6 +3052,17 @@ def lanes_mixing_llm(target: ProfileRegistry = registry) -> list[LaneMix]:
         for lane, (llm, other) in by_lane.items()
         if llm and other
     ]
+
+
+def models_alone(lane: str, target: ProfileRegistry = registry) -> bool:
+    """Whether the installed profile gives `lane` llm types and no other."""
+    kinds = {
+        is_llm_route(record.value("channels"))
+        for key in target.registered_types()
+        if (record := target.record_of(key)) is not None
+        and record.value("lane") == lane
+    }
+    return kinds == {True}
 
 
 def longest_llm_list(lane: str, target: ProfileRegistry = registry) -> int:
@@ -2926,6 +3099,7 @@ def install_profile(
         )
     for locale, tree in profile.templates.items():
         target.register_templates(locale, tree)
+    target.register_lanes(profile.lanes)
     target.register_frame(profile.email_frame, profile.email_frame_strings)
     target.register_oauth(
         None if profile.oauth is None
