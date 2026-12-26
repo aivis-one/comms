@@ -156,7 +156,6 @@
 # =============================================================================
 
 import asyncio
-import contextlib
 import enum
 import time
 from collections.abc import Callable, Sequence
@@ -944,30 +943,21 @@ async def _give_back_through_a_stop(
     notif_id: UUID, lease: datetime, turn: asyncio.Semaphore,
 ) -> None:
     """The attempt was cancelled in its call: the job is ready again at once,
-    not when the lease runs out. In a task of its own, which this waits for: a
-    task group cancels an attempt once (journal.record_channel_answer)."""
-
-    async def give_back() -> None:
-        async with turn, get_session_factory()() as session:
+    not when the lease runs out. Run inside the cancelled attempt: a task
+    group cancels an attempt once (journal.record_channel_answer)."""
+    try:
+        async with (
+            asyncio.timeout(_GIVE_BACK_ON_STOP_SECONDS),
+            turn, get_session_factory()() as session,
+        ):
             await give_back_model_call(session, notif_id, lease)
             await session.commit()
-
-    giving = asyncio.ensure_future(give_back())
-    await asyncio.wait({giving}, timeout=_GIVE_BACK_ON_STOP_SECONDS)
-    failure: BaseException | None = None
-    if not giving.done():
-        giving.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await giving
-        failure = TimeoutError()
-    elif not giving.cancelled():
-        failure = giving.exception()
-    if failure is not None:
+    except Exception as exc:
         logger.error(
             "model_call_not_given_back",
             notification_id=str(notif_id),
             until=lease.isoformat(),
-            error=pipeline_error_of(failure),
+            error=pipeline_error_of(exc),
         )
 
 
